@@ -8,6 +8,7 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
     private var sandbox: WorkspaceGitSandbox!
     private let machine = HerdrMachineProfile(id: "dev", label: "Dev box", target: "ssh://dev@example.test:2222",
                                               session: "default", enabled: true)
+    private let walkBudget = WorkspaceFiles.folderWalkBudget
     private static let warning = "** WARNING: connection is not using a post-quantum key exchange algorithm."
 
     override func setUpWithError() throws {
@@ -25,10 +26,14 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
             """], in: ".")
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sandbox.path("bin/ssh"))
         WorkspaceFiles.sshExecutable = sandbox.path("bin/ssh")
+        // A walk of a few small folders can take longer than the app's 2 s on a busy machine, and would then be partial (#531).
+        // The tests of the time limit set their own.
+        WorkspaceFiles.folderWalkBudget = 30
     }
 
     override func tearDown() {
         WorkspaceFiles.sshExecutable = "/usr/bin/ssh"
+        WorkspaceFiles.folderWalkBudget = walkBudget
         sandbox.tearDown()
     }
 

@@ -1014,7 +1014,8 @@ final class HerdrStoreCoreTests: XCTestCase {
         store.setPresentationActive(true)
         await waitUntil("connected") { store.isConnected }
         store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
-        await waitUntil("painted") { (store.terminalSearchedLines() ?? 0) > 100 }
+        // The lines are in the emulator before the store has the first surface, and until then a find does nothing.
+        await waitUntil("painted and shown") { store.findsInTerminal && (store.terminalSearchedLines() ?? 0) > 100 }
         let first = await store.findInTerminal("needle", older: true)
         XCTAssertEqual(first?.total, 10)
         let reach = try XCTUnwrap(store.terminalSearchedLines())
@@ -1148,6 +1149,34 @@ final class HerdrStoreCoreTests: XCTestCase {
         store.updateTerminalHost(theme: theme, focused: true)
         await waitUntil("finished") {
             presentation.findStatus(in: "t1") == TerminalFindStatus(total: 1, index: 1, complete: true)
+        }
+    }
+
+    /// The bar searches as soon as the selected pane changes, which can be before that pane is attached: the search starts at the end of
+    /// its paint, instead of reading "Searching…" for good.
+    func testAFindInAPaneThatIsNotAttachedYetStartsWhenItsPaintEnds() async throws {
+        core.initialPaint = Data("\u{18}\u{1b}[!p\u{1b}[?2004l needle one\u{1b}[?9001l".utf8)
+        core.terminals = [CoreTerminal(address: "t1", cols: 100, rows: 30), CoreTerminal(address: "t2", cols: 100, rows: 30)]
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("painted") { store.surface.map { $0.cells.row(0).map(\.symbol).joined().contains("needle") } == true }
+        let (server, _) = try XCTUnwrap(attachedServer())
+        core.update { $0.heldReplies = ["terminal.attach"] }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t2", paneID: "t2")
+        await waitUntil("t2 is being attached") {
+            core.callsTo("terminal.attach").contains { $0.params["terminal"] as? String == "t2" }
+        }
+        XCTAssertTrue(store.findsInTerminal, "The window still shows the other tab")
+        let early = await store.findInTerminal("needle", older: true)
+        XCTAssertNil(early)
+        XCTAssertNil(store.terminalFindStatus(), "Nothing is attached to search")
+        core.update { $0.heldReplies = [] }
+        server.releaseReplies()
+        await waitUntil("the search ran on t2") {
+            store.terminalFindStatus() == TerminalFindStatus(total: 1, index: 1, complete: true)
         }
     }
 
