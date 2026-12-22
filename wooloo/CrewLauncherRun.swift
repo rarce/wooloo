@@ -439,13 +439,17 @@ extension CrewLauncher {
             try checkDirectories(of: name)
             try checkRemoteCheckout(of: name, in: pane)
             let conversation = tools.uuid()
-            // Named, and noted, before the label that holds it.
-            let conversationName = try newConversationName(name, conversation: conversation)
-            try notePrompt(of: name, conversation: conversation)
-            try label(pane, ["crew.agent": name, "crew.kind": "claude", "crew.session": conversation], for: name)
-            let line = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args,
+            // Nothing is noted until the shell can take the line: when it never can, the tab stays one where no agent was launched, and the
+            // next start is a new conversation with its first message, not the resume of one that never began.
+            let launched = try launch(name: name, pane: pane) {
+                // Named, and noted, before the label that holds it, and all of it before the line is typed.
+                let conversationName = try newConversationName(name, conversation: conversation)
+                try notePrompt(of: name, conversation: conversation)
+                try label(pane, ["crew.agent": name, "crew.kind": "claude", "crew.session": conversation], for: name)
+                return Self.launchLine(conversationName: conversationName, prompt: prompt, args: args,
                                        session: conversation, resume: false, message: message)
-            switch try launch(name: name, pane: pane, line: line) {
+            }
+            switch launched {
             case .reported(false): break
             case .reported(true), .silent:
                 warnings.append("\(name) in \(pane) is waiting for an answer at startup; check that tab")
@@ -472,28 +476,29 @@ extension CrewLauncher {
                                                               readable: readable.contains(name))
             let line = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args, session: conversation,
                                        resume: true, message: nil)
-            switch try launch(name: name, pane: pane, line: line) {
+            switch try launch(name: name, pane: pane, line: { line }) {
             case .reported(false): break
             case .reported(true), .silent:
                 warnings.append("\(name) resumed in \(pane) but waits for an answer; check that tab")
             case .unread: warnUnread(name, pane)
             case .exited:
-                // `claude --resume` exits when it has no such conversation: the agent died before its
-                // first message was saved. Start that conversation instead.
+                // `claude --resume` exits when it has no such conversation: the agent died before its first message was
+                // saved, or never ran. Start that conversation instead, with the first message that a new one is given:
+                // `claude --session-id` refuses an id that has a saved conversation, so none gets it twice.
                 try checkDirectories(of: name)
                 // Started anew, it has the prompt of now.
                 try notePrompt(of: name, conversation: conversation)
                 let anew = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args,
-                                           session: conversation, resume: false, message: nil)
+                                           session: conversation, resume: false, message: manifest.startMessage(for: name))
                 var waiting = false
-                switch try launch(name: name, pane: pane, line: anew) {
+                switch try launch(name: name, pane: pane, line: { anew }) {
                 case .reported(let blocked): waiting = blocked
                 case .silent: waiting = true
                 case .unread: warnUnread(name, pane)
                 case .exited: throw Failure(Self.exited(name, pane))
                 }
-                warnings.append("\(name): session \(conversation) held no conversation to resume (the agent stopped before "
-                    + "saving one); started it anew in \(pane)\(waiting ? ", where it waits for an answer" : "")")
+                warnings.append("\(name): session \(conversation) had no saved conversation; started a new one in \(pane)"
+                    + (waiting ? ", where it waits for an answer" : ""))
             }
             try recordVersion(name: name, pane: pane)
             remember(name: name, session: conversation)
@@ -511,7 +516,7 @@ extension CrewLauncher {
                                                               readable: readable.contains(name))
             let line = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args, session: conversation,
                                        resume: true, message: nil)
-            switch try launch(name: name, pane: pane, line: line) {
+            switch try launch(name: name, pane: pane, line: { line }) {
             case .reported(false): break
             case .reported(true), .silent:
                 warnings.append("\(name) resumed in \(pane) but waits for an answer; check that tab")
@@ -768,9 +773,9 @@ extension CrewLauncher {
             return shell == .bare
         }
 
-        /// Waits for the prompt of the pane's shell, puts the shell back when core replaced it, types `line` and waits for the agent's first
-        /// status report after it: a status left by an earlier program does not count.
-        private func launch(name: String, pane: String, line: String) throws -> Launch {
+        /// Waits for the prompt of the pane's shell, puts the shell back when core replaced it, types the line and waits for the agent's first
+        /// status report after it: a status left by an earlier program does not count. `line` is asked for once the shell can take it.
+        private func launch(name: String, pane: String, line: () throws -> String) throws -> Launch {
             let timing = tools.timing
             var before = try awaitShell(name: name, pane: pane)
             // One that was put back and gave no answer may still be in its startup files.
@@ -781,6 +786,9 @@ extension CrewLauncher {
             } else {
                 (before, reads) = try awaitPrompt(name: name, pane: pane)
             }
+            let line = try line()
+            // Making it takes calls of its own (the labels), and a Cancel meanwhile types nothing.
+            try checkCancelled()
             try type(line, name: name, pane: pane)
             let sent = tools.clock()
             // Since when the shell may have been done with the line, as far as is known.

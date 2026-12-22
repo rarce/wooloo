@@ -405,9 +405,8 @@ final class CrewLauncherTests: XCTestCase {
             "claude --resume \(session) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt "
                 + "--effort high --permission-mode auto",
             "claude --session-id \(session) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt "
-                + "--effort high --permission-mode auto"])
-        XCTAssertEqual(reply.warnings.count, 1)
-        XCTAssertTrue(reply.warnings[0].hasPrefix("fx-lead: session \(session) held no conversation to resume"), reply.warnings[0])
+                + "--effort high --permission-mode auto \(Self.firstMessage)"], "a new conversation has the first message of one")
+        XCTAssertEqual(reply.warnings, ["fx-lead: session \(session) had no saved conversation; started a new one in \(try XCTUnwrap(h.address("fx-lead")))"])
         XCTAssertEqual(reply.instances.count, 2)
     }
 
@@ -1939,6 +1938,19 @@ final class CrewLauncherTests: XCTestCase {
 
     // MARK: A new terminal's shell that is slow to start (#523)
 
+    /// The fixture's `start_message`, as it is typed.
+    private static let firstMessage = "'Confirm your role in one line and wait for instructions from fx-lead.'"
+
+    /// One line of Claude's was typed in the terminal of `role`: a new conversation, the one its label names, with its first message.
+    private func assertStartedNew(_ h: Harness, _ role: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        let lines = h.sent(role).filter { $0.hasPrefix("claude ") }
+        XCTAssertEqual(lines.count, 1, "\(lines)", file: file, line: line)
+        let session = try XCTUnwrap(h.labels(role)?["crew.session"], file: file, line: line)
+        XCTAssertEqual(h.labels(role)?["crew.agent"], role, file: file, line: line)
+        XCTAssertTrue(lines.first?.hasPrefix("claude --session-id \(session) ") == true, "\(lines)", file: file, line: line)
+        XCTAssertTrue(lines.first?.hasSuffix(" " + Self.firstMessage) == true, "\(lines)", file: file, line: line)
+    }
+
     private func claudeLines(_ h: Harness, _ role: String) -> Int { h.sent(role).filter { $0.hasPrefix("claude ") }.count }
 
     func testAFirstStartTypesNothingBeforeTheShellIsAtItsPrompt() throws {
@@ -2052,6 +2064,104 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(h.sent("fx-lead"), [])
     }
 
+    /// No agent ran, so there is no conversation to resume (#540): the next start is a new one, with its first message.
+    func testAStartThatAShellStoppedIsANewConversationWithItsFirstMessage() throws {
+        let h = try harness()
+        h.tools.timing.shellWait = 0.2
+        h.core.update { $0.startupPhases = [.asksForKey] }
+        XCTAssertThrowsError(try h.previewAndStart())
+        XCTAssertNil(h.labels("fx-lead")?["crew.agent"])
+        XCTAssertEqual(CrewConversationNames.contents(path: h.common + "/wooloo-crew-names.json"), .init(), "nothing is noted of a conversation that never began")
+        h.core.update { core in for address in ["t1", "t2"] { core.pressKey("n", in: address) } }
+        let plan = try h.plan()
+        XCTAssertEqual(plan.actions.map(\.action), ["new", "new"])
+        XCTAssertEqual(try h.start(preview: plan.preview).warnings, [])
+        for role in ["fx-lead", "fx-dev"] { try assertStartedNew(h, role) }
+    }
+
+    /// A cut right after the line is typed leaves a role that can be recognised: the labels come before it.
+    func testTheLabelsOfANewConversationAreWrittenBeforeItsLineIsTyped() throws {
+        let h = try harness()
+        var agents: [String?] = []
+        h.core.update { core in
+            core.onCall = { [unowned core] method, params in
+                guard method == "terminal.send", (params["text"] as? String)?.hasPrefix("claude ") == true else { return }
+                agents.append(core.terminals.first { $0.address == params["terminal"] as? String }?.labels["crew.agent"])
+            }
+        }
+        _ = try h.previewAndStart()
+        XCTAssertEqual(agents, ["fx-lead", "fx-dev"])
+    }
+
+    /// Cut between the labels and the line, by a Cancel or because wooloo went away, the tab names a conversation that never began: the plan resumes
+    /// it, Claude finds none, and the new one is given the first message, once.
+    func testAStartCutBetweenTheLabelsAndTheLineSendsTheFirstMessageOnTheNextOne() throws {
+        for cancelled in [true, false] {
+            let h = try harness()
+            let cancellation = ProcessCancellation()
+            h.cancellation = cancellation
+            h.core.update { core in
+                core.onCall = { method, params in
+                    if cancelled, method == "terminal.label", (params["labels"] as? [String: String])?["crew.agent"] == "fx-dev" { cancellation.cancel() }
+                }
+                // What a wooloo that is gone leaves: the labels, and no line.
+                if !cancelled { core.refusedSends["t1"] = "internal" }
+            }
+            XCTAssertThrowsError(try h.previewAndStart())
+            h.cancellation = nil
+            h.core.update { $0.onCall = nil; $0.refusedSends = [:] }
+            let role = cancelled ? "fx-dev" : "fx-lead"
+            XCTAssertEqual(claudeLines(h, role), 0, "\(h.sent(role))")
+            XCTAssertEqual(h.labels(role)?["crew.agent"], role)
+            let session = try XCTUnwrap(h.labels(role)?["crew.session"])
+            h.core.update { $0.lostConversations = [session] }
+
+            let plan = try h.plan()
+            XCTAssertEqual(plan.actions.first { $0.role == role }?.action, "resume")
+            let reply = try h.start(preview: plan.preview)
+            let lines = h.sent(role).filter { $0.hasPrefix("claude ") }
+            XCTAssertEqual(lines.count, 2, "\(lines)")
+            XCTAssertTrue(lines.first?.hasPrefix("claude --resume \(session) ") == true, "\(lines)")
+            XCTAssertTrue(lines.last?.hasPrefix("claude --session-id \(session) ") == true, "\(lines)")
+            XCTAssertEqual(lines.map { $0.hasSuffix(Self.firstMessage) }, [false, true], "\(lines)")
+            XCTAssertEqual(reply.warnings, ["\(role): session \(session) had no saved conversation; started a new one in \(try XCTUnwrap(h.address(role)))"])
+            XCTAssertEqual(try h.plan().actions.map(\.action), ["running", "running"])
+        }
+    }
+
+    /// The conversation exists there, whatever stops the start or the restart that would resume it.
+    func testAResumeOrARestartThatTheShellStopsKeepsItsConversation() throws {
+        for restarting in [false, true] {
+            let h = try startedOnAnOlderClaude()
+            let session = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+            coreRestarted(h, only: "fx-dev", running: restarting)
+            let wait = h.tools.timing.shellWait
+            h.tools.timing.shellWait = 0.2
+            h.core.update { core in
+                core.startupProgram = ["ssh-add"]
+                core.startupProgramIsHidden = true
+                core.shellStartup = 1
+            }
+            if restarting {
+                let report = try h.restart(["fx-dev"])
+                guard case .stopped(let why)? = report.entries.first?.outcome else { return XCTFail("\(report.entries)") }
+                XCTAssertTrue(why.contains("may be reading the terminal"), why)
+            } else {
+                XCTAssertThrowsError(try h.start()) { XCTAssertTrue($0.localizedDescription.contains("may be reading the terminal"), $0.localizedDescription) }
+            }
+            XCTAssertEqual(claudeLines(h, "fx-dev"), 0, "restarting: \(restarting) \(h.sent("fx-dev"))")
+            XCTAssertEqual(h.labels("fx-dev")?["crew.session"], session, "restarting: \(restarting)")
+            XCTAssertEqual(h.labels("fx-dev")?["crew.agent"], "fx-dev")
+
+            Thread.sleep(forTimeInterval: 1)
+            h.tools.timing.shellWait = wait
+            h.core.update { $0.startupProgram = nil; $0.shellStartup = 0 }
+            _ = try h.start()
+            XCTAssertEqual(h.sent("fx-dev").last, try resumeLine(h, "fx-dev"), "restarting: \(restarting)")
+            XCTAssertEqual(h.labels("fx-dev")?["crew.session"], session)
+        }
+    }
+
     /// The line was typed ahead, and what comes to the front next is the profile's: its end is not Claude's.
     func testProgramsOfASlowProfileAreNotTakenForAClaudeThatEnded() throws {
         let h = try harness()
@@ -2092,7 +2202,7 @@ final class CrewLauncherTests: XCTestCase {
             XCTAssertEqual(h.sent(role), [try restoring(h, role), try check(h, role), try resumeLine(h, role)])
             XCTAssertTrue(reply.warnings.contains { $0.contains("\(role) did not start") && $0.contains("startup files") }, "\(reply.warnings)")
         }
-        XCTAssertFalse(reply.warnings.contains { $0.contains("held no conversation") }, "\(reply.warnings)")
+        XCTAssertFalse(reply.warnings.contains { $0.contains("no saved conversation") }, "\(reply.warnings)")
     }
 
     func testARestartToUpdateClaudeAlsoPutsBackAShellThatCoreReplaced() throws {
@@ -2111,7 +2221,7 @@ final class CrewLauncherTests: XCTestCase {
         h.core.update { $0.lostConversations = [session] }
         _ = try h.start()
         let resume = try resumeLine(h, "fx-dev")
-        XCTAssertEqual(h.sent("fx-dev"), [try restoring(h, "fx-dev"), try check(h, "fx-dev"), resume, try check(h, "fx-dev"), resume.replacingOccurrences(of: "--resume", with: "--session-id")])
+        XCTAssertEqual(h.sent("fx-dev"), [try restoring(h, "fx-dev"), try check(h, "fx-dev"), resume, try check(h, "fx-dev"), resume.replacingOccurrences(of: "--resume", with: "--session-id") + " " + Self.firstMessage])
     }
 
     func testANewConversationInAReplacedShellPutsItBackToo() throws {
@@ -3001,7 +3111,7 @@ extension CrewLauncherTests {
         }
         _ = try startRemote(h, try planAgain(h))
         XCTAssertEqual(remoteRuns(h), 1, "the terminal that is there is used")
-        for role in ["fx-lead", "fx-dev"] { XCTAssertEqual(claudeLines(h, role), 1, "\(h.sent(role))") }
+        for role in ["fx-lead", "fx-dev"] { try assertStartedNew(h, role) }
     }
 
     /// The note comes before the run and the wait for the shell after it: what it tells of is the terminal that is there, with this core's
@@ -3038,7 +3148,7 @@ extension CrewLauncherTests {
         }
         _ = try startRemote(h, try planAgain(h))
         XCTAssertEqual(remoteRuns(h), 1, "the terminal that is there is used")
-        XCTAssertEqual(claudeLines(h, "fx-dev"), 1, "\(h.sent("fx-dev"))")
+        try assertStartedNew(h, "fx-dev")
         XCTAssertEqual(h.core.lock.withLock { h.core.keysTyped }, ["n"])
         XCTAssertEqual(placement(h)?.session, "crew-test")
     }
