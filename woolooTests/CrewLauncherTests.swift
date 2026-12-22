@@ -4745,6 +4745,27 @@ extension CrewLauncherTests {
         XCTAssertEqual(Array(reply.warnings.dropFirst()), ["A message to fx-dev on build-box is still being sent: it may be typed there after this"])
     }
 
+    /// The messages and the other commands share that wait: what one took, the other doesn't have.
+    func testARevokeWaitsOnceForTheMessagesAndTheOtherCommandsTogether() throws {
+        let h = try remoteStarted()
+        h.tools.timing.revokeWait = 1.5
+        h.tools.timing.lockWait = 0.1
+        let confirmed = try revocation(h).ends.confirmation
+        let send = try CrewSendLock(commonDirectory: h.common, role: "fx-dev", wait: 0), other = try CrewProjectLock(commonDirectory: h.common)
+        defer {
+            send.release()
+            other.release()
+        }
+        let began = ProcessInfo.processInfo.systemUptime
+        XCTAssertThrowsError(try revoke(h, confirmed: confirmed, startsAgain: false)) {
+            XCTAssertTrue($0.localizedDescription.contains("another command was still changing this crew"), $0.localizedDescription)
+        }
+        let waited = ProcessInfo.processInfo.systemUptime - began
+        XCTAssertGreaterThanOrEqual(waited, 1.5)
+        XCTAssertLessThan(waited, 2.7, "with 1.5 s for each it would be 3")
+        XCTAssertNil(h.terminals().first { $0.address == "t1" })
+    }
+
     /// A cancel ends that wait as its limit does: the hub has ended, and the message can still arrive.
     func testARevokeCancelledWhileItWaitsForAMessageStillTellsOfIt() throws {
         for startsAgain in [true, false] {

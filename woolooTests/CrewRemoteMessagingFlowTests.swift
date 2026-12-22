@@ -1161,6 +1161,23 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         for end in more { XCTAssertEqual(refusedStatus(end()), "submitted") }
     }
 
+    /// Its limit is for all of them: a crew with a message on its way to each role waits no longer than one with a single message. They are taken by
+    /// name, as whoever takes several does, so that two never wait for each other.
+    func testARevokeWaitsOnceForAllTheMessagesAndTakesTheirLocksByName() throws {
+        let names = ["fx-c", "fx-a", "fx-f", "fx-d", "fx-b", "fx-e"]
+        let sends = try names.map { try CrewSendLock(commonDirectory: git, role: $0, wait: 0) }
+        defer { sends.forEach { $0.release() } }
+        var said: [String] = []
+        let began = ProcessInfo.processInfo.systemUptime
+        let locks = try revokeLocks(wait: 0.6) { said.append($0) }
+        let waited = ProcessInfo.processInfo.systemUptime - began
+        locks.release()
+        XCTAssertGreaterThanOrEqual(waited, 0.6)
+        XCTAssertLessThan(waited, 1.8, "0.6 s for each would be 3.6")
+        XCTAssertEqual(said, names.sorted().map { "Waiting for a message to \($0) to end" })
+        XCTAssertEqual(locks.warnings, names.sorted().map { "A message to \($0) is still being sent: it may be typed there after this" })
+    }
+
     func testARevokeTellsAnOpenMessageOnceAndAnOldOneNever() throws {
         func leave(_ at: UInt64) throws {
             let lock = try CrewSendLock(commonDirectory: git, role: "fx-dev", wait: 1)
