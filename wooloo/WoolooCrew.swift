@@ -305,7 +305,12 @@ struct CrewRosterRow: Equatable, Identifiable {
     let declared: String?
     /// The board's current task for the role, unless it only says "idle".
     let now: String?
+    /// Its terminals on this Mac, which are the ones that can be opened.
     let addresses: [String]
+    /// The machine where the crew places the role, and what is to be known of it; nil for a role of this Mac.
+    var place: CrewRosterStar.Place? = nil
+    /// A second terminal of the role on another machine.
+    var copy: CrewRosterStar.Copy? = nil
     /// Whether a newer Claude is installed than the role runs, and whether it may restart now; nil without a terminal.
     var restart: CrewRestart.Offer? = nil
 
@@ -316,15 +321,19 @@ struct CrewRosterRow: Equatable, Identifiable {
     var needsYou: Bool { live && state?.needsYou == true }
 
     /// "Not running · board: blocked" for a role without a terminal; nil while it runs.
+    /// A role on a machine is never said to be not running: that its terminal is not listed does not tell.
     var notRunningLine: String? {
         guard !live else { return nil }
-        return "Not running" + (declared.map { " · board: " + $0 } ?? "")
+        return (place.map { $0.line ?? "Checking \($0.machine)…" } ?? "Not running") + (declared.map { " · board: " + $0 } ?? "")
     }
+
+    /// What is to be known of a running role's machine; nil when it reaches the hub.
+    var placeLine: String? { live ? place?.line : nil }
 
     /// The state in words, for VoiceOver where only its mark is drawn.
     var spokenState: String {
         if live { return state?.spokenName ?? "unknown" }
-        return "not running" + (declared.map { ", the board says " + $0 } ?? "")
+        return (place.map { $0.line ?? "Checking \($0.machine)…" } ?? "not running") + (declared.map { ", the board says " + $0 } ?? "")
     }
 }
 
@@ -432,8 +441,8 @@ enum CrewBoardWords {
     }
 
     /// A live crew terminal in the board's list: the role it runs and its state.
-    static func terminalLine(tab: String?, state: String) -> String {
-        (tab ?? "Terminal") + " · " + state
+    static func terminalLine(tab: String?, state: String, machine: String? = nil) -> String {
+        (tab ?? "Terminal") + (machine.map { " on " + $0 } ?? "") + " · " + state
     }
 
     /// "Updated by lead · 2 hours ago"; without a writer, "Updated · 2 hours ago".
@@ -479,22 +488,22 @@ enum CrewRoster {
     /// terminal the role is not running, whatever the board declares.
     static func rows(roles: [String], writer: String?, terminals: [CoreTerminal],
                      states: [String: AgentState] = [:], board: CrewBoard.Content?,
-                     installed: CrewClaudeAvailability.Version? = nil) -> [CrewRosterRow] {
+                     installed: CrewClaudeAvailability.Version? = nil, star: CrewRosterStar = CrewRosterStar()) -> [CrewRosterRow] {
         let rows = roles.map { name -> CrewRosterRow in
             let matches = terminals.filter { $0.labels["crew.tab"] == name }
             let reported = matches.compactMap { terminal in
                 states[terminal.address] ?? CoreSessionBackend.agentState(terminal).map { AgentState($0) }
             }
             let session = board?.sessions.first { $0.role == name }
-            let live = !matches.isEmpty
+            let live = !matches.isEmpty, local = matches.filter { !$0.address.contains("/") }
             let declared = session.map { $0.state.trimmingCharacters(in: .whitespaces).lowercased() }
             let now = session?.now.trimmingCharacters(in: .whitespacesAndNewlines)
             let task = now.flatMap { $0.isEmpty || $0.lowercased() == "idle" ? nil : $0 }
             return CrewRosterRow(name: name, isWriter: name == writer,
                                  state: live ? AgentState.mostUrgent(reported) ?? reported.first : nil,
                                  live: live, declared: declared?.isEmpty == false ? declared : nil,
-                                 now: task, addresses: matches.map(\.address),
-                                 restart: matches.first.flatMap { CrewRestart.offer(CrewRestart.Facts($0), installed: installed) })
+                                 now: task, addresses: local.map(\.address), place: star.places[name], copy: star.copies[name],
+                                 restart: local.first.flatMap { CrewRestart.offer(CrewRestart.Facts($0), installed: installed) })
         }
         return rows
     }
@@ -510,9 +519,9 @@ enum CrewRoster {
         return address(of: writer, terminals: terminals)
     }
 
-    /// The first live terminal that runs `role`.
+    /// The first live terminal of this Mac that runs `role`: one on a machine can't be opened here.
     static func address(of role: String, terminals: [CoreTerminal]) -> String? {
-        terminals.first { $0.labels["crew.tab"] == role }?.address
+        terminals.first { $0.labels["crew.tab"] == role && !$0.address.contains("/") }?.address
     }
 }
 

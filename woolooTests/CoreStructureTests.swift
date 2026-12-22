@@ -410,6 +410,31 @@ final class CoreStructureTests: XCTestCase {
         XCTAssertEqual(snapshot.workspaces.first?.label, "api")
     }
 
+    /// A role on another machine is shown in the Crew tab only: the Spaces, the sidebar and the layout are the same with and without its record.
+    func testATerminalOfACrewOnAMachineChangesNoSpace() throws {
+        let crew = "/work/review"
+        let lead = CoreTerminal(address: "t5", labels: ["crew.core": "a", "crew.project": crew, "crew.tab": "lead", "crew.remote": "1", "herdr.space": "review"])
+        let local = [terminal("t1"), terminal("t4"), lead]
+        let there = [["crew.core": "b", "crew.project": crew, "crew.tab": "dev", "crew.hub": "t5", "herdr.space": "review"],
+                     ["crew.core": "c", "herdr.space": crew, "herdr.tab": "t5", CoreStructure.spaceLabel: "s1"]].enumerated().map {
+            CoreTerminal(address: "build-box/t\($0.offset + 1)", labels: $0.element)
+        }
+        var layout = arranged.reconciled(with: local)
+        try layout.claimCrew(crew, in: "s2", terminals: local)
+        XCTAssertEqual(layout.reconciled(with: local + there), layout.reconciled(with: local))
+        var claimed = arranged.reconciled(with: local)
+        try claimed.claimCrew(crew, in: "s2", terminals: local + there)
+        XCTAssertEqual(claimed, layout, "a claim takes no terminal of a machine either")
+        let metadata = try layout.encoded(over: nil)
+        let without = CoreStructure.reconciledShared(app: nil, metadata: metadata, terminals: local)
+        let with = CoreStructure.reconciledShared(app: nil, metadata: metadata, terminals: local + there)
+        XCTAssertEqual(with.structure, without.structure)
+        XCTAssertEqual(with.visibleAppSpaces, without.visibleAppSpaces)
+        XCTAssertEqual(with.adopted, without.adopted)
+        // An old document may still hold one: it is not shown.
+        XCTAssertFalse(with.structure.terminals.contains { $0.contains("/") })
+    }
+
     func testCrewClaimSurvivesRestartAndPreservesManualMoves() throws {
         let crew = "crew-project"
         let role = CoreTerminal(address: "t5", labels: ["crew.core": "instance", "herdr.space": crew])

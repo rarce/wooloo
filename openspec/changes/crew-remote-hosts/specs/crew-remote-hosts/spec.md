@@ -81,6 +81,26 @@ Wooloo SHALL put a role in another place (a machine, another folder of it, or th
 - **WHEN** core lists a live terminal of the role on a machine where it is not placed
 - **THEN** the plan says so and how to end it, also while the role runs in its place, and stops neither.
 
+### Requirement: The roster shows where a role runs
+
+The Crew tab SHALL show the machine of each role that is placed on one and what core knows of its way to the hub, without asking any machine. The Spaces, the sidebar and the layout SHALL NOT change because of a terminal on another machine.
+
+#### Scenario: The role can't reach the hub
+- **WHEN** the hub that a listed role names has ended or is another terminal now
+- **THEN** its row says that it can't reach the hub until the crew is started again, and why.
+
+#### Scenario: The role's terminal is not listed
+- **WHEN** core's list shows no terminal of a role that is placed on a machine
+- **THEN** its row says that none is seen there, or that the machine is not connected or not known, and never that the role is not running.
+
+#### Scenario: A second copy of the role
+- **WHEN** core lists a live terminal that says it is a role on a machine where the crew does not place it, also while the role runs in its place
+- **THEN** the roster says so and offers the command that ends it.
+
+#### Scenario: A crew of this Mac
+- **WHEN** no role is placed on a machine
+- **THEN** the roster looks as before, and core is asked for its list of terminals and nothing else.
+
 ### Requirement: Single-host crews unchanged
 
 A crew with no role placed on a machine SHALL behave as before: same launch parameters, labels, crew id, recipients,

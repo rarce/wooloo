@@ -325,6 +325,50 @@ final class ViewSnapshotTests: XCTestCase {
         }
     }
 
+    /// The Crew tab with roles on other machines: one that is well, one that can't reach the lead, one whose machine is not connected, one that is not
+    /// listed, and an old copy of a role.
+    func testCrewRosterWithMachines() throws {
+        try eachLook((NSSize(width: 276, height: 520), NSSize(width: 176, height: 900))) { theme, size, long, look in
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(".herdr"), withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            _ = try WorkspaceFiles.run("/usr/bin/git", ["-C", root.path, "init", "-q"], limit: 4096)
+            let suffix = long ? "-for-the-payments-service" : "", machine = long ? "-in-the-frankfurt-office" : ""
+            let roles = ["lead"] + ["dev", "qa", "docs", "ops"].map { $0 + suffix }
+            let definition = "version=1\n[workspace]\nlabel=\"Release review\"\n[board]\nwriter=\"lead\"\ntab=\"status\"\n"
+                + roles.map { "[[roles]]\nname=\"\($0)\"\nprompt=\"Work.\"\n" }.joined()
+            try definition.write(to: root.appendingPathComponent(".herdr/crew.toml"), atomically: true, encoding: .utf8)
+            var hosts = CrewHosts()
+            for (role, name) in zip(roles.dropFirst(), ["build-box", "studio", "mini", "rack"]) {
+                hosts = try hosts.placing(role: role, on: name + machine, root: "/srv/review")
+                hosts = try hosts.launched(XCTUnwrap(hosts.placement(on: name + machine)), on: name + machine, by: "fixture", core: name)
+            }
+            try hosts.encode().write(to: root.appendingPathComponent(".git/" + CrewHosts.file), atomically: true, encoding: .utf8)
+            let core = FakeCore(), crew = try CrewNative.inspect(root.path).crew
+            func terminal(_ address: String, _ role: String, _ state: String, hub: String? = nil) -> CoreTerminal {
+                var labels = ["crew.project": crew, "crew.tab": role, "crew.core": address == "t1" ? "aaaa" : "bbbb"]
+                if let hub { labels.merge(["crew.hub": hub, "crew.hub.core": "aaaa", "crew.hub.server": core.coreID, "crew.hub.session": "fixture"]) { $1 } }
+                return CoreTerminal(address: address, labels: labels, state: "live", status: CoreStatus(state: state, app: "claude", msg: nil, title: nil))
+            }
+            core.lock.withLock {
+                core.terminals += [terminal("t1", "lead", "working"), terminal("build-box\(machine)/t2", roles[1], "working", hub: "t1"),
+                                   terminal("studio\(machine)/t4", roles[2], "idle", hub: "t9"), terminal("old-laptop\(machine)/t7", roles[4], "idle", hub: "t1")]
+                core.machines = [("build-box", "connected"), ("studio", "connected"), ("mini", "down"), ("rack", "connected"), ("old-laptop", "connected")].map {
+                    ["name": $0.0 + machine, "state": $0.1, "id": $0.0]
+                }
+            }
+            let backend = CoreSessionBackend(target: .local(hc: "/unused", session: "fixture"), makeTransport: { _ in core.connect() })
+            _ = try backend.connection()
+            defer { backend.disconnect() }
+            let space = CrewSpace(id: "roster", label: "Release review", root: root.path, context: "local", backend: backend)
+            let model = CrewBoardModel()
+            let panel = CrewRosterPanel(space: space, unavailable: "", editing: false, boardModel: model, start: CrewStartModel(), restart: CrewRestartModel(),
+                                        manage: { _, _ in }, focus: { _ in false })
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(8).background(theme.sidebarBackground)
+            try attach(render(panel, size: size, theme: theme, settle: 3) { core.callsTo("machine.list").count > 0 }, "crew-roster-machines-\(look)")
+        }
+    }
+
     /// The access that a start gives to a machine, before the person accepts it.
     func testCrewMachineConsent() throws {
         try eachLook((NSSize(width: 860, height: 600), NSSize(width: 700, height: 480))) { theme, size, long, look in

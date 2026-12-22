@@ -156,6 +156,28 @@ extension CoreSessionBackend {
         return (try connect(), true)
     }
 
+    /// The live terminals of `crew` in the project of `directory`: those of this Mac, and on a machine only that of the role that the crew places
+    /// there. `star` is where its `roles` run, with nothing in it for a crew of this Mac. **For such a crew nothing is asked of core but its list**,
+    /// and the hosts file is looked for; one with a role on a machine asks core for its machines too, never a machine.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    func crewRosterNow(root directory: String, crew: String, roles: [String] = [], writer: String? = nil) throws
+        -> (terminals: [CoreTerminal], star: CrewRosterStar) {
+        let connection = try connectedCrewSession()
+        // A row of a machine that can't be read is left out; the crew's own terminals do not depend on it.
+        let records = try connection.call("terminal.list", [:], as: CoreTerminalRows<CoreTerminal>.self).terminals
+        let loaded = CrewPlanner.mainCheckout(of: directory).map { CrewHostsStore.load(path: $0 + "/.git/" + CrewHosts.file) } ?? .missing
+        var hosts = CrewHosts()
+        if case .hosts(let read) = loaded { hosts = read }
+        let all = records.map(CrewPlanTerminal.init)
+        let terminals = zip(records, all).filter { record, terminal in
+            record.crewID == crew && record.state == "live" && record.labels["crew.tab"] != nil
+                && (!record.address.contains("/") || CrewPlanner.placedRole(of: terminal, hosts: hosts) != nil)
+        }.map(\.0)
+        let here = CrewRemotePlan.Here(core: connection.hello?.core.id ?? "", session: target.arguments[2])
+        return (terminals, .read(roles: roles, writer: writer, crew: crew, hosts: loaded, terminals: all, here: here,
+                                 machines: { try? CrewMachines.list(on: connection, timeout: 3) }))
+    }
+
     /// Whether the crew of `directory` may give a machine access. The roster asks it for every crew, most of which have no role on a machine: for
     /// those it looks for two files of this Mac and at the terminals the app already knows, starts no process and makes no call to core. `crew` is
     /// what the roster knows it by, for a repository whose folder these files don't tell.

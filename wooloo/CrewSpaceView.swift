@@ -8,15 +8,15 @@ struct CrewSpace: Identifiable {
     let backend: CoreSessionBackend
     var identity: [String] { [context, id, root] }
 
+    /// The crew's live terminals, also that of a role on the machine where the crew places it.
     func liveTerminals(crew: String) async throws -> [CoreTerminal] {
-        try await BlockingWork.run {
-            let records = try backend.connectedCrewSession().call("terminal.list",
-                [:], as: CoreListResult.self).terminals
-            return records.filter { terminal in
-                terminal.crewID == crew
-                    && !terminal.address.contains("/") && terminal.state == "live" && terminal.labels["crew.tab"] != nil
-            }
-        }
+        try await BlockingWork.run { try backend.crewRosterNow(root: root, crew: crew).terminals }
+    }
+
+    /// The same, with where the roles run.
+    func roster(_ manifest: CrewReply) async throws -> (terminals: [CoreTerminal], star: CrewRosterStar) {
+        let crew = manifest.crew, roles = manifest.roles.map(\.name), writer = manifest.writer
+        return try await BlockingWork.run { try backend.crewRosterNow(root: root, crew: crew, roles: roles, writer: writer) }
     }
 
     /// Whether the crew may give a machine access, so that Revoke is offered: false when its checkout can't be found.

@@ -774,6 +774,23 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertEqual(lead.spokenState, "working")
     }
 
+    /// A role on a machine is a row like the others: its state is its terminal's, which can't be opened nor restarted from here.
+    func testARoleOnAMachineIsARowWithNothingToOpen() throws {
+        let place = CrewRosterStar.Place(machine: "build-box", address: "build-box/t2", openCommand: "hc attach build-box/t2")
+        let far = roleTerminal("build-box/t2", role: "dev", state: "blocked", labels: [CrewRestart.versionLabel: "2.1.0"])
+        let row = try XCTUnwrap(CrewRoster.rows(roles: ["dev"], writer: nil, terminals: [far], board: nil, installed: .init(2, 2, 0),
+                                                star: CrewRosterStar(places: ["dev": place])).first)
+        XCTAssertTrue(row.live)
+        XCTAssertTrue(row.needsYou)
+        XCTAssertEqual(row.addresses, [])
+        XCTAssertNil(row.restart)
+        XCTAssertEqual(row.place, place)
+        XCTAssertNil(row.notRunningLine)
+        XCTAssertNil(row.placeLine)
+        XCTAssertNil(CrewRoster.writerAddress(writer: "dev", terminals: [far]))
+        XCTAssertEqual(CrewBoardWords.terminalLine(tab: "dev", state: "live", machine: "build-box"), "dev on build-box · live")
+    }
+
     func testARoleReadsHerdrSeenLikeTheAgentInbox() throws {
         // A finished turn nobody has looked at is done; once seen, idle.
         let unseen = roleTerminal("t1", role: "dev", state: "idle", turn: 5, labels: ["herdr.seen": "3"])

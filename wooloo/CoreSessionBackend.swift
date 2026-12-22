@@ -110,7 +110,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         current?.close()
     }
 
-    /// Live crew terminals from the most recent Core snapshot/event without issuing an extra RPC.
+    /// Live crew terminals of this Mac from the most recent Core snapshot/event without issuing an extra RPC. Those of roles on machines are left
+    /// out: which ones count is in a file (`crewRosterNow`), and what asks for these opens them or reads the hub's mark.
     func cachedLiveCrewTerminals(crew: String) -> [CoreTerminal] {
         lock.withLock { latestTerminals }.filter { terminal in
             terminal.crewID == crew
