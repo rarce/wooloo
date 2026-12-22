@@ -37,6 +37,8 @@ enum CrewManifestStore {
         var sibling: Sibling = .missing
         let revision: String
         let manifest: CrewManifest
+        /// What the person should know of a save that went through: a machine that could not be checked.
+        var warnings: [String] = []
     }
 
     /// Largest manifest that is read.
@@ -63,9 +65,11 @@ enum CrewManifestStore {
 
     /// Saves `draft` for the project holding `directory`, expecting the manifest at `revision`,
     /// nil for none. `terminals` lists those of `session` and is called under the lock, so that
-    /// no start can add a role's terminal meanwhile. Cancelling the task stops the wait for it.
+    /// no start can add a role's terminal meanwhile. `remote` asks about the roles on machines, only for an edit
+    /// that changes what one was told. Cancelling the task stops the wait for the lock.
     static func save(_ draft: CrewDraft, in directory: String, revision: String?, session: String,
                      terminals: @escaping @Sendable () throws -> [CoreTerminal],
+                     remote: @escaping @Sendable () -> CrewManifestTransition.Remote = { .unasked },
                      board: @escaping CrewManifestTransition.BoardCheck,
                      stateDirectory: URL = CrewManifestTransition.stateDirectory(),
                      lockWait: TimeInterval = CrewProjectLock.wait) async throws -> Saved {
@@ -74,7 +78,7 @@ enum CrewManifestStore {
             // Unlimited: waiting for the lock must not hold one of this Mac's slots.
             try await BlockingWork.run(limited: false) {
                 try saveBlocking(draft, in: directory, revision: revision, session: session, terminals: terminals,
-                                 board: board, stateDirectory: stateDirectory, lockWait: lockWait,
+                                 remote: remote, board: board, stateDirectory: stateDirectory, lockWait: lockWait,
                                  cancellation: cancellation)
             }
         } onCancel: {
@@ -84,12 +88,14 @@ enum CrewManifestStore {
 
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func saveBlocking(_ draft: CrewDraft, in directory: String, revision: String?, session: String,
-                             terminals: () throws -> [CoreTerminal], board: CrewManifestTransition.BoardCheck,
+                             terminals: () throws -> [CoreTerminal], remote: () -> CrewManifestTransition.Remote = { .unasked },
+                             board: CrewManifestTransition.BoardCheck,
                              stateDirectory: URL, lockWait: TimeInterval = CrewProjectLock.wait,
                              cancellation: ProcessCancellation? = nil,
                              afterManifest: () -> Void = {}) throws -> Saved {
         let root = try CrewManifest.mainRootBlocking(of: directory)
-        let lock = try CrewProjectLock(root: root, wait: lockWait, cancellation: cancellation)
+        let commonDirectory = try CrewRoot.commonDirectory(of: root, git: CrewManifest.workspaceGit)
+        let lock = try CrewProjectLock(commonDirectory: commonDirectory, wait: lockWait, isCancelled: { cancellation?.isCancelled == true })
         defer { lock.release() }
         let current = try read(root: root)
         guard current.revision == revision else { throw CrewSaveError.changed }
@@ -98,12 +104,16 @@ enum CrewManifestStore {
         // Everything that can refuse does so before either file is written.
         let options = try CrewClaudeOptionsEditor.render(draft, over: current.sibling, old: rendering.previous,
                                                          new: rendering.manifest)
+        var warnings: [String] = []
         if let old = rendering.previous {
-            try CrewManifestTransition.check(from: old, to: rendering.manifest, terminals: try terminals(),
-                                             session: session, stateDirectory: stateDirectory, board: board)
+            let hosts = CrewHostsStore.load(path: CrewBoardPath.join(commonDirectory, CrewHosts.file))
+            warnings = try CrewManifestTransition.check(from: old, to: rendering.manifest, terminals: try terminals(), session: session,
+                                                        stateDirectory: stateDirectory, hosts: hosts, remote: remote(), board: board)
         }
-        return try write(rendering.text, manifest: rendering.manifest, options: options, over: current, root: root,
-                         afterManifest: afterManifest)
+        var saved = try write(rendering.text, manifest: rendering.manifest, options: options, over: current, root: root,
+                              afterManifest: afterManifest)
+        saved.warnings = warnings
+        return saved
     }
 
     /// Replaces the manifest (and the options file, when there are options) of a project whose files are
