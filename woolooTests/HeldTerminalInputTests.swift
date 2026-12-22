@@ -140,16 +140,126 @@ final class HeldTerminalInputTests: XCTestCase {
         XCTAssertNil(other.message(ready: true))
     }
 
-    /// Discarded while one of its keys was on its way: that does not take a key that came since.
-    func testADiscardDuringASendingKeepsWhatCameSince() {
+    /// Lost while one of its keys was on its way: that key may have gone, and one that comes later is not taken for it.
+    func testALossDuringASendingSaysThatAPartMayHaveGone() {
         var held = Held()
         held.hold("a", typed: true, at: 0)
         XCTAssertTrue(held.beginSending(at: 1))
         let id = held.first!.id
-        held.discard()
-        held.hold("b", typed: true, at: 1)
+        held.lose(.events, at: 1, withSent: false)
+        XCTAssertEqual(held.message(ready: true), .pause(partSent: true, reason: .events))
+        held.hold("b", typed: true, at: 3)
         held.sent(id)
         XCTAssertEqual(held.first?.item, "b")
+    }
+
+    /// While what waits is being sent, a new key joins it, however old it has become: it neither drops it nor overtakes it.
+    func testAKeyDuringASendingDropsNothing() {
+        var held = Held()
+        held.hold("a", typed: true, at: 0)
+        held.hold("b", typed: true, at: 0)
+        XCTAssertTrue(held.beginSending(at: 4.9))
+        held.sent(held.first!.id)
+        XCTAssertTrue(held.takesKey(at: 5.5, ready: true))
+        XCTAssertEqual(held.first?.item, "b")
+        XCTAssertNil(held.message(ready: true))
+    }
+
+    /// The person is back at the terminal: the click belongs to what they do now, not to the old text.
+    func testAClickAfterTheOldTextIsKept() {
+        var held = Held()
+        held.hold("old", typed: true, at: 0)
+        held.hold("click", typed: false, at: 4)
+        XCTAssertTrue(held.takesKey(at: 5.5, ready: false))
+        XCTAssertEqual(held.first?.item, "click")
+    }
+
+    func testTheConnectionEndsInTheMiddleOfARun() {
+        var held = Held(), reached: [String] = []
+        for (index, key) in ["r", "m", " "].enumerated() {
+            type(key, at: Double(index) * 0.1, into: &held, ready: true, open: true, reached: &reached)
+        }
+        held.lose(.connection, at: 0.3, withSent: true, awaitsScreen: true)
+        XCTAssertEqual(held.message(ready: false, connected: false), .noConnection(partSent: true))
+        // A pause without a connection does not lift it.
+        held.tick(at: 20, ready: false, waitsForScreen: false, isLate: false)
+        held.refuse(.connection, at: 20)
+        XCTAssertEqual(held.message(ready: false, connected: false), .noConnection(partSent: true))
+        XCTAssertEqual(held.message(ready: false), .noScreen(partSent: true, reason: .connection))
+        // The screen comes long after the last key, and the pause counts from there.
+        held.tick(at: 30, ready: true, waitsForScreen: false, isLate: false)
+        XCTAssertEqual(held.nextTick(ready: true, waitsForScreen: false), 31)
+        type("x", at: 30.5, into: &held, ready: true, open: true, reached: &reached)
+        XCTAssertEqual(held.message(ready: true), .pause(partSent: true, reason: .connection))
+        held.tick(at: 31.5, ready: true, waitsForScreen: false, isLate: false)
+        XCTAssertEqual(held.message(ready: true), .discarded(partSent: true, reason: .connection))
+        XCTAssertNil(held.message(ready: true, connected: false))
+        type("ls", at: 31.6, into: &held, ready: true, open: true, reached: &reached)
+        XCTAssertEqual(reached, ["r", "m", " ", "ls"])
+    }
+
+    func testAnEndedConnectionSaysNothingToWhoTypedNothing() {
+        var held = Held(), reached: [String] = []
+        held.lose(.connection, at: 0, withSent: true, awaitsScreen: true)
+        XCTAssertNil(held.message(ready: false, connected: false))
+        type("a", at: 1, into: &held, ready: true, open: true, reached: &reached)
+        held.lose(.connection, at: 2, withSent: true, awaitsScreen: true)
+        XCTAssertNil(held.message(ready: false, connected: false), "The run was over")
+        held.hold("click", typed: false, at: 3)
+        held.lose(.connection, at: 3, withSent: true, awaitsScreen: true)
+        XCTAssertFalse(held.isWaiting)
+        XCTAssertNil(held.message(ready: false, connected: false))
+        // The first key without a connection is said at once.
+        held.refuse(.connection, at: 9)
+        XCTAssertEqual(held.message(ready: false, connected: false), .noConnection(partSent: false))
+    }
+
+    /// Typed blind while the window showed no terminal: a key right after the screen is refused, and who types nothing sees nothing.
+    func testKeysThatNobodySawMayHaveBegunTheRun() {
+        for types in [true, false] {
+            var held = Held(), reached: [String] = []
+            held.mayMissKeys(at: 0)
+            held.tick(at: 5, ready: true, waitsForScreen: false, isLate: false)
+            XCTAssertNil(held.message(ready: true))
+            if types {
+                type("d", at: 5.5, into: &held, ready: true, open: true, reached: &reached)
+                XCTAssertEqual(held.message(ready: true), .pause(partSent: false, reason: .connection))
+            }
+            let end = types ? 6.5 : 6
+            held.tick(at: end, ready: true, waitsForScreen: false, isLate: false)
+            XCTAssertEqual(held.message(ready: true), types ? .discarded(partSent: false, reason: .connection) : nil)
+            type("ls", at: end, into: &held, ready: true, open: true, reached: &reached)
+            XCTAssertEqual(reached, ["ls"])
+        }
+    }
+
+    /// Lost events break what waits; keys that go straight on are not touched by them. A program that ends breaks both.
+    func testLostEventsAndAProgramThatEnded() {
+        for (reason, withSent) in [(HeldTerminalInputLoss.events, false), (.program, true)] {
+            var held = Held(), reached: [String] = []
+            type("a", at: 0, into: &held, ready: true, open: true, reached: &reached)
+            held.lose(reason, at: 0.1, withSent: withSent)
+            XCTAssertEqual(held.message(ready: true), withSent ? .pause(partSent: true, reason: reason) : nil)
+            held = Held()
+            type("b", at: 0, into: &held, ready: false, reached: &reached)
+            held.lose(reason, at: 0.1, withSent: withSent)
+            XCTAssertEqual(held.message(ready: true), .pause(partSent: false, reason: reason))
+        }
+    }
+
+    /// Another program answers at the address: the rest of the run does not reach it, and nothing is said of a line that is gone.
+    func testAnotherProgramGetsNothingOfTheRun() {
+        var held = Held(), reached: [String] = []
+        type("a", at: 0, into: &held, ready: true, open: true, reached: &reached)
+        held.lose(.connection, at: 0.1, withSent: true, awaitsScreen: true)
+        held.changedProgram(at: 2)
+        type("b", at: 2, into: &held, ready: true, open: true, reached: &reached)
+        XCTAssertEqual(reached, ["a"])
+        XCTAssertEqual(held.message(ready: true), .pause(partSent: false, reason: .program))
+        // The window's other connection is not back yet, and ends once more: that does not make it the same program again.
+        held.refuse(.connection, at: 2.1)
+        held.lose(.connection, at: 2.2, withSent: true, awaitsScreen: true)
+        XCTAssertEqual(held.message(ready: true), .pause(partSent: false, reason: .program))
     }
 
     /// Whatever happens, what reaches the terminal is whole runs of keys, in order and once. Only a run that was cut may miss its end, and
@@ -170,6 +280,7 @@ final class HeldTerminalInputTests: XCTestCase {
             var random = Generator(state: UInt64(seed))
             var held = Held(), reached: [String] = [], runs: [[String]] = []
             var now = 0.0, lastKey = -100.0, ready = Bool.random(using: &random), front = true, late = false, known = Set<Int>()
+            var connected = true
             for step in 0..<Int.random(in: 5...80, using: &random) {
                 // Mostly fast typing, at times a pause, rarely an absence.
                 switch Int.random(in: 0..<20, using: &random) {
@@ -177,23 +288,36 @@ final class HeldTerminalInputTests: XCTestCase {
                 case 1, 2: now += Double.random(in: 0.9...2, using: &random)
                 default: now += Double.random(in: 0...0.4, using: &random)
                 }
-                switch Int.random(in: 0..<16, using: &random) {
+                switch Int.random(in: 0..<20, using: &random) {
                 case 0: ready = false; late = false
-                case 1: ready = true
+                case 1: ready = connected
+                case 16:
+                    connected.toggle()
+                    ready = false
+                    late = false
+                    if !connected { held.lose(.connection, at: now, withSent: true, awaitsScreen: true); held.mayMissKeys(at: now) }
+                case 17: held.lose(.program, at: now, withSent: true)
+                case 18: held.lose(.events, at: now, withSent: false)
                 case 2: front.toggle(); if front { ready = false; late = false }
                 case 3: late = !ready
-                case 4: held.tick(at: now, ready: ready, waitsForScreen: front && !ready, isLate: late)
+                case 4: held.tick(at: now, ready: ready, waitsForScreen: connected && front && !ready, isLate: late)
                 case 5, 6: if ready && front { send(&held, at: now, most: Int.random(in: 1...6, using: &random), reached: &reached) }
                 default:
                     let key = "\(step)"
                     if now - lastKey >= held.times.pause { runs.append([]) }
                     lastKey = now
                     runs[runs.count - 1].append(key)
-                    type(key, at: now, into: &held, ready: ready, open: ready && front, reached: &reached)
+                    // Without a connection the window may show no terminal, and then nobody sees the key.
+                    if !connected {
+                        if Bool.random(using: &random) { held.refuse(.connection, at: now) }
+                    } else {
+                        type(key, at: now, into: &held, ready: ready, open: ready && front, reached: &reached)
+                    }
                 }
                 checkCuts(seed)
             }
             // What still waits goes now, if it may.
+            connected = true
             ready = true
             send(&held, at: now, reached: &reached)
             checkCuts(seed)
@@ -205,8 +329,8 @@ final class HeldTerminalInputTests: XCTestCase {
                 for (index, run) in runs.enumerated() where !known.contains(index) {
                     guard run.contains(where: arrived.contains), !run.allSatisfy(there.contains) else { continue }
                     known.insert(index)
-                    switch held.message(ready: ready) {
-                    case .noScreen(true), .pause(true), .discarded(true): break
+                    switch held.message(ready: ready, connected: connected) {
+                    case .noConnection(true), .noScreen(true, _), .pause(true, _), .discarded(true, _): break
                     default: XCTFail("A cut run is said, seed \(seed)")
                     }
                 }
