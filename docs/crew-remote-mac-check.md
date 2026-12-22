@@ -14,12 +14,13 @@ You need:
 - a Mac with Xcode 26, herdr-core 0.1.23 (`hc --version`) and Claude Code signed in;
 - **another machine**, macOS or Linux, that you reach with `ssh` and a key, without typing a password, with Claude Code signed in. The test uses a little of your Claude quota on both.
 
-Build the test app. This can take a while, so do it earlier:
+Build the test app. This can take a while, so do it earlier. It uses a folder of its own, `~/wooloo-crew-check-src`, so your checkout keeps its branch and your changes:
 
 ```sh
 setopt interactivecomments nonomatch    # so that zsh takes these lines as they are
-cd ~/devel/wooloo            # your checkout
-git fetch && git switch --detach origin/main
+cd ~/devel/wooloo            # your checkout; only a new worktree is added to it
+git fetch origin && git worktree add --detach ~/wooloo-crew-check-src origin/main
+cd ~/wooloo-crew-check-src
 git log -1 --oneline         # write it down
 xcodebuild -project wooloo.xcodeproj -scheme wooloo -configuration Debug \
   -destination 'platform=macOS' -derivedDataPath build/crew-check \
@@ -30,7 +31,7 @@ xcodebuild -project wooloo.xcodeproj -scheme wooloo -configuration Debug \
 
 ```sh
 setopt interactivecomments nonomatch
-cd ~/devel/wooloo
+cd ~/wooloo-crew-check-src
 BOX=you@build-box            # how you reach the other machine with ssh
 export HC_SESSION=wooloo-crew-check
 CHECK=/private/tmp/wooloo-crew-check
@@ -150,7 +151,7 @@ There is no Revoke button yet. Closing the lead's tab cuts the access in the sam
    **You should see** lead at the same address, but as a shell instead of `claude-code`, and helper still running.
 4. **Start Crew…** again. **You should see** a warning that lead is at a shell, and then lead resumed in the same tab. Ask it again for the two words.
 
-If you have time, restart the Mac instead of step 3 and do step 4 after it. In that case set the variables of section 1 again.
+Don't restart the Mac halfway: macOS can empty `/private/tmp` then, and the test project is there. If you open a new Terminal window, set the variables of section 1 again.
 
 ## 5. Undo everything
 
@@ -167,7 +168,10 @@ rm -rf /private/tmp/wooloo-crew-check
 rm -rf ~/.local/state/herdr-core/wooloo-crew-check
 ssh "$BOX" 'rm -rf ~/crew-check-project ~/.local/state/herdr-core/wooloo-crew-check'
 unset HC_SESSION
+cd ~/devel/wooloo && git worktree remove ~/wooloo-crew-check-src
 ```
+
+If git refuses the last line because the folder has changes, look at them with `git -C ~/wooloo-crew-check-src status`. If they are only from the build, add `--force`.
 
 What is left are Claude's conversations and the crew's notes, all with `crew-check-project` in their name. See them first, and delete them if you want:
 
