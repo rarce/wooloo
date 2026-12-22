@@ -316,3 +316,11 @@ extension CrewPlanner {
         consents.isEmpty ? nil : CrewManifestStore.revision(of: consents.map { "\($0.machine)\n\($0.hub)\n\($0.text)" }.joined(separator: "\n--\n"))
     }
 }
+
+// Here and not beside the rest: `wooloo-crew` compiles that file, without the planner.
+extension CrewMachines {
+    /// `hc` with `words`, between backquotes, for a person to run in a terminal of this Mac. Every text that gives such a command makes it here: it
+    /// names the core's session, and drops the socket that would win over it. In a Terminal window `hc` alone reaches the default core, where the
+    /// same address may be another terminal. `env` makes it the same line in any shell.
+    static func advised(_ words: String, session: String) -> String { "`env -u HC_SOCKET HC_SESSION=\(CrewPlanner.shellWord(session)) hc \(words)`" }
+}
