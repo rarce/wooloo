@@ -678,6 +678,19 @@ final class CrewNativeTests: XCTestCase {
         }, ["terminal.list", "machine.list"])
     }
 
+    /// Until the first list arrives, or while it fails, the rows of the roles on machines say so.
+    func testTheRosterKnowsThePlacesWithoutCore() async throws {
+        let none = try await backend.crewRosterPlaces(root: repo, roles: ["fx-dev"])
+        XCTAssertEqual(none, CrewRosterStar())
+        try place(CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/x"))
+        let star = try await backend.crewRosterPlaces(root: repo, roles: ["fx-lead", "fx-dev"])
+        XCTAssertEqual(star.places, ["fx-dev": .init(machine: "build-box")])
+        XCTAssertEqual(core.lock.withLock { core.calls.filter { $0.method.hasSuffix(".list") }.count }, 0, "core is not asked")
+        let rows = { CrewRoster.rows(roles: ["fx-dev"], writer: nil, terminals: [], board: nil, star: $0) }
+        XCTAssertEqual(rows(star).first?.notRunningLine, "Checking build-box…")
+        XCTAssertEqual(rows(star.unread).first?.spokenState, "Could not be checked")
+    }
+
     // MARK: The machine picker
 
     func testThePickerReadsTheCrewAndCoreOnly() async throws {

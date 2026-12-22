@@ -129,6 +129,18 @@ struct CrewRosterStar: Equatable, Sendable {
         return star
     }
 
+    /// Where the hosts file places the roles, before core has said anything of them.
+    static func placed(roles: [String], hosts loaded: CrewHostsFile.Loaded) -> CrewRosterStar {
+        switch loaded {
+        case .missing: return CrewRosterStar()
+        case .unreadable: return CrewRosterStar(problem: unreadableHosts)
+        case .hosts(let hosts):
+            var star = CrewRosterStar()
+            for role in roles { star.places[role] = hosts.machine(of: role).map { Place(machine: $0) } }
+            return star
+        }
+    }
+
     /// What is known when core's list could not be read: where the roles are, and nothing of whether they run.
     var unread: CrewRosterStar {
         var star = CrewRosterStar(writerProblem: writerProblem, problem: problem)

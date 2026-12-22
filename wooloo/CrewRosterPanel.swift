@@ -174,7 +174,10 @@ struct CrewRosterPanel: View {
             guard let space else { return }
             do {
                 let incoming = try await boardModel.inspect(identity: space.identity) { try await space.read(.inspect) }
+                // Before the rows: a role on a machine is never said to be not running, also while core's list fails.
+                let places = incoming.exists == true ? await space.rosterPlaces(incoming) : CrewRosterStar()
                 try Task.checkCancellation()
+                if star != places { star = places }
                 manifest = incoming
                 terminals = []
                 problem = nil

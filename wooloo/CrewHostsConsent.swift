@@ -12,7 +12,7 @@ enum CrewHostsConsent {
     /// and one for each thing more that they should know. The design's §4, so a change to the scope changes it here and in the test.
     static func text(machine: String, hub: String) -> String {
         [
-            "Programs of your account on \(machine) can type into \(hub)’s terminal and read it, as if they were you.",
+            "Any program of your account on \(machine) can type into \(hub)’s terminal and read it, as if it were you.",
             "They can read its screen, its scrollback and its record: the command line, with the conversation’s id.",
             "The access stays when herdr-core restarts, and when \(hub)’s agent restarts in the same terminal. Removing \(machine) only suspends it.",
             "It ends only when \(hub)’s terminal is replaced by a new one, which the Revoke button does, or when you close \(hub)’s tab, which deletes its record.",
