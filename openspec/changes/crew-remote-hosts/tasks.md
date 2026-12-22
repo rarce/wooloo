@@ -131,7 +131,10 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
   `CrewMessaging:301/341`, `CrewSpaceView`, `cachedLiveCrewTerminals`) by the declared-machine rule, and leave
   the ones marked "stays local".
 - [ ] 5.3 Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
-  machines, saving to the local state with the consent text.
+  machines, saving to the local state with the consent text. **Before it takes a role off a machine or moves it, it asks the
+  old machine**: a role that still runs there refuses, and one that cannot be checked refuses or warns by the rules of T2
+  (design.md). That save does not change the roster, so T1 would not ask; without this, a role that still runs there is
+  resumed in its new place with no warning (design.md, "What a machine's row counts for", the accepted limit).
 - [ ] 5.8 (from 4.2) While a save asks the machines, up to 13 s, the sheet says so ("Checking build-box…"). On a Mac, by hand: the warning after a save shows, wraps at the
   sheet's smallest width, is not taken for "not saved", and goes away with the next action.
 
