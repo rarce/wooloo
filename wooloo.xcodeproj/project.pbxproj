@@ -216,6 +216,7 @@
 		C3000000000000000000C817 /* CrewManifestEditorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000C818 /* CrewManifestEditorTests.swift */; };
 		C3000000000000000000C819 /* CrewManifestEditorSaveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000C81A /* CrewManifestEditorSaveTests.swift */; };
 		A12000000000000000000212 /* CrewSpaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A12000000000000000000213 /* CrewSpaceView.swift */; };
+		E4400000000000000005A002 /* CrewRosterPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4400000000000000005A001 /* CrewRosterPanel.swift */; };
 		A13200000000000000000212 /* CrewBoardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A13200000000000000000213 /* CrewBoardView.swift */; };
 		C3000000000000000000E303 /* CoreConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E304 /* CoreConnection.swift */; };
 		C3000000000000000000E301 /* CoreProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E302 /* CoreProtocol.swift */; };
@@ -793,6 +794,7 @@
 		C3000000000000000000C818 /* CrewManifestEditorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewManifestEditorTests.swift; sourceTree = "<group>"; };
 		C3000000000000000000C81A /* CrewManifestEditorSaveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewManifestEditorSaveTests.swift; sourceTree = "<group>"; };
 		A12000000000000000000213 /* CrewSpaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewSpaceView.swift; sourceTree = "<group>"; };
+		E4400000000000000005A001 /* CrewRosterPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRosterPanel.swift; sourceTree = "<group>"; };
 		A13200000000000000000213 /* CrewBoardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewBoardView.swift; sourceTree = "<group>"; };
 		C3000000000000000000E304 /* CoreConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreConnection.swift; sourceTree = "<group>"; };
 		C3000000000000000000E302 /* CoreProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreProtocol.swift; sourceTree = "<group>"; };
@@ -1217,6 +1219,7 @@
 				C3000000000000000000CA14 /* CrewSendRecord.swift */,
 				C3000000000000000000CA15 /* CrewMessaging.swift */,
 				A12000000000000000000213 /* CrewSpaceView.swift */,
+				E4400000000000000005A001 /* CrewRosterPanel.swift */,
 				A13200000000000000000213 /* CrewBoardView.swift */,
 				C3000000000000000000E304 /* CoreConnection.swift */,
 				C3000000000000000000E302 /* CoreProtocol.swift */,
@@ -1945,6 +1948,7 @@
 				C3000000000000000000C813 /* CrewManifestTransition.swift in Sources */,
 				C3000000000000000000C815 /* CrewManifestStore.swift in Sources */,
 				A12000000000000000000212 /* CrewSpaceView.swift in Sources */,
+				E4400000000000000005A002 /* CrewRosterPanel.swift in Sources */,
 				A13200000000000000000212 /* CrewBoardView.swift in Sources */,
 				C3000000000000000000E303 /* CoreConnection.swift in Sources */,
 				C3000000000000000000E301 /* CoreProtocol.swift in Sources */,
