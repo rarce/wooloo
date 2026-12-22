@@ -25,20 +25,22 @@ jobs:
       - name: Ten times as it is
         run: |
           for i in 1 2 3 4 5 6 7 8 9 10; do
-            xcodebuild test-without-building $BASE -parallel-testing-enabled NO -only-testing:woolooTests/WorkspaceFilesRemoteTests/testRemoteWalkStopsSoonAfterItIsCut 2>&1 | grep -E "^Test [Cc]ase.*(passed|failed)|error:" || true
+            xcodebuild test-without-building $BASE -parallel-testing-enabled NO -only-testing:woolooTests/WorkspaceFilesRemoteTests/testRemoteWalkStopsSoonAfterItIsCut 2>&1 | grep -E "^Test [Cc]ase.*(passed|failed)|error: -" || true
           done
-      - name: Without the stop after the cut
+      - name: Two planted mistakes
         run: |
-          python3 - <<'PY'
-          p = "wooloo/WorkspaceFiles+Listing.swift"
-          s = open(p).read()
-          a = 'elif [ -e "$t/cut" ]; then exit 255; fi;'
-          assert s.count(a) == 1
-          open(p, "w").write(s.replace(a, "fi;"))
-          PY
-          git diff --stat
           set -o pipefail
-          xcodebuild build-for-testing $BASE 2>&1 | grep -E "error:|\\*\\* "
-          for i in 1 2 3; do
-            xcodebuild test-without-building $BASE -parallel-testing-enabled NO -only-testing:woolooTests/WorkspaceFilesRemoteTests/testRemoteWalkStopsSoonAfterItIsCut 2>&1 | grep -E "^Test [Cc]ase.*(passed|failed)|error:" || true
+          cp wooloo/WorkspaceFiles+Listing.swift original.swift
+          for kind in never late; do
+            KIND=$kind python3 - <<'PY'
+          import os
+          s = open("original.swift").read()
+          a = 'elif [ -e "$t/cut" ]; then exit 255; fi;'
+          b = {"never": "fi;", "late": 'elif [ "$d" -gt 1 ] && [ -e "$t/cut" ]; then exit 255; fi;'}[os.environ["KIND"]]
+          assert s.count(a) == 1
+          open("wooloo/WorkspaceFiles+Listing.swift", "w").write(s.replace(a, b))
+          PY
+            echo "MISTAKE $kind"
+            xcodebuild build-for-testing $BASE 2>&1 | grep -E "error:|\\*\\* "
+            xcodebuild test-without-building $BASE -parallel-testing-enabled NO -only-testing:woolooTests/WorkspaceFilesRemoteTests/testRemoteWalkStopsSoonAfterItIsCut 2>&1 | grep -E "^Test [Cc]ase.*(passed|failed)|error: -" || true
           done

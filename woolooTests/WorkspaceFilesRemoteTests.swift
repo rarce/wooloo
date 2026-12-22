@@ -1131,8 +1131,9 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
     }
 
     /// Once `head` cut the walk, the next `find` ends it, even in the folder being read: a write
-    /// into the pipe may not fail for a while, since `tr` buffers it. Here every `find` of folders to read
-    /// takes 2 s, and the one of files waits 0.3 s after printing, by when `head` has cut the walk.
+    /// into the pipe may not fail for a while, since `tr` buffers it. Here the `find` of files does
+    /// not end before the walk is cut, and every `find` of folders to read leaves a line: after the
+    /// cut there must be none. No time is measured, since the first SSH command of a Mac can take seconds.
     func testRemoteWalkStopsSoonAfterItIsCut() throws {
         let maximum = WorkspaceFiles.maximumFiles
         let budget = WorkspaceFiles.folderWalkBudget
@@ -1144,21 +1145,25 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         WorkspaceFiles.folderWalkBudget = 30
         try sandbox.write(Dictionary(uniqueKeysWithValues: (0..<3_000).map { ("f\($0).txt", "x\n") }), in: "deep")
         try sandbox.sh("mkdir -p a/b/c", in: "deep")
+        let log = sandbox.path("walk.log")
         try sandbox.write(["shims/find": """
             #!/bin/sh
             case " $* " in
             *" ( -name node_modules "*) ;;
-            *" -type d "*) sleep 2;;
-            *" -type f "*) /usr/bin/find "$@"; sleep 0.3; exit 0;;
+            *" -type d "*) echo folders >> '\(log)';;
+            *" -type f "*)
+                /usr/bin/find "$@"
+                n=0; while [ ! -e "$t/cut" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+                if [ -e "$t/cut" ]; then echo cut >> '\(log)'; else echo "not cut" >> '\(log)'; fi
+                exit 0;;
             esac
             exec /usr/bin/find "$@"
             """], in: ".")
         try sandbox.sh("chmod 755 shims/find")
         for includeIgnored in [true, false] {
-            let started = Date()
+            try? FileManager.default.removeItem(atPath: log)
             XCTAssertTrue(try WorkspaceFiles.quickOpenFiles(at: remote("deep"), includeIgnored: includeIgnored).truncated)
-            // About 1.6 s when it stops; one more `find` of folders adds 2 s. The limit leaves both sides room on a busy machine.
-            XCTAssertLessThan(Date().timeIntervalSince(started), 3, "Ignored: \(includeIgnored)")
+            XCTAssertEqual(try String(contentsOfFile: log, encoding: .utf8), "cut\n", "Ignored: \(includeIgnored)")
         }
     }
 
