@@ -489,6 +489,46 @@ final class CoreKittyImageTests: XCTestCase {
         await rig.stop()
     }
 
+    /// #483: a deeper attach that takes the pane's place carries the image the displayed attachment shows, and keys typed
+    /// before the switch go out on the old stream and those typed after it on the new one, each once and in order.
+    @MainActor
+    func testADeeperAttachKeepsTheImageAndTheKeysGoToTheStreamThatIsShown() async throws {
+        let rig = Rig(focused: true, owner: self)
+        defer { Task { await rig.stop() } }
+        let rendered = placeholders(31)
+        let deepPaint = Data("\(Self.esc)[!p".utf8) + Data((0..<3000).map { "line \($0)\r\n" }.joined().utf8) + rendered
+            + Data("\(Self.esc)[?9001l".utf8)
+        let plain = Data("\(Self.esc)[!p\(Self.esc)[?9001l".utf8)
+        rig.core.update {
+            $0.initialPaintForAttach = { params in (params["history"] as? Int ?? 0) >= CoreFindWidening.history ? deepPaint : plain }
+        }
+        rig.start()
+        try await rig.wait("first attach") { rig.channels().count == 1 }
+        rig.server?.send(transmit(31) + place(31) + placeholders(31), on: rig.channels()[0])
+        try await rig.wait("the image on screen") { rig.surfaces(of: "t1").contains { $0.graphics.count == 2 } }
+        rig.drainHeld.withLock { $0 = true }
+        rig.presentation.widenHistory(in: "t1")
+        try await rig.wait("the candidate") { rig.channels().count == 2 && rig.presentation.wideningPanes == ["t1"] }
+        XCTAssertTrue(rig.presentation.sendInput(.text("a"), to: "t1"))
+        let mark = rig.surfaces.withLock { $0.count }
+        rig.drainHeld.withLock { $0 = false }
+        rig.presentation.nudge()
+        try await rig.wait("the switch") { (rig.presentation.searchedLines(in: "t1") ?? 0) > 2000 }
+        XCTAssertTrue(rig.presentation.sendInput(.text("b"), to: "t1"))
+        try await Task.sleep(for: .milliseconds(150))
+        let after = rig.surfaces(of: "t1", after: mark)
+        XCTAssertFalse(after.isEmpty)
+        XCTAssertTrue(after.allSatisfy { $0.graphics.count == 2 }, "The image is on every surface after the switch")
+        let channels = rig.channels()
+        let typed = (rig.server?.recordedFrames() ?? []).filter { $0.kind == .data && $0.channel != 0 }
+            .compactMap { frame -> String? in
+                let text = String(decoding: frame.payload, as: UTF8.self)
+                return text == "a" || text == "b" ? "\(frame.channel):\(text)" : nil
+            }
+        XCTAssertEqual(typed, ["\(channels[0]):a", "\(channels[1]):b"])
+        await rig.stop()
+    }
+
     @MainActor
     func testTheImageDoesNotComeBackAfterThirtyMinutes() async throws {
         let rig = Rig(focused: true, owner: self)

@@ -2060,6 +2060,19 @@ final class HerdrStore: ObservableObject {
         surfaceStream?.endFind()
     }
 
+    /// A new find opened on the selected pane: the pane may be attached again with a deeper history so older output can be
+    /// found (#483). Only for a local core: replaying up to 5 MB over SSH is not measured, so a pane of a machine keeps its
+    /// reach and the bar says so ("Searched the last N lines").
+    func widenTerminalFindHistory() {
+        guard machine == nil, let paneID = selectedPaneID else { return }
+        surfaceStream?.widenHistory(in: paneID)
+    }
+
+    /// The bar closed.
+    func cancelTerminalFindWidening() {
+        surfaceStream?.cancelWidening()
+    }
+
     func selectedTerminalText(in paneID: String, generation: UInt64,
                               fromRow startRow: Int, column startColumn: Int,
                               toRow endRow: Int, column endColumn: Int) -> String? {

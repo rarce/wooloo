@@ -385,6 +385,13 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private var activeFind: (paneID: String, query: String)?
     /// The pane whose attachment was replaced while `activeFind` was on it, waiting for the new paint.
     private var findRestartPane: String?
+    /// A deeper attach of a pane being tried beside the displayed one (#483, D7): fed by the drain, never drawn, never
+    /// typed into, never answering Core. It moves no per-pane state until it replaces the displayed attachment.
+    private var widening: [String: Attachment] = [:]
+    /// Panes a new find asked a candidate for, taken by the layout pass.
+    private var wideningRequests: [String] = []
+    /// Streams of dropped candidates and of displayed attachments a switch replaced, closed outside the lock.
+    private var wideningDiscards: [(channel: UInt32, generation: UUID?, retiresInput: Bool)] = []
     /// Asked, outside the lock, to run the search again on a pane whose attachment was replaced.
     var onFindRestart: (@Sendable (String, String) -> Void)? {
         get { lock.withLock { findRestartHandler } }
@@ -431,6 +438,16 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         var initialPaintAborted = false
         var paintDeadline = ProcessInfo.processInfo.systemUptime + 0.2
         var history = CoreTerminalPresentation.attachHistory
+        /// A new find has tried (or is trying) a deeper attach for this attachment, and one a switch made is born so:
+        /// opening the bar again never starts another replay (#483).
+        var findTried = false
+        /// Whether the whole path takes AUTOMATIC_INPUT frames: the replies of a candidate that took the pane's place.
+        var automatic = false
+        /// For a candidate (`widening`): the id of the displayed attachment it would replace, when it began, and the
+        /// time its paint may stay quiet until.
+        var replacesID: UInt64 = 0
+        var candidateStartedAt: TimeInterval = 0
+        var candidateQuietUntil: TimeInterval = 0
         var barrierSeq: UInt64 = 0
         var remotelyClosed = false
         /// Kitty images of an earlier attach, restored where the new paint ends.
@@ -634,6 +651,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 ended = watchers
                 watchers = [:]
                 watchRequests = []
+                widening = [:]
+                wideningRequests = []
+                wideningDiscards = []
                 for entry in pendingDrainClosed where !entry.attachment.inbox.isEmpty { entry.attachment.writePTY(entry.attachment.inbox) }
                 invalidateTree()
                 attachments = [:]
@@ -659,6 +679,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 var deadlines = attachments.values.filter { !$0.initialModesReady && !$0.initialPaintAborted && !$0.observing }
                     .map(\.paintDeadline)
                 deadlines += attachments.values.filter(\.awaitingInitialPaint).map(\.initialComposeDeadline)
+                deadlines += widening.values.map { CoreFindWidening.nextCheck(quietUntil: $0.candidateQuietUntil, started: $0.candidateStartedAt) }
                 if let nextComposeDeadline, !attachments.values.contains(where: \.awaitingInitialPaint) { deadlines.append(nextComposeDeadline) }
                 return .now() + max(0, (deadlines.min() ?? (now + 0.25)) - now)
             }
@@ -669,11 +690,14 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
                 guard try readTreeIfNeeded(on: connection) else {
                     if let surface = drain() { onSurface(surface) }
+                    flushWideningDiscards(on: connection)
                     return
                 }
                 writeRatioIfDue()
                 try arrange(on: connection)
+                startCandidates(on: connection)
                 if let surface = drain() { onSurface(surface) }
+                flushWideningDiscards(on: connection)
                 try recoverInitialPaint(on: connection)
                 serviceWatchers(on: connection)
                 let channels = lock.withLock { attachments.map { ($0.key, $0.value.channel) } }
@@ -1487,6 +1511,255 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         }
     }
 
+    // MARK: A deeper attach for a new find (#483)
+
+    /// The bar opened on `paneID` (a new ⌘F, or ⌘F with the bar open): tries once, per attachment, to attach the pane with
+    /// `CoreFindWidening.history` lines, beside the one shown. Nothing happens when this attachment was tried, the pane is
+    /// watched only, or a candidate is already there. The layout pass starts it.
+    func widenHistory(in paneID: String) {
+        let asked = lock.withLock { () -> Bool in
+            guard connection != nil, !cancelled, windowFocused == true, widening[paneID] == nil,
+                  let live = attachments[paneID], !live.observing, !live.findTried, !live.remotelyClosed,
+                  live.initialModesReady, !live.initialPaintAborted else { return false }
+            attachments[paneID]?.findTried = true
+            wideningRequests.append(paneID)
+            return true
+        }
+        if asked { wake.signal() }
+    }
+
+    /// The bar closed: a candidate still being painted is dropped and its try is spent, because a switch some seconds later
+    /// would take someone who is reading or selecting to the bottom of the pane.
+    func cancelWidening() {
+        let dropped = lock.withLock { () -> Bool in
+            wideningRequests = []
+            let panes = Array(widening.keys)
+            panes.forEach(dropCandidate)
+            return !panes.isEmpty
+        }
+        if dropped { wake.signal() }
+    }
+
+    /// Called with `lock` held: output of the stream that is shown for `terminal` reaches its inbox, with what the drain
+    /// paces by: the first byte's time, the end of the initial wait and the echo of a key (which composes at once). The
+    /// route of every shown stream goes through here, a switched candidate's included.
+    private func appendToShown(_ data: Data, terminal: String) {
+        if attachments[terminal]?.firstDataAt == nil, TerminalPipelineMetrics.shared != nil {
+            attachments[terminal]?.firstDataAt = TerminalPipelineMetrics.now()
+        }
+        if !data.isEmpty {
+            if attachments[terminal]?.receivedInitialBytes == false {
+                attachments[terminal]?.receivedInitialBytes = true
+                attachments[terminal]?.initialComposeDeadline = ProcessInfo.processInfo.systemUptime + 0.005
+            }
+            if pendingPriorityPane == terminal {
+                if ProcessInfo.processInfo.systemUptime <= priorityExpiresAt { priorityProgress = true }
+                pendingPriorityPane = nil
+            }
+        }
+        attachments[terminal]?.inbox.append(data)
+    }
+
+    /// The pane a key was typed in whose echo has not arrived yet, for tests.
+    var inputEchoPending: String? { lock.withLock { pendingPriorityPane } }
+
+    /// Wakes the layout loop, so tests that held the drain see what they released.
+    func nudge() { wake.signal() }
+
+    /// The panes with a deeper attach pending, for tests.
+    var wideningPanes: Set<String> { lock.withLock { Set(widening.keys) } }
+
+    /// Called with `lock` held: ends the candidate of `terminal`, whose stream is closed outside the lock.
+    private func dropCandidate(_ terminal: String) {
+        guard let candidate = widening.removeValue(forKey: terminal) else { return }
+        wideningDiscards.append((candidate.channel, candidate.channelGeneration, false))
+    }
+
+    /// Called with `lock` held: a candidate lives only while the attachment it would replace is still the one shown, at the
+    /// same size and place, in the visible tab of a focused window and a live connection. A resize or move of the pane, a
+    /// focus change that attached it again, another tab, the pane leaving the tree and a dropped connection each end it.
+    private func reconcileCandidates() {
+        for (terminal, candidate) in widening {
+            guard connection != nil, !cancelled, windowFocused == true,
+                  let live = attachments[terminal], live.id == candidate.replacesID, !live.observing, !live.remotelyClosed,
+                  live.rect == candidate.rect, placedRect(terminal) == candidate.rect else {
+                dropCandidate(terminal)
+                continue
+            }
+        }
+    }
+
+    /// Closes, outside the lock, the streams of candidates dropped and of attachments a switch replaced.
+    private func flushWideningDiscards(on connection: CoreConnection) {
+        let discards = lock.withLock { () -> [(channel: UInt32, generation: UUID?, retiresInput: Bool)] in
+            defer { wideningDiscards = [] }
+            return wideningDiscards
+        }
+        for discard in discards {
+            if discard.retiresInput { connection.retireInput(generation: discard.generation) }
+            connection.discard(channel: discard.channel, ifActiveGeneration: discard.generation)
+        }
+    }
+
+    /// Called with `lock` held, in the drain: feeds each candidate its own output (the same stream pass, but it composes
+    /// nothing), judges it, and switches the ones that hold more. Returns whether a pane switched.
+    private func serviceCandidates(now: TimeInterval) -> Bool {
+        reconcileCandidates()
+        var switched = false
+        for terminal in Array(widening.keys) {
+            guard var candidate = widening[terminal], let live = attachments[terminal] else { continue }
+            let data = candidate.inbox
+            candidate.inbox = Data()
+            if !data.isEmpty { candidate.ingest(data, now: now) }
+            widening[terminal] = candidate
+            let verdict = CoreFindWidening.verdict(
+                paintComplete: candidate.initialModesReady,
+                candidateRows: { candidate.emulator.scrollPosition.total }, candidateColumns: candidate.emulator.cols,
+                displayedRows: { live.emulator.scrollPosition.total }, displayedColumns: live.emulator.cols,
+                margin: live.emulator.scrollPosition.length, now: now, started: candidate.candidateStartedAt,
+                quietUntil: candidate.candidateQuietUntil)
+            switch verdict {
+            case .wait: continue
+            case .drop: dropCandidate(terminal)
+            case .switchToCandidate:
+                switchToCandidate(terminal, now: now)
+                switched = true
+            }
+        }
+        if switched || !wideningDiscards.isEmpty { wake.signal() }
+        return switched
+    }
+
+    /// Called with `lock` held. The ONLY point where a candidate moves per-pane state: it takes the place of the displayed
+    /// attachment in one step (that one retired with its images handed on, its search handed over by D2, its held input going
+    /// on through the new channel at the next pass), and is born with its try spent.
+    private func switchToCandidate(_ terminal: String, now: TimeInterval) {
+        guard var candidate = widening.removeValue(forKey: terminal), let live = attachments[terminal] else { return }
+        let carried = retire(live, handingOff: true)
+        wideningDiscards.append((live.channel, live.channelGeneration, true))
+        candidate.pendingImages = carried
+        candidate.paintDeadline = now
+        candidate.awaitingInitialPaint = false
+        candidate.receivedInitialBytes = true
+        candidate.swallowsClick = live.swallowsClick
+        candidate.draining = live.draining
+        candidate.sizesSent = live.sizesSent
+        candidate.findTried = true
+        candidate.barrierSeq = max(live.barrierSeq, candidate.barrierSeq)
+        candidate.grid = Self.blankGrid(cols: candidate.emulator.cols, rows: candidate.emulator.rows)
+        // The candidate answered nothing while it was beside the shown pane. Taking its place, it answers Core's queries and
+        // copies for the program, as `attach` sets up for every active attachment.
+        if let connection, let generation = candidate.channelGeneration {
+            let (channel, automatic) = (candidate.channel, candidate.automatic)
+            candidate.emulator.onReply = { [weak connection] reply in
+                try? connection?.send(CoreFrame(channel: channel, kind: automatic ? .automaticInput : .data, payload: reply),
+                                      ifActiveGeneration: generation)
+            }
+        }
+        candidate.emulator.onClipboard = { [weak self] text in self?.copyToClipboard(text) }
+        attachments[terminal] = candidate
+        updateFocusedViewers()
+        dirty = true
+    }
+
+    /// Starts the candidates asked for, outside the lock. A refusal, an error or a change under it just ends the try: the
+    /// displayed attachment stays, the tree is not reloaded and nothing is repeated.
+    private func startCandidates(on connection: CoreConnection) {
+        let asked = lock.withLock { () -> [String] in
+            defer { wideningRequests = [] }
+            return wideningRequests
+        }
+        for terminal in asked { startCandidate(terminal, on: connection) }
+    }
+
+    private func startCandidate(_ terminal: String, on connection: CoreConnection) {
+        let attachStart = TerminalPipelineMetrics.now()
+        let state = lock.withLock { () -> (live: Attachment, cell: (Int, Int), colors: (foreground: TerminalRGB, background: TerminalRGB, cursor: TerminalRGB, ansi: [TerminalRGB])?)? in
+            guard widening[terminal] == nil, !cancelled, windowFocused == true, isTerminalPanelVisible, tab?.id == wantedTab,
+                  let live = attachments[terminal], !live.observing, !live.remotelyClosed, live.initialModesReady,
+                  placedRect(terminal) == live.rect else { return nil }
+            return (live, (cellWidth, cellHeight), theme)
+        }
+        guard let state else { return }
+        let rect = state.live.rect
+        func report(_ outcome: String, channel: UInt32? = nil) {
+            TerminalPipelineMetrics.shared?.span("core-attach", start: attachStart,
+                detail: "result=\(outcome),observe=false,history=\(CoreFindWidening.history),candidate=true,channel=\(channel.map(String.init) ?? "none"),cols=\(rect.width),rows=\(rect.height),rect=\(rect.x):\(rect.y):\(rect.width):\(rect.height)")
+        }
+        var params: [String: Any] = ["terminal": terminal, "cols": rect.width, "rows": rect.height,
+                                     "history": CoreFindWidening.history, "observe": false]
+        if let colors = state.colors {
+            params["display"] = ["fg": colors.foreground.hex, "bg": colors.background.hex,
+                                 "cursor": colors.cursor.hex, "cell": [state.cell.0, state.cell.1]]
+        }
+        let result: CoreAttachResult
+        do {
+            // Not `attach`: its failure means "the terminal is gone" and reloads the tree. A candidate's failure is its own.
+            result = try connection.call("terminal.attach", params, as: CoreAttachResult.self, presentation: true)
+        } catch {
+            report("error")
+            return
+        }
+        let channel = result.channel
+        let generation = connection.presentationGeneration(channel: channel)
+        let channelGeneration = connection.channelGeneration(channel)
+        guard let emulator = try? VTTerminal(cols: rect.width, rows: rect.height) else {
+            report("error", channel: channel)
+            connection.discard(channel: channel)
+            return
+        }
+        try? emulator.resize(cols: rect.width, rows: rect.height, cellWidth: state.cell.0, cellHeight: state.cell.1)
+        if let colors = state.colors { Self.apply(colors, to: emulator) }
+        // No `onReply` and no clipboard hook: the displayed attachment answers Core's queries, never the candidate.
+        let accepted = lock.withLock { () -> Bool in
+            guard widening[terminal] == nil, attachments[terminal]?.id == state.live.id, !cancelled else { return false }
+            nextAttachmentID &+= 1
+            let now = ProcessInfo.processInfo.systemUptime
+            var candidate = Attachment(id: nextAttachmentID, terminal: terminal, channel: channel, channelGeneration: channelGeneration,
+                                       emulator: emulator, rect: rect, observing: false, history: CoreFindWidening.history,
+                                       grid: [], measurementConnection: connection, measurementGeneration: generation)
+            candidate.findTried = true
+            candidate.automatic = connection.hello?.features.contains("automatic_input") == true && result.automaticInput == true
+            candidate.replacesID = state.live.id
+            candidate.candidateStartedAt = now
+            candidate.candidateQuietUntil = now + CoreFindWidening.paintQuiet
+            widening[terminal] = candidate
+            return true
+        }
+        report(accepted ? "ok" : "discarded", channel: channel)
+        guard accepted else {
+            connection.discard(channel: channel)
+            return
+        }
+        connection.route(channel: channel, onData: { [weak self] data in
+            guard let self else { return }
+            self.lock.withLock {
+                let now = ProcessInfo.processInfo.systemUptime
+                if let candidate = self.widening[terminal], candidate.channel == channel, candidate.channelGeneration == channelGeneration {
+                    self.widening[terminal]?.inbox.append(data)
+                    self.widening[terminal]?.candidateQuietUntil = CoreFindWidening.quietUntil(
+                        now: now, hadBytes: !data.isEmpty, current: candidate.candidateQuietUntil, started: candidate.candidateStartedAt)
+                } else if self.attachments[terminal]?.channel == channel, self.attachments[terminal]?.channelGeneration == channelGeneration {
+                    // After a switch this stream is the pane's.
+                    self.appendToShown(data, terminal: terminal)
+                }
+            }
+            self.wake.signal()
+        }, onClose: { [weak self] in
+            guard let self else { return }
+            self.lock.withLock {
+                if self.widening[terminal]?.channel == channel {
+                    self.dropCandidate(terminal)
+                } else if self.attachments[terminal]?.channel == channel {
+                    self.attachments[terminal]?.remotelyClosed = true
+                    self.invalidateTree()
+                    self.updateFocusedViewers()
+                }
+            }
+            self.wake.signal()
+        })
+    }
+
     /// Resizes an observer's emulator to the size Core reports. Output that came before the
     /// resize was laid out at the old size, so it goes in first. Called under `lock`.
     private static func resize(_ attachment: Attachment, in attachments: inout [String: Attachment],
@@ -1524,7 +1797,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let attachStart = TerminalPipelineMetrics.now()
         func report(_ outcome: String, channel: UInt32? = nil, cols: Int = 0, rows: Int = 0) {
             TerminalPipelineMetrics.shared?.span("core-attach", start: attachStart,
-                detail: "result=\(outcome),observe=\(observe),channel=\(channel.map(String.init) ?? "none"),cols=\(cols),rows=\(rows),rect=\(rect.x):\(rect.y):\(rect.width):\(rect.height)")
+                detail: "result=\(outcome),observe=\(observe),history=\(history),candidate=false,channel=\(channel.map(String.init) ?? "none"),cols=\(cols),rows=\(rows),rect=\(rect.x):\(rect.y):\(rect.width):\(rect.height)")
         }
         var params: [String: Any] = ["terminal": terminal, "cols": rect.width, "rows": rect.height,
                                      "history": history, "observe": observe]
@@ -1649,20 +1922,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             // A stream this presentation closed may still deliver; only the current one counts.
             self.lock.withLock {
                 if self.attachments[terminal]?.channel == channel && self.attachments[terminal]?.channelGeneration == channelGeneration {
-                    if self.attachments[terminal]?.firstDataAt == nil, TerminalPipelineMetrics.shared != nil {
-                        self.attachments[terminal]?.firstDataAt = TerminalPipelineMetrics.now()
-                    }
-                    if !data.isEmpty {
-                        if self.attachments[terminal]?.receivedInitialBytes == false {
-                            self.attachments[terminal]?.receivedInitialBytes = true
-                            self.attachments[terminal]?.initialComposeDeadline = ProcessInfo.processInfo.systemUptime + 0.005
-                        }
-                        if self.pendingPriorityPane == terminal {
-                            if ProcessInfo.processInfo.systemUptime <= self.priorityExpiresAt { self.priorityProgress = true }
-                            self.pendingPriorityPane = nil
-                        }
-                    }
-                    self.attachments[terminal]?.inbox.append(data)
+                    self.appendToShown(data, terminal: terminal)
                 } else {
                     if let idx = self.pendingDrainClosed.firstIndex(where: { $0.attachment.channel == channel && $0.attachment.channelGeneration == channelGeneration }) {
                         self.pendingDrainClosed[idx].attachment.inbox.append(data)
@@ -1861,6 +2121,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 }
                 attachments[terminal] = attachment
             }
+            if serviceCandidates(now: now) { changed = true }
             if needsFollowTimer, !followTimerScheduled {
                 // Nothing else wakes the drain when the output stops: look again once it has been quiet.
                 followTimerScheduled = true

@@ -494,6 +494,8 @@ struct ContentCommands {
             let terminal = effects.releaseTerminalKeyboard()
             if terminal != nil || !window.showsTerminalFind { window.terminalFindReturnFocus.view = terminal }
             window.showsTerminalFind = true
+            // A new find (⌘F again with the bar open counts too): the pane may be attached with a deeper history (#483).
+            herdr.widenTerminalFindHistory()
             if let field = window.terminalFindReturnFocus.field { field.window?.makeFirstResponder(field) }
         case .crew(let command):
             guard herdr.isConnected, hasCrew else {

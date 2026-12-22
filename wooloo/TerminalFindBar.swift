@@ -93,6 +93,7 @@ struct TerminalFindBar: View, FindNavigation {
         .onDisappear {
             searching?.cancel()
             store.endTerminalFind()
+            store.cancelTerminalFindWidening()
         }
     }
 
@@ -219,6 +220,7 @@ struct TerminalFindBar: View, FindNavigation {
     private func close() {
         searching?.cancel()
         store.endTerminalFind()
+        store.cancelTerminalFindWidening()
         // The pane keeps what it searched, to show it again when the bar reopens.
         if !query.isEmpty { keepsRemembered = true }
         query = ""
