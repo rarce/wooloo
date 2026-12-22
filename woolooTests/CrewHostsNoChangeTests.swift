@@ -3,8 +3,8 @@ import XCTest
 
 /// Phase 1 of `crew-remote-hosts` changes nothing for a crew that has no role on another machine
 /// (tasks 1.3 and 1.4): the crew's id and labels, the plan, the parameters of a launch, the terminals a plan
-/// reads and the files on disk are what they were, whether the hosts file is absent, holds a placed role
-/// or is unreadable, and reading it creates nothing.
+/// reads and the files on disk are what they were, whether the hosts file is absent or places nothing, and
+/// reading it creates nothing. One that is there and cannot be read stops a plan and a start.
 ///
 /// The recorded behavior of the planner and the launcher against herdr-crew is `CrewPlannerTests` and
 /// `CrewLauncherTests`'s (golden fixtures under `Fixtures/Crew`); this file compares the same code with
@@ -258,8 +258,7 @@ final class CrewHostsNoChangeTests: XCTestCase {
             // `testAPlacedRoleIsTheOnlyThingThatChangesAPlan` says exactly how.
             // The long-lived regression of 1.4: a hub chosen and nothing placed is a crew with no remote role.
             ("a hub and no placement", .text(hubOnly)),
-            ("a file that cannot be read", .text("{ not the format")),
-            ("a newer format", .text(#"{"format":2,"machines":{}}"#)),
+            // One that cannot be read is not here either: `testAHostsFileThatCannotBeReadPlansAndStartsNothing`.
             ("removed", .absent),
         ]
         for (name, state) in states {
@@ -300,12 +299,31 @@ final class CrewHostsNoChangeTests: XCTestCase {
         XCTAssertFalse(listing.contains(CrewHosts.file))
 
         // A file that places a role is not here: it changes a plan, on purpose (`testAPlacedRoleIsTheOnlyThingThatChangesAPlan`).
-        for state in [State.text(CrewHosts(hub: "fx-lead").encode()), .text("garbage"), .absent] {
+        for state in [State.text(CrewHosts(hub: "fx-lead").encode()), .absent] {
             try apply(state, project)
             XCTAssertEqual(try words(run.plan()), before, "the plan, with the token a start checks, is the same")
         }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: project.common).sorted(), listing,
                        "planning left nothing behind: no hosts file, no lock")
+    }
+
+    /// Nobody can tell which roles it places, so nothing is planned or started, and nothing is written; without it all is as before.
+    func testAHostsFileThatCannotBeReadPlansAndStartsNothing() throws {
+        let project = try project()
+        let run = try run(project)
+        let plan = try run.plan()
+        let listing = try FileManager.default.contentsOfDirectory(atPath: project.common).sorted()
+        for text in ["garbage", "", "{ not the format", #"{"format":2,"machines":{}}"#] {
+            try apply(.text(text), project)
+            XCTAssertThrowsError(try run.plan(), text) { XCTAssertTrue($0 is CrewHostsStore.Unreadable, "\(text): \($0)") }
+            XCTAssertThrowsError(try run.start(plan), text) { XCTAssertTrue($0 is CrewHostsStore.Unreadable, "\(text): \($0)") }
+            XCTAssertEqual(FileManager.default.contents(atPath: project.hostsPath), Data(text.utf8), "it is left as it is")
+            XCTAssertEqual(run.core.callsTo("terminal.run").count, 0, text)
+        }
+        try apply(.absent, project)
+        XCTAssertEqual(try words(run.plan()), try words(plan))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: project.common).sorted().filter { $0 != CrewProjectLock.fileName },
+                       listing.filter { $0 != CrewProjectLock.fileName })
     }
 
     func testReadingTheHostsFileCreatesNothing() throws {
