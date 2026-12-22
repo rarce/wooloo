@@ -1019,7 +1019,8 @@ final class HerdrStoreCoreTests: XCTestCase {
         store.setPresentationActive(true)
         await waitUntil("connected") { store.isConnected }
         store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
-        await waitUntil("painted") { (store.terminalSearchedLines() ?? 0) > 100 }
+        // The lines are in the emulator before the store has the first surface, and until then a find does nothing.
+        await waitUntil("painted and shown") { store.findsInTerminal && (store.terminalSearchedLines() ?? 0) > 100 }
         let first = await store.findInTerminal("needle", older: true)
         XCTAssertEqual(first?.total, 10)
         let reach = try XCTUnwrap(store.terminalSearchedLines())
