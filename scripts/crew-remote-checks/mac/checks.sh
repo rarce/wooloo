@@ -178,15 +178,15 @@ line() {
 }
 cut_after_exit() {
     case ${1:-} in build-box/t* | studio/t*) ;; *) stop_here "say its terminal, for example build-box/t1."; return 1;; esac
-    local i
+    local i seen=
     echo "Waiting for Claude to exit in $1. Restart it in the app now."
     for i in $(seq 600); do
-        # Only what the machine says counts: with no answer, it goes on waiting.
+        # Only what the machine says counts: with no answer it goes on waiting, and also while Claude was not yet seen there.
         case $(H --json get "$1" 2> /dev/null | python3 -c 'import json, sys
-print(" ".join(json.load(sys.stdin)["foreground"]["argv"]))' 2> /dev/null) in "" | *claude*) ;; *) line "${1%%/*}" off; return;; esac
+print(" ".join(json.load(sys.stdin)["foreground"]["argv"]))' 2> /dev/null) in "") ;; *claude*) seen=1;; *) [ -z "$seen" ] || { line "${1%%/*}" off; return; };; esac
         sleep 0.2
     done
-    stop_here "its Claude did not exit in two minutes. The line was not cut."
+    stop_here "Claude was not seen to exit there in two minutes. The line was not cut."
 }
 swap() {
     case ${1:-} in there) onbox "ln -sfn studio-2 $THERE/studio";; back) onbox "ln -sfn studio-1 $THERE/studio";; *) stop_here "swap there, or swap back."; return 1;; esac && echo "done"
@@ -258,7 +258,11 @@ for m in json.load(sys.stdin)["machines"]: print(m["name"])'); do H machine rm "
     if [ -d "$W" ]; then
         checkout=$(git -C "$W" worktree list --porcelain | sed -n '1s/^worktree //p')
         cd "${checkout:-$HOME}" || return 1
-        git worktree remove "$W" || { echo "NOT DONE: $W is still there, and only that."; return 1; }
+        # Your notes, when you wrote them on the list of that checkout. The build leaves files there too, hence --force.
+        if ! git -C "$W" diff --quiet HEAD -- docs/crew-remote-mac-check.md; then
+            mkdir -p "$RESULTS" && cp "$W/docs/crew-remote-mac-check.md" "$RESULTS/" || { echo "NOT DONE: your notes on $W/docs/crew-remote-mac-check.md can't be saved, so $W is still there."; return 1; }
+        fi
+        git worktree remove --force "$W" || { echo "NOT DONE: $W is still there, and only that."; return 1; }
     fi
     echo "DONE."
     [ ! -d "$RESULTS" ] || echo "The results are in $RESULTS."

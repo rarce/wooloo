@@ -123,7 +123,7 @@ Check 12 needs no step: herdr-core reaches the other machine only with your `ssh
 - [ ] **9.3** Open it again and press **Revoke and Start Again**. See: "Revoked", `lead` in a new tab with its conversation, and that `build-box` has access again because `dev` is still placed there.
 - [ ] **9.4** `reach build-box/tN NAME`, with dev's new address and the name of 9.1. See: `denied`. Tell `lead`: "Send dev the word MELON." See: it arrives and is answered.
 - [ ] **9.5** Close `dev`'s terminal and run it on this Mac (**Machine** > **Run on This Mac**). Open the Revoke and take off the tick that starts the crew again. See: `lead`'s terminal ends and nothing starts. The "⋯" menu doesn't offer the Revoke any more. `access` prints nothing.
-- [ ] **9.6** Quit the test app, and `cleanup`. The last lines are `DONE.` and where the results are.
+- [ ] **9.6** Quit the test app, and `cleanup`. The last lines are `DONE.` and where the results are. If you ticked the boxes in the copy of this list in `~/wooloo-crew-check-src`, it is saved with them.
 
 `cleanup` refuses while the other machine can still reach a terminal of the test session. If the Revoke of the app fails, `cut_access` ends that access without it. If the other machine is off, `cleanup` removes nothing: run it when it is back. Do it even if you stopped halfway.
 
