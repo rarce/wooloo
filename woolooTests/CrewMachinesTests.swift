@@ -163,29 +163,31 @@ final class CrewMachinesTests: XCTestCase {
     // MARK: What reads a terminal
 
     func testAProgramInTheShellsGroupReadsTheTerminalOnlyInLineMode() {
-        func reads(_ mode: String, _ readers: String, code: Int = 0) -> Bool? {
-            CrewMachines.programReads(.init(code: code, stdout: "speed 38400 baud; rows 40;\nisig \(mode) iexten -echo\nreaders\n\(readers)", stderr: "",
+        func reads(_ mode: String, _ readers: String, code: Int = 0) -> [CrewMachines.Reader]? {
+            CrewMachines.readers(.init(code: code, stdout: "speed 38400 baud; rows 40;\nisig \(mode) iexten -echo\nreaders\n\(readers)", stderr: "",
                                             truncated: false, timedOut: false))
         }
-        XCTAssertEqual(reads("icanon", "57\n"), true, "the passphrase that bash's profile asks for")
-        XCTAssertEqual(reads("-icanon", "57\n"), false, "the shell is at its prompt")
-        XCTAssertEqual(reads("icanon", ""), false, "a shell with no line editor, alone")
+        XCTAssertEqual(reads("icanon", "57 ssh-add\n"), [.init(pid: "57", name: "ssh-add")], "the passphrase that bash's profile asks for")
+        XCTAssertEqual(reads("icanon", "57 /Applications/My Tools/ask me\n58\n"), [.init(pid: "57", name: "ask me"), .init(pid: "58", name: "a program")],
+                       "a Mac gives the path, which may have spaces")
+        XCTAssertEqual(reads("-icanon", "57 sleep\n"), [], "the shell is at its prompt")
+        XCTAssertEqual(reads("icanon", ""), [], "a shell with no line editor, alone")
         XCTAssertNil(reads("icanon", "57\n", code: 1))
         XCTAssertNil(reads("", ""))
-        XCTAssertNil(CrewMachines.programReads(.init(code: 0, stdout: "", stderr: "", truncated: false, timedOut: false)))
+        XCTAssertNil(CrewMachines.readers(.init(code: 0, stdout: "", stderr: "", truncated: false, timedOut: false)))
     }
 
     /// The line itself, run on this system's `ps`, `stty` and `lsof` against a real terminal. `script` runs a shell without job control there.
     func testTheLineTellsWhatReadsARealTerminal() throws {
         // Each program notes its shell's pid, and only then becomes what it is: the line is not run before it is there.
         let member = "sh -c 'echo $PPID > \"$1\"; exec $2' - \"$F\""
-        XCTAssertEqual(try programReads("stty icanon; \(member) cat; :"), true, "a program in front")
-        XCTAssertEqual(try programReads("stty -icanon; \(member) cat; :"), false, "the terminal is not in line mode")
-        XCTAssertEqual(try programReads("stty icanon; \(member) 'sleep 60' & read -r x"), false, "left in the background: its input is not the terminal")
+        XCTAssertEqual(try readers("stty icanon; \(member) cat; :"), ["cat"], "a program in front")
+        XCTAssertEqual(try readers("stty -icanon; \(member) cat; :"), [], "the terminal is not in line mode")
+        XCTAssertEqual(try readers("stty icanon; \(member) 'sleep 60' & read -r x"), [], "left in the background: its input is not the terminal")
     }
 
-    /// What the line says of a terminal where `/bin/bash` runs `script`.
-    private func programReads(_ script: String) throws -> Bool? {
+    /// The names that the line gives for a terminal where `/bin/bash` runs `script`.
+    private func readers(_ script: String) throws -> [String] {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("wooloo-terminal-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: file) }
         let terminal = Process(), input = Pipe()
@@ -219,6 +221,6 @@ final class CrewMachinesTests: XCTestCase {
         let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         asked.waitUntilExit()
         let answer = CrewMachines.Exec(code: Int(asked.terminationStatus), stdout: said, stderr: "", truncated: false, timedOut: false)
-        return try XCTUnwrap(CrewMachines.programReads(answer), "not told: \(said)")
+        return try XCTUnwrap(CrewMachines.readers(answer), "not told: \(said)").map(\.name)
     }
 }

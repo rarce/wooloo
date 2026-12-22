@@ -644,10 +644,11 @@ extension CrewLauncher {
         }
 
         /// Waits until the pane's shell is in front, and has been for `steady`, and says what the terminal is then. `starting` is one that may
-        /// still run its startup files, whose programs core does not always tell from the shell (`CrewMachines.programReads`).
+        /// still run its startup files, whose programs core does not always tell from the shell (`CrewMachines.readers`).
         private func awaitShell(name: String, pane: String, starting: Bool = false, steady: TimeInterval = 0) throws -> Facts {
             let since = tools.clock()
             var inFront: TimeInterval?
+            var reader: CrewMachines.Reader?
             while true {
                 try checkCancelled()
                 let now = try facts(of: pane, for: name)
@@ -656,25 +657,28 @@ extension CrewLauncher {
                     let start = inFront ?? looked
                     inFront = start
                     if looked - start >= steady {
-                        if !starting || !programReads(now, pane: pane) { return now }
+                        reader = starting ? self.reader(of: pane, now) : nil
+                        if reader == nil { return now }
                         inFront = nil
                     }
                 } else {
-                    inFront = nil
+                    (inFront, reader) = (nil, nil)
                 }
                 if inFront == nil, looked - since >= tools.timing.shellWait {
-                    throw Failure("could not start \(name) in \(pane): its shell is not in the foreground")
+                    guard let reader else { throw Failure("could not start \(name) in \(pane): its shell is not in the foreground") }
+                    throw Failure("could not start \(name): `\(reader.name)` (pid \(reader.pid)) may be reading the terminal \(pane); answer it or end it, "
+                        + "and press Bring Up again")
                 }
                 tools.sleep(tools.timing.poll)
             }
         }
 
-        /// False when it could not be asked: what core says is all there is then.
-        private func programReads(_ facts: Facts, pane: String) -> Bool {
+        /// Nil also when it could not be asked: what core says is all there is then.
+        private func reader(of pane: String, _ facts: Facts) -> CrewMachines.Reader? {
             guard let shell = facts.pid,
                   let answer = try? CrewMachines.exec(on: connection, machine: CrewRemoteMessaging.machine(of: pane),
-                                                      line: CrewMachines.inputLine(shell: shell), timeout: 5) else { return false }
-            return CrewMachines.programReads(answer) ?? false
+                                                      line: CrewMachines.inputLine(shell: shell), timeout: 5) else { return nil }
+            return CrewMachines.readers(answer)?.first
         }
 
         private func type(_ line: String, name: String, pane: String) throws {

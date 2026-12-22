@@ -100,22 +100,32 @@ enum CrewMachines {
     /// One whose input is known to be elsewhere is left out: a shell without job control gives its background programs `/dev/null`.
     static func inputLine(shell: Int64) -> String {
         posix("t=$(ps -o tty= -p \(shell) | tr -d ' ') && [ -n \"$t\" ] && stty -a < \"/dev/$t\" && echo readers && "
-            + "ps -ax -o pid= -o pgid= -o stat= | while read -r p g s; do "
+            + "ps -ax -o pid= -o pgid= -o stat= -o comm= | while read -r p g s c; do "
             + "[ \"$g\" = \(shell) ] && [ \"$p\" != \(shell) ] || continue; case $s in Z*) continue;; esac; "
             + "if [ -d /proc/self ]; then i=$(readlink \"/proc/$p/fd/0\" 2>/dev/null); "
             + "else i=$(PATH=$PATH:/usr/sbin lsof -nPw -a -p \"$p\" -d 0 -F n 2>/dev/null </dev/null | sed -n 's/^n//p'); fi; "
-            + "case $i in ''|/dev/tty|\"/dev/$t\") echo \"$p\";; esac; done")
+            + "case $i in ''|/dev/tty|\"/dev/$t\") printf '%s %s\\n' \"$p\" \"$c\";; esac; done")
     }
 
-    /// Whether a program that is not the shell reads that terminal while core says that the shell is in front. Bash and fish run what is in their
+    /// A program that may be reading a terminal: its pid on the terminal's machine, and its name without the path that a Mac gives.
+    struct Reader: Equatable, Sendable {
+        let pid: String
+        let name: String
+    }
+
+    /// The programs other than the shell that may read that terminal while core says that the shell is in front. Bash and fish run what is in their
     /// startup files in their own process group, and core names a group by its leader. The terminal is then in line mode (`icanon`), which they
     /// turn off at their prompt. Nil when it was not told.
-    static func programReads(_ answer: Exec) -> Bool? {
+    static func readers(_ answer: Exec) -> [Reader]? {
         let parts = answer.stdout.components(separatedBy: "\nreaders\n")
         guard answer.succeeded, parts.count == 2 else { return nil }
         let mode = parts[0].split { " ;\n\t".contains($0) }
-        guard mode.contains("icanon") else { return mode.contains("-icanon") ? false : nil }
-        return !parts[1].isEmpty
+        guard mode.contains("icanon") else { return mode.contains("-icanon") ? [] : nil }
+        return parts[1].split(separator: "\n").map { row in
+            let columns = row.split(separator: " ", maxSplits: 1)
+            let name = columns.count == 2 ? columns[1].split(separator: "/").last.map(String.init) : nil
+            return Reader(pid: String(columns[0]), name: name ?? "a program")
+        }
     }
 
     /// The shell line that writes its stdin to `path`, in a directory it creates, replacing what was there. Nothing of `path` reaches the
