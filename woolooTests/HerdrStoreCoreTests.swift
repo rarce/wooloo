@@ -314,9 +314,13 @@ final class HerdrStoreCoreTests: XCTestCase {
 
         // Returning to the key window always takes an authoritative fresh paint.
         let current = try XCTUnwrap(core.lock.withLock { server.attachChannels.last })
-        // The fake counts that attach when it reads the request. Until its stream is installed and has its size, a focus that goes and comes back
-        // is served by it (`testAFocusThatGoesAndComesBackDuringAnAttachIsServedByIt`).
-        await waitUntil("active stream sized") { server.recordedFrames().contains { $0.channel == current && $0.kind == .resize } }
+        // The fake counts that attach when it reads the request. Until its stream is installed, a focus that goes and comes back is served by it
+        // (`testAFocusThatGoesAndComesBackDuringAnAttachIsServedByIt`). A new size is always sent, and only on a stream that is installed.
+        store.resizeSurface(cols: 52, rows: 12, cellWidth: 8, cellHeight: 16)
+        let newSize = CoreFrame.resize(cols: 52, rows: 12, channel: current).payload
+        await waitUntil("active stream installed") {
+            server.recordedFrames().contains { $0.channel == current && $0.kind == .resize && $0.payload == newSize }
+        }
         store.updateTerminalHost(theme: theme, focused: false)
         store.updateTerminalHost(theme: theme, focused: true)
         await waitUntil("authoritative attach") { core.callsTo("terminal.attach").count == 4 }
