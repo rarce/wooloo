@@ -34,8 +34,8 @@ extension CrewLauncher {
         private var launchVersion: String??
         /// A restart resumes without a fallback: it never starts a new conversation (`restartAgent`).
         var restarting = false
-        /// The role is the hub of roles on machines: it is not exited while a Revoke runs.
-        var restartsHub = false
+        /// The role is the hub of roles on machines, or one of them: it is not exited while a Revoke runs.
+        var restartsStar = false
         /// The start that a Revoke makes once it is over.
         var followsRevoke = false
         /// Keeps the address of a hub that gives access, for a Revoke that can't read core's list (`CrewHubNotes`).
@@ -557,6 +557,7 @@ extension CrewLauncher {
         /// the role's context with an empty one.
         private func restartAgent(name: String, pane: String, prompt: String, args: [String], session conversation: String) throws {
             try checkDirectories(of: name)
+            try checkRemoteCheckout(of: name, in: pane)
             guard CrewPlanSessions.validSession(conversation) else { throw Restart.CouldNotResume(session: conversation) }
             try label(pane, ["crew.agent": name, "crew.kind": "claude", "crew.session": conversation], for: name)
             let conversationName = CrewConversationNames.name(role: name, conversation: conversation,
@@ -601,10 +602,12 @@ extension CrewLauncher {
             }
             let current = try restartFacts(pane: pane, name: name)
             let verdict = CrewRestart.verdict(current, draft: PromptDraft.read(screen))
+            let far = CrewPlanner.machine(of: pane), turn = far == nil ? nil : try facts(of: pane, for: name).turn
+            let look = far.map { "look at its terminal on \($0) (\(CrewMachines.advised("attach \(pane)", session: session)))" } ?? "check its tab"
             if let outcome = said(verdict) { return outcome }
             guard case .ready(let sendIf) = verdict else { return .leftAlone("not ready") }
             try checkCancelled()
-            if restartsHub, CrewRevokeLock.isTaken(in: commonDirectory) { return .leftAlone("a Revoke is running, or another program holds \(CrewRevokeLock.fileName)") }
+            if restartsStar, CrewRevokeLock.isTaken(in: commonDirectory) { return .leftAlone("a Revoke is running, or another program holds \(CrewRevokeLock.fileName)") }
             var parameters: [String: Any] = ["terminal": pane, "text": CrewRestart.exitText]
             if let sendIf { parameters["if"] = sendIf }
             do {
@@ -613,6 +616,16 @@ extension CrewLauncher {
                 _ = try CoreConnection.result(CrewLauncher.Accepted.self, from: answer)
             } catch let error as CoreProtocolError {
                 switch error {
+                // Refused before anything was typed.
+                case .remote(let kind, _) where far != nil && ["not_found", "finished", "permission_denied", "forbidden", "denied", "invalid_params"].contains(kind):
+                    throw Failure("could not exit \(name) in \(pane): \(Self.describe(error)); nothing was typed")
+                case .remote(let kind, _) where far != nil && kind != "blocked" && kind != "status_mismatch":
+                    // Core answers a cancel at once for a machine, whose own core may be typing already.
+                    if let outcome = try afterUncertainExit(name: name, pane: pane, turn: turn, waits: kind == "cancelled", look: look) { return outcome }
+                    return nil
+                case .timedOut where far != nil, .closed where far != nil:
+                    if let outcome = try afterUncertainExit(name: name, pane: pane, turn: turn, waits: false, look: look) { return outcome }
+                    return nil
                 case .remote(let kind, _) where kind == "cancelled":
                     // Held past the budget and cancelled: nothing was typed.
                     return .leftAlone("has a draft")
@@ -620,7 +633,7 @@ extension CrewLauncher {
                     return .leftAlone("it changed state; ask again")
                 case .timedOut:
                     // Core said nothing, not even to the cancel: `/exit` may have been typed, so this is no "left alone".
-                    return .failed("core did not answer the /exit; it may have been typed, so check its tab, then press Bring Up")
+                    return .failed("core did not answer the /exit; it may have been typed, so \(look), then press Bring Up")
                 default:
                     throw Failure("could not exit \(name) in \(pane): \(Self.describe(error))")
                 }
@@ -628,7 +641,7 @@ extension CrewLauncher {
             // `/exit` is typed: from here no cancel and no error may read as "left alone". A shell back in front ends the
             // wait whatever else happened (the caller then says the role is stopped); a cancel or an error before it says
             // honestly that the exit was sent and may not have finished.
-            let sentWords = "/exit was sent; the restart was stopped before it finished, so check its tab, then press Bring Up"
+            let sentWords = "/exit was sent; the restart was stopped before it finished, so \(look), then press Bring Up"
             let since = tools.clock()
             while true {
                 let waited = tools.clock() - since
@@ -646,6 +659,27 @@ extension CrewLauncher {
             }
         }
 
+        /// What to say of a role on a machine when core did not say whether `/exit` was typed there. Nil when its shell is back in front: it was. It is
+        /// left alone only when the screen proves that nothing was typed: Claude in front, no turn since, and a draft that does not hold it. Nothing is
+        /// typed again.
+        private func afterUncertainExit(name: String, pane: String, turn: UInt64?, waits: Bool, look: String) throws -> CrewRestart.Outcome? {
+            let unknown = CrewRestart.Outcome.failed("herdr-core could not say whether /exit was typed: \(look). If Claude ended there, press Bring Up; "
+                + "if it still runs, restart it again")
+            let since = tools.clock()
+            while true {
+                guard let now = try? facts(of: pane, for: name) else { return unknown }
+                if now.shellInFront { return nil }
+                if !waits || tools.clock() - since >= tools.timing.restartCancel {
+                    guard now.restartFacts.claudeInFront, now.turn == turn,
+                          let screen = try? connection.call("terminal.read", ["terminal": pane, "lines": 0], as: CoreReadResult.self).text,
+                          PromptDraft.read(screen) == .text, let box = PromptDraft.box(in: PromptDraft.lines(of: screen)),
+                          !box.contents.contains(where: { $0.contains(CrewRestart.exitText) }) else { return unknown }
+                    return .leftAlone("has a draft")
+                }
+                tools.sleep(tools.timing.poll)
+            }
+        }
+
         /// The version of `claude` a launch in this run runs, read once.
         private func currentVersion() -> String? {
             if let launchVersion { return launchVersion }
@@ -656,9 +690,16 @@ extension CrewLauncher {
 
         /// Notes on the terminal the version of the Claude the last launch put in front and its pid, so that the roster can
         /// tell a role that runs an older one (`CrewRestart.startedVersion`). Nothing is noted without both; not being
-        /// able to is no failure of the launch.
+        /// able to is no failure of the launch. A role on a machine runs that machine's `claude`, never this Mac's.
         private func recordVersion(name: String, pane: String) throws {
-            guard let pid = launchedPid, pid >= 0, let version = currentVersion() else { return }
+            guard let pid = launchedPid, pid >= 0 else { return }
+            let found: String?
+            if let machine = CrewPlanner.machine(of: pane) { found = CrewMachines.claudeVersion(on: connection, machine: machine) } else { found = currentVersion() }
+            guard let version = found.flatMap(CrewClaudeAvailability.Version.init(parsing:))?.description else {
+                // The one noted is that of the Claude that was there before.
+                if let old = try? facts(of: pane, for: name).labels[CrewRestart.versionLabel], !old.isEmpty { try label(pane, [CrewRestart.versionLabel: ""], for: name) }
+                return
+            }
             // No cancellation check: the agent is in front already, and a Cancel here would call a role that runs "stopped".
             do {
                 _ = try connection.call("terminal.label", ["terminal": pane, "labels": [CrewRestart.versionLabel: version,
@@ -1205,18 +1246,11 @@ extension CrewLauncher.Run {
     /// `hc --json get <tN>` on the machine: the `parent` of the role's terminal as the machine's own core reports it, which is the
     /// hub's address there (not the name the hub gives itself). Only a machine name and a terminal id go further.
     private func readHubName(of address: String, role: String, on machine: String) throws -> String {
-        let id = String(address.dropFirst(machine.count + 1))
-        let line = CrewMachines.posix("hc --json get \(id)")
-        let reason: String
-        do {
-            let answer = try CrewMachines.exec(on: connection, machine: machine, line: line)
-            let parent = answer.succeeded ? CrewRemoteHub.parent(inGetJSON: answer.stdout) : nil
-            if let parent, let name = CrewRemoteHub.hubAddress(fromParent: parent) { return name }
-            reason = answer.succeeded ? "its parent is not a machine name and a terminal id" : "exit \(answer.code.map(String.init) ?? "?")"
-        } catch {
-            reason = Self.describe(error)
+        switch CrewLauncher.hubName(of: address, on: machine, connection: connection) {
+        case .success(let name): return name
+        case .failure(let reason):
+            throw CrewLauncher.Failure("\(role) was not started on \(machine): could not tell how its core names the hub (\(reason.message)); the terminal \(address) is left as a shell")
         }
-        throw CrewLauncher.Failure("\(role) was not started on \(machine): could not tell how its core names the hub (\(reason)); the terminal \(address) is left as a shell")
     }
 
     /// The prompt of a role on a machine: the hub is named as that machine's core names it, which is read there, from the role's own
@@ -1272,6 +1306,21 @@ extension CrewLauncher.Run {
     private struct RemoteWhere: Decodable {
         struct Foreground: Decodable { let cwd: String? }
         let foreground: Foreground?
+    }
+}
+
+extension CrewLauncher {
+    /// How the core of `machine` names the hub of the terminal `address` there; the failure is why it can't be told.
+    static func hubName(of address: String, on machine: String, connection: CoreConnection) -> Result<String, Failure> {
+        let line = CrewMachines.posix("hc --json get \(address.dropFirst(machine.count + 1))")
+        do {
+            let answer = try CrewMachines.exec(on: connection, machine: machine, line: line)
+            let parent = answer.succeeded ? CrewRemoteHub.parent(inGetJSON: answer.stdout) : nil
+            if let parent, let name = CrewRemoteHub.hubAddress(fromParent: parent) { return .success(name) }
+            return .failure(Failure(answer.succeeded ? "its parent is not a machine name and a terminal id" : "exit \(answer.code.map(String.init) ?? "?")"))
+        } catch {
+            return .failure(Failure(Run.describe(error)))
+        }
     }
 }
 

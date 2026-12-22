@@ -14,6 +14,8 @@ struct CrewRosterStar: Equatable, Sendable {
         /// What a person should know; nil when it runs and reaches the hub.
         var line: String?
         var isWarning = false
+        /// Claude can be restarted there: the terminal is the role's, this core started it, and it reaches the hub. When not, `line` says what to do.
+        var canRestart = false
     }
 
     /// A live terminal that says it is the role, on a machine where the crew does not place it: the role was moved while its old machine did not
@@ -110,8 +112,9 @@ struct CrewRosterStar: Equatable, Sendable {
             } else if let there = own.first(where: { CrewPlanner.placedRole(of: $0, hosts: hosts) == role }) {
                 place.address = there.address
                 place.openCommand = CrewMachines.command("attach \(there.address)", session: here.session)
-                place.line = caution(about: there, placement: placement, hosts: hosts, chosen: chosen, terminals: terminals, here: here)
-                    .map { words($0, role: role, hub: hubRole ?? "the lead", hasHub: chosen != nil) }
+                let caution = caution(about: there, placement: placement, hosts: hosts, chosen: chosen, terminals: terminals, here: here)
+                place.line = caution.map { words($0, role: role, hub: hubRole ?? "the lead", hasHub: chosen != nil) }
+                place.canRestart = allowsRestart(caution)
                 place.isWarning = place.line != nil
             } else {
                 (place.line, place.isWarning) = unseen(on: machine, placement: placement, in: known)
@@ -119,6 +122,7 @@ struct CrewRosterStar: Equatable, Sendable {
             if let local = own.first(where: { !$0.address.contains("/") && $0.label("crew.tab").map { CrewBoardText.same($0, role) } == true }) {
                 place.line = "It has a terminal on this Mac too (\(local.address)), and the crew places it on \(machine): close one"
                 place.isWarning = true
+                place.canRestart = false
             }
             star.places[role] = place
         }
@@ -156,7 +160,7 @@ struct CrewRosterStar: Equatable, Sendable {
     }
 
     /// The rule of `wooloo-crew` (`CrewRemoteMessaging.caution`), with what the list says of the hub.
-    private static func caution(about terminal: CrewPlanTerminal, placement: CrewHosts.Placement, hosts: CrewHosts, chosen: CrewStarHealth.Identity?,
+    static func caution(about terminal: CrewPlanTerminal, placement: CrewHosts.Placement, hosts: CrewHosts, chosen: CrewStarHealth.Identity?,
                                 terminals: [CrewPlanTerminal], here: CrewRemotePlan.Here) -> CrewRemoteMessaging.Caution? {
         let origin = CrewPlanner.origin(of: terminal, hosts: hosts, here: here), claimed = CrewRemoteMessaging.claimedHub(by: terminal.labels)
         let hub = claimed.map { claimed -> CrewRemoteMessaging.HubReading in
@@ -169,8 +173,17 @@ struct CrewRosterStar: Equatable, Sendable {
         return CrewRemoteMessaging.caution(origin: origin, placedSession: placement.session, claimed: claimed, hub: hub, chosen: chosen)
     }
 
+    /// A lead that isn't running Claude now doesn't cut the role's way to it. With any other caution the role stays as it is: what helps is a start of the
+    /// crew, or the session that launched the role.
+    static func allowsRestart(_ caution: CrewRemoteMessaging.Caution?) -> Bool {
+        switch caution {
+        case nil, .hubNotClaude: true
+        case .cannotReach, .anotherSession, .anotherCore, .unknown: false
+        }
+    }
+
     /// `hub` is the role a person knows it by. The terminals' ids, which `wooloo-crew` says to a role, tell a person nothing here.
-    private static func words(_ caution: CrewRemoteMessaging.Caution, role: String, hub: String, hasHub: Bool) -> String {
+    static func words(_ caution: CrewRemoteMessaging.Caution, role: String, hub: String, hasHub: Bool) -> String {
         switch caution {
         case .cannotReach: "\(hasHub ? "\(hub) has a new terminal since" : "\(hub)’s terminal was ended"): start the crew again so that \(role) can reach it"
         case .anotherSession(let session): "Started from \(session.map { "session \($0)" } ?? "another session"), so it answers to \(hub) in that session"

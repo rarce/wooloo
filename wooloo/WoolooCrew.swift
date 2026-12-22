@@ -503,9 +503,16 @@ enum CrewRoster {
                                  state: live ? AgentState.mostUrgent(reported) ?? reported.first : nil,
                                  live: live, declared: declared?.isEmpty == false ? declared : nil,
                                  now: task, addresses: local.map(\.address), place: star.places[name], copy: star.copies[name],
-                                 restart: local.first.flatMap { CrewRestart.offer(CrewRestart.Facts($0), installed: installed) })
+                                 restart: local.first.map { CrewRestart.offer(CrewRestart.Facts($0), installed: installed) }
+                                     ?? offer(on: star.places[name], in: matches))
         }
         return rows
+    }
+
+    /// The restart of a role on a machine, only of the terminal that the crew's place says is the role's.
+    private static func offer(on place: CrewRosterStar.Place?, in terminals: [CoreTerminal]) -> CrewRestart.Offer? {
+        guard let place, place.canRestart, let there = terminals.first(where: { $0.address == place.address }) else { return nil }
+        return CrewRestart.offer(CrewRestart.Facts(there), on: place.machine)
     }
 
     /// The decisions the crew waits on the owner for, most urgent first.

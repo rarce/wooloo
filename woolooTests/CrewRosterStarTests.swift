@@ -39,7 +39,7 @@ final class CrewRosterStarTests: XCTestCase {
 
     func testARoleThatReachesTheHubSaysOnlyItsMachine() throws {
         let place = try XCTUnwrap(star([lead(), dev()]).places["dev"])
-        XCTAssertEqual(place, .init(machine: "build-box", address: "build-box/t2", openCommand: "env -u HC_SOCKET HC_SESSION=main hc attach build-box/t2"))
+        XCTAssertEqual(place, .init(machine: "build-box", address: "build-box/t2", openCommand: "env -u HC_SOCKET HC_SESSION=main hc attach build-box/t2", canRestart: true))
         XCTAssertNil(try star([lead(), dev()]).places["lead"])
         XCTAssertNil(try star([lead(front: nil), dev()]).places["dev"]?.line, "a list that says nothing of what is in front is no warning")
     }
@@ -48,6 +48,8 @@ final class CrewRosterStarTests: XCTestCase {
         func line(_ terminals: [CrewPlanTerminal]) throws -> String? {
             let place = try star(terminals).places["dev"]
             XCTAssertEqual(place?.isWarning, place?.line != nil)
+            // What the restart itself would refuse isn't offered; a lead at a shell doesn't stand in its way.
+            XCTAssertEqual(place?.canRestart, place?.line?.contains("isn’t running Claude"))
             return place?.line
         }
         XCTAssertEqual(try line([lead("t5", core: "cccc"), dev()]), "lead has a new terminal since: start the crew again so that dev can reach it")

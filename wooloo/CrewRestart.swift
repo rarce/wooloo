@@ -143,11 +143,13 @@ enum CrewRestart {
         /// The installed version, when the role runs an older one.
         let update: CrewClaudeAvailability.Version?
         let verdict: Verdict
+        /// The machine that the role runs on, nil for this Mac.
+        var machine: String?
 
         var isReady: Bool { verdict.isReady }
 
         /// The row's menu item: the update's own name, or the plain one for a role with no usable recorded version.
-        var title: String { update == nil ? "Restart Claude" : "Restart to Apply Update" }
+        var title: String { (update == nil ? "Restart Claude" : "Restart to Apply Update") + (machine.map { " on \($0)" } ?? "") }
 
         /// The line under the role: only when a newer Claude is installed; says what to do, or why not now.
         var caption: String? {
@@ -166,6 +168,13 @@ enum CrewRestart {
         let verdict = verdict(facts)
         if case .notRunning = verdict { return nil }
         return Offer(update: updateAvailable(facts, installed: installed), verdict: verdict)
+    }
+
+    /// The same for a role on `machine`. No machine is asked which Claude it has, so nothing says that a newer one is installed.
+    static func offer(_ facts: Facts, on machine: String) -> Offer? {
+        let verdict = verdict(facts)
+        if case .notRunning = verdict { return nil }
+        return Offer(update: nil, verdict: verdict, machine: machine)
     }
 
     /// The roles "Restart Idle Roles" acts on: those that run an older Claude and may restart, in the order given.
@@ -203,13 +212,15 @@ enum CrewRestart {
         /// The role exited and was not resumed, whatever the reason (a cancel, a changed file, an error): it is stopped.
         case stopped(String)
 
-        func line(role: String) -> String {
-            switch self {
+        /// `machine` is where the role runs, nil for this Mac: wooloo shows no tab of another machine.
+        func line(role: String, on machine: String? = nil) -> String {
+            let tab = machine.map { "its terminal on \($0)" } ?? "its tab"
+            return switch self {
             case .restarted(let version): "\(role) restarted" + (version.map { " on Claude \($0)" } ?? "")
             case .leftAlone(let why): "\(role) left alone: \(why)"
             case .didNotExit:
-                "\(role) did not exit within \(Int(CrewRestart.exitWait)) s; check its tab, and press Bring Up once it has"
-            case .couldNotResume(let id): "claude could not resume \(id); see its tab"
+                "\(role) did not exit within \(Int(CrewRestart.exitWait)) s; check \(tab), and press Bring Up once it has"
+            case .couldNotResume(let id): "claude could not resume \(id); see \(tab)"
             case .notAResume: "\(role) would not resume its conversation; press Bring Up to see its plan"
             case .failed(let why): "\(role): \(why)"
             case .stopped(let why): "\(role) exited but was not resumed (\(why)); press Bring Up to resume it"
@@ -249,7 +260,7 @@ extension CrewPlan {
             switch step {
             case .writePrompt(let name, _), .resumeAgent(_, let name, _, _, _): chosen(name)
             case .warn(let message): names(message)
-            // A restart never creates a tab, here or on a machine: it does not reach a role that runs on one.
+            // A restart never creates a tab, here or on a machine, nor ends one.
             case .createWorktree, .createTab, .createRemoteTab, .dropRemoteTab, .startAgent, .writeSchema, .seedStatus: false
             }
         }
