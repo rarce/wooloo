@@ -241,7 +241,7 @@ struct CrewMessaging {
             do { lock = try CrewProjectLock(commonDirectory: common, wait: lockWait) } catch { throw Refusal.unreachable(Self.describe(error)) }
             manifest = try load(root: root)
             hosts = CrewHostsFile.read(path: common + "/" + CrewHosts.file)
-            try checkNothingChanged(sender: sender, target: target, relayed: relayed, instance: instance,
+            try checkNothingChanged(sender: sender, target: target, relayed: relayed,
                                     known: Set((claims(of: sender.role) + candidates).map(\.address)),
                                     star: star, manifest: manifest, project: project, hosts: hosts, on: connection)
         }
@@ -279,7 +279,7 @@ struct CrewMessaging {
     /// while the machine was asked. What they judge is compared, not the files, so that a save that does not touch this message does not refuse it.
     /// Nothing here waits for a machine; the recipient itself is read again before the typing (`submit`).
     @available(*, noasync)
-    private func checkNothingChanged(sender: Peer, target: String, relayed: String?, instance: String, known: Set<String>, star: Star,
+    private func checkNothingChanged(sender: Peer, target: String, relayed: String?, known: Set<String>, star: Star,
                                      manifest: CrewManifest, project: String, hosts: CrewHosts, on connection: CoreConnection) throws {
         let changed = Refusal.rejected("The crew changed meanwhile; discover \(target) again")
         for role in [sender.role, target] {
@@ -303,7 +303,7 @@ struct CrewMessaging {
             throw Refusal.unreachable(Self.describe(error))
         }
         // One that is gone is seen when it is read; a new one makes the role ambiguous.
-        guard Set(claims.map(\.address)).isSubset(of: known), source.labels["crew.core"] == instance,
+        guard Set(claims.map(\.address)).isSubset(of: known),
               try identify(source, manifest: manifest, project: project, hosts: hosts, on: connection).token == sender.token else { throw changed }
     }
 

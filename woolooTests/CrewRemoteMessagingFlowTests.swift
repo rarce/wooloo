@@ -1018,6 +1018,7 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         }
         XCTAssertEqual(unrelated.status, 0, detail(unrelated))
         try assertChanged("moved") { try self.declare(machine: "other-box") }
+        try assertChanged("back on this Mac") { try FileManager.default.removeItem(atPath: self.git + "/" + CrewHosts.file) }
         try assertChanged("another root") {
             let hosts = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/srv/x")
             try hosts.encode().write(toFile: self.git + "/" + CrewHosts.file, atomically: true, encoding: .utf8)
