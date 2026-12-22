@@ -1000,7 +1000,9 @@ final class HerdrStore: ObservableObject {
                                 guard store.generation == currentGeneration else { return }
                                 if store.errorMessage != nil { store.errorMessage = nil }
                                 if store.isServerStopped { store.isServerStopped = false }
+                                store.coreBackend?.heldInputs.setHasEvents(true)
                                 store.receive(newSnapshot, order: order)
+                                store.publishInputError()
                             }
                         }
                     }
@@ -1010,8 +1012,12 @@ final class HerdrStore: ObservableObject {
                     if case HerdrSocketError.notRunning = error { stopped = true } else { stopped = false }
                     await MainActor.run {
                         guard store.generation == currentGeneration else { return }
+                        let typesInTerminal = store.presentationActive && store.snapshot != nil && store.terminalFocused == true &&
+                            store.isTerminalPanelVisible
+                        store.coreBackend?.heldInputs.setHasEvents(false, keyboard: typesInTerminal ? store.selectedPaneID : nil)
                         store.actionEpoch = UUID()
                         store.snapshot = nil
+                        store.publishInputError()
                         let detail = store.remoteBridge?.lastError ?? message
                         let targetMessage = store.machine.map { "\($0.label): \(detail)" } ?? detail
                         if store.errorMessage != targetMessage { store.errorMessage = targetMessage }
@@ -1203,8 +1209,22 @@ final class HerdrStore: ObservableObject {
         surfaceSwitchTimeout = nil
     }
 
+    /// Without a connection there is no stream to ask, and what was typed is lost all the same. A new stream does not know which terminals
+    /// the window shows until its first surface.
+    private func publishInputError(otherwise other: String? = nil, hasSurface: Bool? = nil) {
+        var error = surfaceStream?.inputError
+        if backendKind == .core, let held = coreBackend?.heldInputs {
+            let connected = surfaceStream != nil && isConnected && held.isConnected
+            if !connected || !(hasSurface ?? (surface != nil)) {
+                let shown = Set(selectedPanes.map(\.id) + [selectedPaneID].compactMap { $0 })
+                error = held.message(in: shown, connected: connected) ?? (connected ? error : nil)
+            }
+        }
+        setIfChanged(\.inputError, error ?? other)
+    }
+
     private func setSurface(_ surface: HerdrSurface?) {
-        setIfChanged(\.inputError, surfaceStream?.inputError)
+        publishInputError(hasSurface: surface != nil)
         if let boot = surface?.bootID {
             if backendKind == .tui, let lastBootID, lastBootID != boot {
                 actionEpoch = UUID()
@@ -1284,9 +1304,10 @@ final class HerdrStore: ObservableObject {
         publishSelection()
         popupBlocksPaneInput = false
         generation += 1
+        // First, or the change of epoch would discard what waits as if the connection had failed.
+        stopPresentation()
         actionEpoch = UUID()
         freshSelection = nil
-        stopPresentation()
         metadataSubscription?.cancel()
         metadataSubscription = nil
         eventStream?.cancel()
@@ -2099,14 +2120,23 @@ final class HerdrStore: ObservableObject {
     }
 
     private func enqueueInput(_ input: PendingInput) {
-        guard inputReady || (backendKind == .core && isConnected && surfaceStream != nil) else { return }
-        if backendKind == .core, let stream = surfaceStream {
+        if backendKind == .core, let coreBackend {
+            guard presentationActive else { return }
+            guard let stream = surfaceStream, isConnected, coreBackend.heldInputs.isConnected else {
+                // Not kept for the next connection: nobody knows whether the keys before it arrived.
+                if input.event.isTyped {
+                    coreBackend.heldInputs.refuse(input.paneID)
+                    publishInputError()
+                }
+                return
+            }
             // Preserve the resolved target: Core grants one immediate paint only when this
             // pane receives its response, including input held through an active reattach.
             let sent = stream.sendInput(input.event, to: input.paneID)
-            setIfChanged(\.inputError, stream.inputError ?? (sent ? nil : "Herdr endpoint input failed"))
+            publishInputError(otherwise: sent || !coreBackend.heldInputs.isConnected ? nil : "Herdr endpoint input failed")
             return
         }
+        guard inputReady else { return }
         pendingInput.append(input)
         guard inputTask == nil else { return }
         let backend = self.backend

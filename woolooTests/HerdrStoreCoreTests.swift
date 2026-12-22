@@ -2041,7 +2041,9 @@ final class HerdrStoreCoreTests: XCTestCase {
                 await waitUntil("connected again") { core.connections.contains { other in other !== server && core.lock.withLock { !other.attachChannels.isEmpty } } }
             } else {
                 server.emit(type: "restarted", terminal: "t1")
-                await waitUntil("nothing waits") { store.inputError == nil }
+                await waitUntil("says that it is lost") {
+                    store.inputError == CoreTerminalPresentation.text(of: .noScreen(partSent: false, reason: .program))
+                }
                 server.send(whole, on: second)
             }
             await waitUntil("typing works") {
@@ -2050,6 +2052,201 @@ final class HerdrStoreCoreTests: XCTestCase {
             }
             XCTAssertEqual(Set(core.connections.flatMap { typed($0).map(\.text) }), ["new"], reconnects ? "reconnected" : "restarted")
         }
+    }
+
+    private var allTyped: String { core.connections.flatMap { typed($0).map(\.text) }.joined() }
+
+    /// The connection ends in the middle of a command (#562): what was typed before it is all that arrives, the first refused key says it,
+    /// and typing works again after the screen and a pause.
+    func testTheRestOfACommandIsRefusedWhenItsConnectionEnds() async throws {
+        for everything in [false, true] {
+            try await tearDown()
+            try await setUp()
+            core.initialPaint = screen()
+            // Long, so that a slow machine does not pause by itself.
+            useHeldInput(minimum: 60, pause: 4)
+            await startTerminal()
+            await waitUntil("attached") { attachedServer() != nil }
+            let (server, _) = try XCTUnwrap(attachedServer())
+            store.sendText("one ", to: "t1")
+            await waitUntil("it went") { allTyped == "one " }
+            for other in everything ? core.connections : [server] { other.close() }
+            let notConnected = CoreTerminalPresentation.text(of: .noConnection(partSent: true))
+            var said: [String?] = []
+            func type(_ text: String) {
+                store.sendText(text, to: "t1")
+                if said.last != store.inputError { said.append(store.inputError) }
+            }
+            await waitUntil("says that it is not connected") { type("x"); return store.inputError == notConnected }
+            store.sendPaste("pasted", to: "t1")
+            store.sendMouse(HerdrMouseEvent(kind: .down(0), column: 1, row: 1, modifiers: 0, lines: 1), to: "t1")
+            let paused = CoreTerminalPresentation.text(of: .pause(partSent: true, reason: .connection))
+            await waitUntil("asks for a pause") { type("x"); return store.inputError == paused }
+            XCTAssertFalse(said.contains("Herdr endpoint input failed"), "\(said)")
+            XCTAssertFalse(said.drop { $0 != notConnected }.contains(nil), "It says something until typing works: \(said)")
+            await waitUntil("typing works again") {
+                store.inputError == CoreTerminalPresentation.text(of: .discarded(partSent: true, reason: .connection))
+            }
+            store.sendText("two", to: "t1")
+            await waitUntil("the next command goes") { allTyped.hasSuffix("two") }
+            XCTAssertEqual(allTyped, "one two", everything ? "every connection" : "the terminal's connection")
+        }
+    }
+
+    /// Who typed nothing sees nothing, and neither does another terminal of the window.
+    func testAConnectionThatEndsSaysNothingWhereNobodyTyped() async throws {
+        core.terminals += [CoreTerminal(address: "t2", cols: 120, rows: 40)]
+        core.initialPaint = screen()
+        useHeldInput(minimum: 60, pause: 1)
+        await startTerminal()
+        await waitUntil("attached") { attachedServer() != nil }
+        let (server, _) = try XCTUnwrap(attachedServer())
+        server.close()
+        await waitUntil("no connection") { store.surfaceStream == nil }
+        XCTAssertNil(store.inputError)
+        store.sendText("x", to: "t1")
+        XCTAssertEqual(store.inputError, CoreTerminalPresentation.text(of: .noConnection(partSent: false)))
+        store.select(tabID: "tab-t2")
+        await waitUntil("t2 shown") { store.surface?.paneIDs == ["t2"] }
+        await waitUntil("nothing to say") { store.inputError == nil }
+        store.sendText("y", to: "t2")
+        await waitUntil("typing works in t2") { allTyped == "y" }
+        XCTAssertNil(store.inputError)
+    }
+
+    /// A command begun at the "Disconnected" view, where nobody sees its keys: its end does not reach the terminal that comes back.
+    func testACommandBegunWithoutATerminalDoesNotEndInOne() async throws {
+        core.initialPaint = screen()
+        useHeldInput(minimum: 60, pause: 4)
+        await startTerminal()
+        await waitUntil("attached") { attachedServer() != nil }
+        for server in core.connections { server.close() }
+        await waitUntil("no terminal") { !store.isConnected }
+        await waitUntil("the terminal is back") { store.isConnected && store.surface?.paneIDs == ["t1"] }
+        XCTAssertNil(store.inputError)
+        store.sendText("end", to: "t1")
+        await waitUntil("says it") { store.inputError != nil }
+        await waitUntil("typing works again") {
+            store.inputError == CoreTerminalPresentation.text(of: .discarded(partSent: false, reason: .connection))
+        }
+        store.sendText("ls", to: "t1")
+        await waitUntil("the next command goes") { allTyped == "ls" }
+    }
+
+    /// Another core answers after the reconnect, with a terminal at the same address: it gets nothing of the command.
+    func testAnotherCoreGetsNothingOfTheCommand() async throws {
+        core.initialPaint = screen()
+        useHeldInput(minimum: 60, pause: 4)
+        await startTerminal()
+        await waitUntil("attached") { attachedServer() != nil }
+        store.sendText("one", to: "t1")
+        await waitUntil("it went") { allTyped == "one" }
+        core.update { $0.coreID = "fedcba9876543210" }
+        for server in core.connections { server.close() }
+        let paused = CoreTerminalPresentation.text(of: .pause(partSent: false, reason: .program))
+        await waitUntil("asks for a pause") { store.sendText("x", to: "t1"); return store.inputError == paused }
+        XCTAssertEqual(store.inputError, paused)
+        XCTAssertEqual(allTyped, "one")
+    }
+
+    private enum Leaving: CaseIterable { case anotherSession, disconnect }
+
+    private func leave(_ way: Leaving, during: () async throws -> Void = {}) async throws {
+        let server = try XCTUnwrap(attachedServer()).0
+        switch way {
+        case .anotherSession: store.setPresentationActive(false)
+        case .disconnect: store.setDestinationEnabled(false)
+        }
+        // The handlers of the connection that closes have run too.
+        await waitUntil("the terminal's connection is closed") { server.isClosed }
+        try await Task.sleep(for: .milliseconds(100))
+        try await during()
+        switch way {
+        case .anotherSession: store.setPresentationActive(true)
+        case .disconnect: store.setDestinationEnabled(true)
+        }
+        await waitUntil("the terminal is shown again") { store.isConnected && store.surface?.paneIDs == ["t1"] }
+    }
+
+    /// Who leaves a connection, however short after a key, has lost nothing: nothing is refused and nothing said on the way back (#562).
+    func testAConnectionThatThePersonLeavesHasNotFailed() async throws {
+        for way in Leaving.allCases {
+            try await tearDown()
+            try await setUp()
+            core.initialPaint = screen()
+            // No pause ends during the test, so the person always leaves within it.
+            useHeldInput(minimum: 60, pause: 600)
+            await startTerminal()
+            await waitUntil("attached") { attachedServer() != nil }
+            store.sendText("one ", to: "t1")
+            await waitUntil("it went") { allTyped == "one " }
+            try await leave(way)
+            XCTAssertNil(store.inputError, "\(way)")
+            store.sendText("two", to: "t1")
+            XCTAssertNil(store.inputError, "\(way)")
+            await waitUntil("typing works, \(way)") { allTyped == "one two" }
+        }
+    }
+
+    /// A connection that ends while the person is elsewhere: nobody typed at the terminal that was not there.
+    func testAConnectionThatEndsWhileThePersonIsElsewhereRefusesNothing() async throws {
+        core.initialPaint = screen()
+        useHeldInput(minimum: 60, pause: 600)
+        await startTerminal()
+        await waitUntil("attached") { attachedServer() != nil }
+        store.setPresentationActive(false)
+        for server in core.connections { server.close() }
+        await waitUntil("no connection") { !store.isConnected }
+        await waitUntil("connected again") { store.isConnected }
+        store.setPresentationActive(true)
+        await waitUntil("the terminal is shown again") { store.surface?.paneIDs == ["t1"] }
+        store.sendText("ls", to: "t1")
+        XCTAssertNil(store.inputError)
+        await waitUntil("typing works") { allTyped == "ls" }
+    }
+
+    /// Text that waits for a late screen waits on while the person is elsewhere (#559): it goes once if they are back in time, and is
+    /// dropped with its message if not.
+    func testTextThatWaitsKeepsItsTimeWhileThePersonIsElsewhere() async throws {
+        for way in Leaving.allCases {
+            for inTime in [true, false] {
+                try await tearDown()
+                try await setUp()
+                _ = try await startWithoutScreen(limit: inTime ? 60 : 2) { store.sendText("old", to: "t1") }
+                let whole = screen()
+                core.update { $0.initialPaintForAttach = { _ in whole } }
+                try await leave(way) { if !inTime { try await Task.sleep(for: .seconds(2)) } }
+                if inTime {
+                    await waitUntil("it went, \(way)") { allTyped == "old" }
+                    XCTAssertNil(store.inputError, "\(way)")
+                } else {
+                    await waitUntil("says that it is lost, \(way)") {
+                        store.inputError == CoreTerminalPresentation.text(of: .discarded(partSent: false, reason: .tooLate))
+                    }
+                }
+                store.sendText("new", to: "t1")
+                await waitUntil("typing works, \(way)") { allTyped.hasSuffix("new") }
+                XCTAssertEqual(allTyped, inTime ? "oldnew" : "new", "\(way)")
+            }
+        }
+    }
+
+    /// The person leaves while the new stream still asks the core where the text belongs among its events: that question fails with the
+    /// connection, and the text is not lost for it.
+    func testTextThatWaitsOutlivesAQuestionThatThePersonsLeavingCuts() async throws {
+        core.initialPaint = nil
+        core.update { $0.holdReplyOnIf = { server, call in call.method == "events.subscribe" && !server.attachChannels.isEmpty } }
+        useHeldInput()
+        await startTerminal()
+        store.sendText("old", to: "t1")
+        await waitUntil("the question is asked") {
+            attachedServer().map { server, _ in core.lock.withLock { server.methods.last == "events.subscribe" } } == true
+        }
+        let whole = screen()
+        core.update { $0.holdReplyOnIf = nil; $0.initialPaintForAttach = { _ in whole } }
+        try await leave(.anotherSession)
+        await waitUntil("it went") { allTyped == "old" }
+        XCTAssertNil(store.inputError)
     }
 
     func testIsolated9001DoesNotReleasePasteWithoutPreamble() async throws {
@@ -2106,6 +2303,7 @@ final class HerdrStoreCoreTests: XCTestCase {
     }
 
     func testDelayedRestartInvalidatesQueuedPasteWithoutLosingMainSubscription() async throws {
+        useHeldInput()
         await startTerminal()
         let (server, oldChannel) = try XCTUnwrap(attachedServer())
         store.isTerminalPanelVisible = false
@@ -2304,6 +2502,7 @@ final class HerdrStoreCoreTests: XCTestCase {
     }
 
     func testAllContinuityBreakEventsDiscardRetainedPaneFIFO() async throws {
+        useHeldInput()
         await startTerminal()
         let (server, _) = try XCTUnwrap(attachedServer())
         for type in ["lost", "restarted", "finished", "missed"] {
@@ -2315,7 +2514,8 @@ final class HerdrStoreCoreTests: XCTestCase {
             store.isTerminalPanelVisible = true
             await waitUntil("seq query for \(type)") { core.callsTo("events.subscribe").count > subscriptions }
             server.releaseEvents()
-            try await Task.sleep(for: .milliseconds(40))
+            let lost = CoreTerminalPresentation.text(of: .discarded(partSent: false, reason: type == "missed" ? .events : .program))
+            await waitUntil("says that it is lost, \(type)") { store.inputError == lost }
             XCTAssertFalse(server.recordedFrames().contains { $0.kind == .data && String(decoding: $0.payload, as: UTF8.self).contains("discard") })
             store.sendText("fresh \(type)", to: "t1")
             await waitUntil("current input after \(type)") { server.recordedFrames().contains { $0.kind == .data && $0.payload == Data("fresh \(type)".utf8) } }
