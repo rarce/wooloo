@@ -1012,7 +1012,8 @@ final class HerdrStore: ObservableObject {
                     if case HerdrSocketError.notRunning = error { stopped = true } else { stopped = false }
                     await MainActor.run {
                         guard store.generation == currentGeneration else { return }
-                        let typesInTerminal = store.snapshot != nil && store.terminalFocused == true && store.isTerminalPanelVisible
+                        let typesInTerminal = store.presentationActive && store.snapshot != nil && store.terminalFocused == true &&
+                            store.isTerminalPanelVisible
                         store.coreBackend?.heldInputs.setHasEvents(false, keyboard: typesInTerminal ? store.selectedPaneID : nil)
                         store.actionEpoch = UUID()
                         store.snapshot = nil
@@ -1303,9 +1304,10 @@ final class HerdrStore: ObservableObject {
         publishSelection()
         popupBlocksPaneInput = false
         generation += 1
+        // First, or the change of epoch would discard what waits as if the connection had failed.
+        stopPresentation()
         actionEpoch = UUID()
         freshSelection = nil
-        stopPresentation()
         metadataSubscription?.cancel()
         metadataSubscription = nil
         eventStream?.cancel()

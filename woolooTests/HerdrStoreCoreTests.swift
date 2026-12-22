@@ -2149,6 +2149,88 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertEqual(allTyped, "one")
     }
 
+    private enum Leaving: CaseIterable { case anotherSession, disconnect }
+
+    private func leave(_ way: Leaving, during: () async throws -> Void = {}) async throws {
+        let server = try XCTUnwrap(attachedServer()).0
+        switch way {
+        case .anotherSession: store.setPresentationActive(false)
+        case .disconnect: store.setDestinationEnabled(false)
+        }
+        // The handlers of the connection that closes have run too.
+        await waitUntil("the terminal's connection is closed") { server.isClosed }
+        try await Task.sleep(for: .milliseconds(100))
+        try await during()
+        switch way {
+        case .anotherSession: store.setPresentationActive(true)
+        case .disconnect: store.setDestinationEnabled(true)
+        }
+        await waitUntil("the terminal is shown again") { store.isConnected && store.surface?.paneIDs == ["t1"] }
+    }
+
+    /// Who leaves a connection, however short after a key, has lost nothing: nothing is refused and nothing said on the way back (#562).
+    func testAConnectionThatThePersonLeavesHasNotFailed() async throws {
+        for way in Leaving.allCases {
+            try await tearDown()
+            try await setUp()
+            core.initialPaint = screen()
+            // No pause ends during the test, so the person always leaves within it.
+            useHeldInput(minimum: 60, pause: 600)
+            await startTerminal()
+            await waitUntil("attached") { attachedServer() != nil }
+            store.sendText("one ", to: "t1")
+            await waitUntil("it went") { allTyped == "one " }
+            try await leave(way)
+            XCTAssertNil(store.inputError, "\(way)")
+            store.sendText("two", to: "t1")
+            XCTAssertNil(store.inputError, "\(way)")
+            await waitUntil("typing works, \(way)") { allTyped == "one two" }
+        }
+    }
+
+    /// A connection that ends while the person is elsewhere: nobody typed at the terminal that was not there.
+    func testAConnectionThatEndsWhileThePersonIsElsewhereRefusesNothing() async throws {
+        core.initialPaint = screen()
+        useHeldInput(minimum: 60, pause: 600)
+        await startTerminal()
+        await waitUntil("attached") { attachedServer() != nil }
+        store.setPresentationActive(false)
+        for server in core.connections { server.close() }
+        await waitUntil("no connection") { !store.isConnected }
+        await waitUntil("connected again") { store.isConnected }
+        store.setPresentationActive(true)
+        await waitUntil("the terminal is shown again") { store.surface?.paneIDs == ["t1"] }
+        store.sendText("ls", to: "t1")
+        XCTAssertNil(store.inputError)
+        await waitUntil("typing works") { allTyped == "ls" }
+    }
+
+    /// Text that waits for a late screen waits on while the person is elsewhere (#559): it goes once if they are back in time, and is
+    /// dropped with its message if not.
+    func testTextThatWaitsKeepsItsTimeWhileThePersonIsElsewhere() async throws {
+        for way in Leaving.allCases {
+            for inTime in [true, false] {
+                try await tearDown()
+                try await setUp()
+                _ = try await startWithoutScreen(limit: inTime ? 60 : 2) { store.sendText("old", to: "t1") }
+                let whole = screen()
+                core.update { $0.initialPaintForAttach = { _ in whole } }
+                try await leave(way) { if !inTime { try await Task.sleep(for: .seconds(2)) } }
+                if inTime {
+                    await waitUntil("it went, \(way)") { allTyped == "old" }
+                    XCTAssertNil(store.inputError, "\(way)")
+                } else {
+                    await waitUntil("says that it is lost, \(way)") {
+                        store.inputError == CoreTerminalPresentation.text(of: .discarded(partSent: false, reason: .tooLate))
+                    }
+                }
+                store.sendText("new", to: "t1")
+                await waitUntil("typing works, \(way)") { allTyped.hasSuffix("new") }
+                XCTAssertEqual(allTyped, inTime ? "oldnew" : "new", "\(way)")
+            }
+        }
+    }
+
     func testIsolated9001DoesNotReleasePasteWithoutPreamble() async throws {
         core.initialPaint = Data("\u{1b}[?9001h".utf8)
         await startTerminal()

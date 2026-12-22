@@ -625,14 +625,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         do {
             try runConnected(cols: cols, rows: rows, cellWidth: cellWidth, cellHeight: cellHeight,
                              onReady: onReady, onSurface: onSurface, onAgents: onAgents, onClipboard: onClipboard)
-            held.ended(self, failed: false)
         } catch {
             // `cancel()` closes the connection, so a request in flight, or the closed check right
             // after the wait, ends with "connection ended" when it races the cancellation. That is
             // the caller's own stop, not a failure to report.
-            let wasCancelled = lock.withLock { cancelled }
-            held.ended(self, failed: !wasCancelled)
-            if wasCancelled { return }
+            if lock.withLock({ cancelled }) { return }
+            held.failed(self)
             throw error
         }
     }
@@ -794,7 +792,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     }
     #endif
 
-    func discardPendingInput() { held.lose(.connection, withSent: false) }
+    func discardPendingInput() { held.lose(.connection, by: self, withSent: false) }
 
     func setTerminalPanelVisible(_ visible: Bool) {
         let retired = lock.withLock { () -> [Attachment] in
@@ -1127,7 +1125,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 return true
             }
             // The connection is broken, before the thread that reads it knows.
-            held.ended(self, failed: true)
+            held.failed(self)
             if event.isTyped { held.refuse(paneID) }
             connection.close()
             wake.signal()
@@ -1306,7 +1304,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             for event in events {
                 if let seq = event.seq {
                     if seq > lastEventSeq + 1 {
-                        held.lose(.events, withSent: false)
+                        held.lose(.events, by: self, withSent: false)
                         invalidateTree()
                     }
                     lastEventSeq = max(lastEventSeq, seq)
@@ -1314,7 +1312,11 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 if ["lost", "restarted", "finished", "missed"].contains(event.type ?? "") {
                     let affected = event.terminal.map { [$0] } ?? Array(heldByPane.keys)
                     // Lost events don't touch the keys that go straight on.
-                    if event.type == "missed" { held.lose(.events, in: event.terminal, withSent: false) } else { held.programEnded(in: event.terminal) }
+                    if event.type == "missed" {
+                        held.lose(.events, by: self, in: event.terminal, withSent: false)
+                    } else {
+                        held.programEnded(in: event.terminal, by: self)
+                    }
                     for terminal in affected {
                         // The program there is gone or changed: its images are not the next one's.
                         imageStore { $0.drop(terminal: terminal) }
@@ -1342,7 +1344,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     }
 
     private func eventsEnded() {
-        lock.withLock { eventsOpen = false; held.lose(.connection, withSent: true, awaitsScreen: true); invalidateTree() }
+        lock.withLock {
+            eventsOpen = false
+            // `cancel()` closes the connection too: who leaves it has lost nothing.
+            if !cancelled { held.lose(.connection, by: self, withSent: true, awaitsScreen: true) }
+            invalidateTree()
+        }
         wake.signal()
     }
 
@@ -1401,7 +1408,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private func installTree(_ arrangement: CoreSessionBackend.Arrangement, wanted: String) {
         let found = arrangement.structure.tab(wanted).map { arrangement.structure.spaces[$0.space].tabs[$0.tab].root }
         let existing = Set(arrangement.terminals.map(\.address))
-        held.shows(arrangement.terminals)
+        held.shows(arrangement.terminals, by: self)
         if let active = activeFind, !existing.contains(active.paneID) {
             activeFind = nil
             findRestartPane = nil
@@ -1973,7 +1980,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 if let channel = barrier.channel { connection.discard(channel: channel) }
                 lock.withLock { attachments[terminal]?.barrierSeq = barrier.seq }
             } catch {
-                held.lose(.events, in: terminal, withSent: false)
+                held.lose(.events, by: self, in: terminal, withSent: false)
             }
         }
         connection.route(channel: channel, onData: { [weak self] data in
@@ -2838,13 +2845,9 @@ final class HeldTerminalInputs: @unchecked Sendable {
     /// It goes on while the Mac sleeps, unlike `systemUptime`, so a night's sleep makes the text old.
     static func clock() -> TimeInterval { TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000 }
 
-    func claim(_ presentation: CoreTerminalPresentation) {
-        lock.withLock {
-            owner = presentation
-            // Typed for the presentation before this one, which never sent it.
-            loseLocked(.connection, in: nil, withSent: false, awaitsScreen: false)
-        }
-    }
+    /// What waits stays, for this one to send if it is not too old by then: the window left the presentation before. If that one failed,
+    /// nothing waits any more.
+    func claim(_ presentation: CoreTerminalPresentation) { lock.withLock { owner = presentation } }
 
     func connected(_ presentation: CoreTerminalPresentation, coreID: String) {
         lock.withLock {
@@ -2859,12 +2862,12 @@ final class HeldTerminalInputs: @unchecked Sendable {
         }
     }
 
-    /// `failed`: not because the window left it.
-    func ended(_ presentation: CoreTerminalPresentation, failed: Bool) {
+    /// Its connection ended, and not because the window left it.
+    func failed(_ presentation: CoreTerminalPresentation) {
         lock.withLock {
             guard owner === presentation else { return }
-            if failed { hasTerminals = false }
-            loseLocked(.connection, in: nil, withSent: failed, awaitsScreen: failed)
+            hasTerminals = false
+            loseLocked(.connection, in: nil, withSent: true, awaitsScreen: true)
         }
     }
 
@@ -2881,20 +2884,26 @@ final class HeldTerminalInputs: @unchecked Sendable {
     }
 
     /// Nil: in every terminal.
-    func lose(_ reason: HeldTerminalInputLoss, in terminal: String? = nil, withSent: Bool, awaitsScreen: Bool = false) {
-        lock.withLock { loseLocked(reason, in: terminal, withSent: withSent, awaitsScreen: awaitsScreen) }
+    func lose(_ reason: HeldTerminalInputLoss, by presentation: CoreTerminalPresentation, in terminal: String? = nil, withSent: Bool,
+              awaitsScreen: Bool = false) {
+        lock.withLock {
+            guard owner === presentation else { return }
+            loseLocked(reason, in: terminal, withSent: withSent, awaitsScreen: awaitsScreen)
+        }
     }
 
-    func programEnded(in terminal: String?) {
+    func programEnded(in terminal: String?, by presentation: CoreTerminalPresentation) {
         lock.withLock {
+            guard owner === presentation else { return }
             if let terminal { programs[terminal] = nil } else { programs = [:] }
             loseLocked(.program, in: terminal, withSent: true, awaitsScreen: false)
         }
     }
 
     /// The core has these terminals now.
-    func shows(_ terminals: [CoreTerminal]) {
+    func shows(_ terminals: [CoreTerminal], by presentation: CoreTerminalPresentation) {
         lock.withLock {
+            guard owner === presentation else { return }
             let now = Self.clock()
             var current: [String: Program] = [:]
             for terminal in terminals where terminal.pid != nil || terminal.createdMs != nil {
