@@ -1002,6 +1002,22 @@ final class CrewPlannerTests: XCTestCase {
         }
     }
 
+    /// Of several terminals that claim a role, the one with its conversation decides, wherever core lists it.
+    func testTheClaimWithTheConversationIsTheOneThatCounts() throws {
+        let (_, crew, text, manifest) = try base()
+        let lead = terminal("t1", tab: "fx-lead", role: "fx-lead", session: self.lead, crew: crew, front: true, name: "fx-lead")
+        let other = terminal("build-box/t8", tab: "fx-dev", role: "fx-dev", session: "33333333-3333-4333-8333-333333333333", crew: crew, front: true, name: "fx-dev", hub: "t1")
+        let same = terminal("build-box/t9", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew, front: true, name: "fx-dev", hub: "t1")
+        for claims in [[other, same], [same, other]] {
+            var environment = try remoteEnvironment(terminals: [lead] + claims)
+            environment.remote?.hosts = CrewHosts()
+            environment.recorded = ["fx-dev": .init(kind: .claude, session: dev)]
+            let result = try remotePreview(manifest, text: text, [lead] + claims, environment: environment)
+            XCTAssertEqual(result.actions.map(\.action), ["running", "skip"], "\(result.warnings)")
+            XCTAssertTrue(result.warnings.contains(sameConversation), "\(result.warnings)")
+        }
+    }
+
     /// Reading the hub's record is part of the access that a machine is given, and the hub's conversation is in it.
     func testTheHubIsNotHeldBackByAMachineThatKnowsItsConversation() throws {
         let (_, crew, text, manifest) = try base()

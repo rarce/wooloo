@@ -3340,6 +3340,45 @@ extension CrewLauncherTests {
         }
     }
 
+    /// Taken out of the crew while it runs on its machine, with a Bring Up meanwhile, and added again: the save looks at the roles that the crew had, so
+    /// only the plan can notice the old terminal.
+    func testARoleThatIsAddedAgainWhileItsOldTerminalRunsIsNotStartedASecondTime() throws {
+        for place in ["this Mac", "the same machine", "another machine"] {
+            for sameRecord in [true, false] {
+                let what = "\(place), the same record \(sameRecord)"
+                let h = try remoteStarted()
+                h.core.update { $0.machines.append(["name": "other-box", "state": "connected", "version": "0.1.23"]) }
+                h.screen("fx-dev", Self.emptyPrompt)
+                let manifest = h.root + "/.herdr/crew.toml", sessions = h.common + "/" + CrewPlanSessions.file
+                let text = try String(contentsOfFile: manifest, encoding: .utf8)
+                let role = try XCTUnwrap(text.range(of: "[[roles]]", options: .backwards))
+                XCTAssertTrue(text[role.lowerBound...].contains("name = \"fx-dev\""))
+                try String(text[..<role.lowerBound]).write(toFile: manifest, atomically: true, encoding: .utf8)
+                edit(h, to: nil)
+                let without = try planAgain(h)
+                XCTAssertEqual(without.actions.map(\.role), ["fx-lead"], what)
+                _ = try startRemote(h, without)
+                XCTAssertTrue(try String(contentsOfFile: sessions, encoding: .utf8).contains("fx-dev"), "the record of its conversation stays")
+                if !sameRecord { try FileManager.default.removeItem(atPath: sessions) }
+
+                try text.write(toFile: manifest, atomically: true, encoding: .utf8)
+                let machine = place == "this Mac" ? nil : place == "the same machine" ? "build-box" : "other-box"
+                if let machine { edit(h, to: try CrewHosts().placing(role: "fx-dev", on: machine, root: "/home/ci/wooloo").encode()) }
+                let plan = try planAgain(h)
+                let seen = "build-box has a terminal that says it is fx-dev (build-box/t2)"
+                let action = machine == "build-box" ? "running" : sameRecord ? "skip" : "create"
+                XCTAssertEqual(plan.actions.map(\.action), ["running", action], what)
+                XCTAssertEqual(plan.warnings.filter { $0.hasPrefix(seen + " with the conversation") }.count, action == "skip" ? 1 : 0, "\(what): \(plan.warnings)")
+                XCTAssertEqual(plan.warnings.filter { $0.hasPrefix(seen + ", and") }.count, action == "create" ? 1 : 0, "\(what): \(plan.warnings)")
+                _ = try startRemote(h, plan)
+                let live = h.terminals().filter { $0.labels["crew.tab"] == "fx-dev" && $0.state == "live" }
+                XCTAssertEqual(live.first?.address, "build-box/t2", what)
+                XCTAssertEqual(live.dropFirst().map { CrewPlanner.machine(of: $0.address) }, action == "create" ? [machine] : [], what)
+                XCTAssertEqual(Set(live.map { $0.labels["crew.session"] }).count, live.count, "\(what): no conversation is open twice")
+            }
+        }
+    }
+
     /// The conversation is what would be opened twice, whichever core the terminal names. A new one is the way out that needs nothing of the machine.
     func testARoleOfAnotherCoreThatNoFilePlacesKeepsItsConversationAndANewOneStarts() throws {
         let h = try remoteStarted()
@@ -3476,6 +3515,77 @@ extension CrewLauncherTests {
             edit(h, to: was)
             _ = try startRemote(h, try planAgain(h))
             XCTAssertEqual(h.terminals().filter { $0.labels["crew.tab"] == "fx-dev" && $0.state == "live" }.map { $0.labels["crew.session"] }, [session], when)
+        }
+    }
+
+    /// A restart writes the hub's prompt again: it goes on saying which roles run on machines. With a file that cannot be read the hub is left as it is,
+    /// with nothing typed, and a role whose prompt does not depend on the file restarts.
+    func testARestartOfTheHubKeepsTheRolesOnMachinesInItsPrompt() throws {
+        for (when, text, restarts, says) in [("as it was", nil, true, true), ("broken before", "{\"format\":", false, true), ("broken during the wait", "{\"format\":", true, true),
+                                             ("no role placed any more", try CrewHosts().encode(), true, false)] as [(String, String?, Bool, Bool)] {
+            let h = try remoteHarness()
+            let manifest = h.root + "/.herdr/crew.toml"
+            try (String(contentsOfFile: manifest, encoding: .utf8) + "\n[[roles]]\nname = \"fx-two\"\nprompt = \"Two.\"\n")
+                .write(toFile: manifest, atomically: true, encoding: .utf8)
+            h.tools.claudeVersion = { "2.1.69" }
+            _ = try startRemote(h, try h.plan())
+            h.tools.claudeVersion = { "2.1.70" }
+            for role in ["fx-lead", "fx-two"] { h.screen(role, Self.emptyPrompt) }
+            let prompt = h.root + "/.herdr/prompts/fx-lead.txt", other = h.root + "/.herdr/prompts/fx-two.txt"
+            func machines(_ path: String) throws -> [String] {
+                try String(contentsOfFile: path, encoding: .utf8).components(separatedBy: "\n").filter { $0.hasPrefix("Roles on other machines") }
+            }
+            let before = try machines(prompt)
+            XCTAssertEqual(before.count, 1)
+            XCTAssertTrue(before.first?.contains("fx-dev") == true, "\(before)")
+            let sent = h.sent("fx-lead")
+            if when == "broken during the wait" {
+                h.core.update { core in core.onCall = { method, params in
+                    if method == "terminal.send", (params["text"] as? String)?.hasPrefix("/exit") == true { self.edit(h, to: text) }
+                } }
+            } else if let text { edit(h, to: text) }
+            let report = try h.restart(["fx-lead", "fx-two"])
+            XCTAssertEqual(report.entries.map(\.outcome), [restarts ? .restarted(.init(parsing: "2.1.70")) : .leftAlone(Self.unreadable), .restarted(.init(parsing: "2.1.70"))], when)
+            if !restarts { XCTAssertEqual(h.sent("fx-lead"), sent, when) }
+            XCTAssertEqual(try machines(prompt), says ? before : [], when)
+            XCTAssertEqual(try machines(other), [], when)
+        }
+    }
+
+    /// A file edited by hand may place the hub on a machine, before the restart or while it waits: the hub runs here, so no machine is asked and its prompt
+    /// is written here, with the roles that the file places elsewhere.
+    func testARestartOfTheHubThatTheFilePlacesOnAMachineIsALocalOne() throws {
+        for alone in [true, false] {
+            for during in [false, true] {
+                let what = "alone \(alone), during the wait \(during)"
+                let h = try remoteHarness()
+                h.tools.claudeVersion = { "2.1.69" }
+                _ = try startRemote(h, try h.plan())
+                h.tools.claudeVersion = { "2.1.70" }
+                h.screen("fx-lead", Self.emptyPrompt)
+                // As the real core does: it has no terminal with an empty name.
+                h.core.update { core in core.machineExec = { params in
+                    (params["line"] as? String)?.contains("hc --json get") == true ? (7, "", "not found") : (0, "", "")
+                } }
+                var hosts = try CrewHosts().placing(role: "fx-lead", on: "other-box", root: "/home/ci/wooloo")
+                if !alone { hosts = try hosts.placing(role: "fx-dev", on: "build-box", root: "/home/ci/wooloo") }
+                hosts.hub = "fx-lead"
+                let text = try hosts.encode()
+                if during {
+                    h.core.update { core in core.onCall = { method, params in
+                        if method == "terminal.send", (params["text"] as? String)?.hasPrefix("/exit") == true { self.edit(h, to: text) }
+                    } }
+                } else { edit(h, to: text) }
+                func asked() -> Int { h.core.callsTo("machine.exec").filter { $0.params["on"] != nil }.count }
+                let before = asked(), prompt = h.root + "/.herdr/prompts/fx-lead.txt"
+                let report = try h.restart(["fx-lead"])
+                XCTAssertEqual(report.entries.map(\.outcome), [.restarted(.init(parsing: "2.1.70"))], what)
+                XCTAssertEqual(asked(), before, "\(what): no machine is asked")
+                let elsewhere = try String(contentsOfFile: prompt, encoding: .utf8).components(separatedBy: "\n").filter { $0.hasPrefix("Roles on other machines") }
+                XCTAssertEqual(elsewhere.count, alone ? 0 : 1, what)
+                XCTAssertEqual(elsewhere.first?.contains("fx-dev"), alone ? nil : true, what)
+                XCTAssertNotEqual(elsewhere.first?.contains("other-box"), true, what)
+            }
         }
     }
 
