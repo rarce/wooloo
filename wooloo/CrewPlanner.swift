@@ -215,7 +215,9 @@ enum CrewPlanner {
         let front = hubFront(crew: crew, hubRole: hubRole, in: remote)
         // Whether the role is left alone because a machine where it is not placed says that it holds the conversation that this plan would
         // resume. A claim that holds nothing back is still said.
+        var saidClaims: Set<String> = []
         func heldByClaim(_ role: String, resuming session: String?) -> Bool {
+            saidClaims.insert(role)
             guard let known, let claim = claim(of: role, resuming: session, crew: crew, in: known) else { return false }
             guard claim.sameConversation, hubRole.map({ same($0, role) }) != true else {
                 plan.steps.append(.warn(claim.warning))
@@ -344,6 +346,13 @@ enum CrewPlanner {
             create.append(role.name)
         }
 
+        // A copy of a role on a machine where it is not placed is said whatever the plan does with the role: also while it runs in its place, since
+        // a role can be moved while its old machine does not answer (`CrewPlacementChange`).
+        if let known {
+            for role in manifest.roles where !saidClaims.contains(role.name) {
+                if let claim = claim(of: role.name, resuming: nil, crew: crew, in: known) { plan.steps.append(.warn(claim.warning)) }
+            }
+        }
         if let remote {
             planRemote(manifest, deferred, remote, front: front, state: state, create: &create, resumed: &resumed, replacing: &replacing, into: &plan)
         }

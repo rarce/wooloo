@@ -4622,6 +4622,42 @@ extension CrewLauncherTests {
         }
     }
 
+    // MARK: A role that is moved while its old machine does not answer
+
+    /// The whole of it: the role is moved without an answer, starts a new conversation in its new place, and the old copy that comes back is said, before
+    /// that start and after it, and touched by nothing.
+    func testARoleMovedWithoutAnAnswerStartsAnewAndItsOldCopyIsSaid() throws {
+        for backBeforeTheStart in [false, true] {
+            let h = try remoteStarted(), what = "back before the start: \(backBeforeTheStart)"
+            let old = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+            h.core.update { $0.unreachableMachines = ["build-box"] }
+            func move(_ accepted: CrewPlacementChange.Unanswered?) throws -> CrewPlacementChange.Outcome {
+                try CrewPlacementChange.save("fx-dev", from: "build-box", to: nil, accepted: accepted, root: h.root, session: "crew-test", core: .asking(h.connection),
+                                             stateDirectory: h.runtime.appendingPathComponent("no-state"))
+            }
+            guard case .unanswered(let unanswered) = try move(nil) else { return XCTFail("moved") }
+            guard case .saved = try move(unanswered) else { return XCTFail("not moved") }
+            // Nothing that wooloo remembers says that the role was moved: the start reads the files, as one of a wooloo that was opened again does.
+            func says(_ warnings: [String]) -> Int { warnings.filter { $0.hasPrefix("build-box has a terminal that says it is fx-dev (build-box/t2), and ") }.count }
+            if backBeforeTheStart { h.core.update { $0.unreachableMachines = [] } }
+            let plan = try planAgain(h)
+            XCTAssertEqual(plan.actions.map(\.action), ["running", "create"], "\(what): \(plan.warnings)")
+            XCTAssertEqual(says(plan.warnings), backBeforeTheStart ? 1 : 0, "\(what): \(plan.warnings)")
+            _ = try startRemote(h, plan)
+            let new = try XCTUnwrap(h.terminals().first { $0.labels["crew.tab"] == "fx-dev" && !$0.address.contains("/") }, what)
+            let typed = try XCTUnwrap(h.core.lock.withLock { h.core.sent[new.address] }?.first)
+            XCTAssertNotEqual(new.labels["crew.session"], old, what)
+            XCTAssertFalse(typed.contains("--resume") || typed.contains(old), "\(what): \(typed)")
+
+            h.core.update { $0.unreachableMachines = [] }
+            let again = try planAgain(h)
+            XCTAssertEqual(again.actions.map(\.action), ["running", "running"], "\(what): \(again.warnings)")
+            XCTAssertEqual(says(again.warnings), 1, "\(what): \(again.warnings)")
+            XCTAssertEqual(h.terminals().first { $0.address == "build-box/t2" }?.state, "live", what)
+            XCTAssertEqual(h.core.callsTo("terminal.kill").count, 0, what)
+        }
+    }
+
     // MARK: Messages on their way (4.1g)
 
     /// A send holds its role's lock while the project's is free. A start neither ends the terminal it goes to nor types there.
@@ -4679,6 +4715,27 @@ extension CrewLauncherTests {
         XCTAssertEqual(said.first, "Waiting for a message to fx-dev on build-box to end")
         XCTAssertNil(h.terminals().first { $0.address == "t1" })
         XCTAssertEqual(Array(reply.warnings.dropFirst()), ["A message to fx-dev on build-box is still being sent: it may be typed there after this"])
+    }
+
+    /// The messages and the other commands share that wait: what one took, the other doesn't have.
+    func testARevokeWaitsOnceForTheMessagesAndTheOtherCommandsTogether() throws {
+        let h = try remoteStarted()
+        h.tools.timing.revokeWait = 1.5
+        h.tools.timing.lockWait = 0.1
+        let confirmed = try revocation(h).ends.confirmation
+        let send = try CrewSendLock(commonDirectory: h.common, role: "fx-dev", wait: 0), other = try CrewProjectLock(commonDirectory: h.common)
+        defer {
+            send.release()
+            other.release()
+        }
+        let began = ProcessInfo.processInfo.systemUptime
+        XCTAssertThrowsError(try revoke(h, confirmed: confirmed, startsAgain: false)) {
+            XCTAssertTrue($0.localizedDescription.contains("another command was still changing this crew"), $0.localizedDescription)
+        }
+        let waited = ProcessInfo.processInfo.systemUptime - began
+        XCTAssertGreaterThanOrEqual(waited, 1.5)
+        XCTAssertLessThan(waited, 2.7, "with 1.5 s for each it would be 3")
+        XCTAssertNil(h.terminals().first { $0.address == "t1" })
     }
 
     /// A cancel ends that wait as its limit does: the hub has ended, and the message can still arrive.

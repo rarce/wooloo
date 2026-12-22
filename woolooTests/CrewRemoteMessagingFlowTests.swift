@@ -1161,6 +1161,23 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         for end in more { XCTAssertEqual(refusedStatus(end()), "submitted") }
     }
 
+    /// Its limit is for all of them: a crew with a message on its way to each role waits no longer than one with a single message. They are taken by
+    /// name, as whoever takes several does, so that two never wait for each other.
+    func testARevokeWaitsOnceForAllTheMessagesAndTakesTheirLocksByName() throws {
+        let names = ["fx-c", "fx-a", "fx-f", "fx-d", "fx-b", "fx-e"]
+        let sends = try names.map { try CrewSendLock(commonDirectory: git, role: $0, wait: 0) }
+        defer { sends.forEach { $0.release() } }
+        var said: [String] = []
+        let began = ProcessInfo.processInfo.systemUptime
+        let locks = try revokeLocks(wait: 0.6) { said.append($0) }
+        let waited = ProcessInfo.processInfo.systemUptime - began
+        locks.release()
+        XCTAssertGreaterThanOrEqual(waited, 0.6)
+        XCTAssertLessThan(waited, 1.8, "0.6 s for each would be 3.6")
+        XCTAssertEqual(said, names.sorted().map { "Waiting for a message to \($0) to end" })
+        XCTAssertEqual(locks.warnings, names.sorted().map { "A message to \($0) is still being sent: it may be typed there after this" })
+    }
+
     func testARevokeTellsAnOpenMessageOnceAndAnOldOneNever() throws {
         func leave(_ at: UInt64) throws {
             let lock = try CrewSendLock(commonDirectory: git, role: "fx-dev", wait: 1)
@@ -1294,7 +1311,10 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         try declare(session: "crew-fixtures", core: "core-of-before")
         try check("fx-dev was started on another machine that was called build-box",
                   end: ". If it no longer runs there, take the role off the machine and place it again")
+        core.update { $0.machines = [["name": "old-box", "state": "connected", "id": "core-of-before"]] }
+        try check("The crew places fx-dev on build-box, which is now called old-box", end: ". To go on with it, the person has to place fx-dev on old-box, in the same folder")
         XCTAssertTrue(core.callsTo("machine.exec").isEmpty, "that machine is not asked")
+        core.update { $0.machines = [["name": "build-box", "state": "connected"]] }
         // Only the machine's own answer says that the role is not there; a terminal that the list shows as another role's is not a doubt.
         try declare()
         core.update { fake in
@@ -1323,6 +1343,9 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         try declare(session: "crew-fixtures", core: "core-of-before")
         try assertNotSent("unreachable", "t4 claims fx-dev here, but it was started on another machine that was called build-box; nothing was sent. "
             + "If it no longer runs there, take the role off the machine and place it again")
+        core.update { $0.machines = [["name": "old-box", "state": "connected", "id": "core-of-before"]] }
+        try assertNotSent("unreachable", "t4 claims fx-dev here, but the crew places it on build-box, which is now called old-box; nothing was sent. To go on with it, the person has to place fx-dev on old-box, in the same folder")
+        core.update { $0.machines = [["name": "build-box", "state": "connected"]] }
         try declare()
         startOver()
         core.update { $0.terminals.removeAll { $0.address == "build-box/t2" } }
@@ -1353,6 +1376,9 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         try declare(session: "crew-fixtures", core: "core-of-before")
         check("unreachable", "fx-dev was started on another machine that was called build-box, so this terminal cannot be taken for it. "
             + "If it no longer runs there, take the role off the machine and place it again")
+        core.update { $0.machines = [["name": "old-box", "state": "connected", "id": "core-of-before"]] }
+        check("unreachable", "The crew places fx-dev on build-box, which is now called old-box, so this terminal cannot be taken for it. To go on with it, the person has to place fx-dev on old-box, in the same folder")
+        core.update { $0.machines = [["name": "build-box", "state": "connected"]] }
         XCTAssertTrue(core.callsTo("terminal.send").isEmpty)
         // Absent: it is the role's only terminal. The sender and what `whois` asks about need the same machine, which is asked once.
         try declare()
