@@ -16,7 +16,7 @@ jobs:
   pictures:
     name: Build once, draw the crew sheets
     runs-on: macos-26
-    timeout-minutes: 75
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v5
         with:
@@ -88,6 +88,23 @@ jobs:
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
             2>&1 | tee build/rest.log
 
+      - name: Install hc
+        if: always()
+        run: |
+          set -e
+          mkdir -p ~/.local/bin ~/dl; echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          curl -fsSL https://releases.herdr.dev/core/0.1.23/herdr-core-macos-aarch64.tar.gz -o ~/dl/hc.tar.gz
+          echo "42627cb9328d181b80aaa82f64e4f404fd7df12f9f8c723269d7208d5ea76d09  $HOME/dl/hc.tar.gz" | shasum -a 256 -c -
+          tar -xzf ~/dl/hc.tar.gz -C ~/dl
+          HC_INSTALL_DIR="$HOME/.local/bin" "$HOME/dl/Herdr Core.app/Contents/MacOS/herdr-core" --hc-install-bundle "$HOME/dl/Herdr Core.app/Contents/MacOS/herdr-core" "$HOME/.local/bin/herdr-core" || cp ~/dl/herdr-core ~/.local/bin/herdr-core
+          [ -e ~/.local/bin/hc ] || ln -s herdr-core ~/.local/bin/hc
+          ls -la ~/.local/bin; ~/.local/bin/hc --version
+
+      - name: Try the script of the checks by hand
+        if: always()
+        timeout-minutes: 35
+        run: bash scratch-mac-trial.sh 2>&1 | tee build/trial.log
+
       - name: Take the pictures out of the results
         if: always()
         run: xcrun xcresulttool export attachments --path build/wooloo.xcresult --output-path build/pictures || true
@@ -101,4 +118,7 @@ jobs:
             build/pictures
             build/test.log
             build/rest.log
+            build/trial.log
+            ~/shot-*.png
+            ~/prepare.log
           retention-days: 5
