@@ -178,6 +178,14 @@ extension CoreSessionBackend {
                                  machines: { try? CrewMachines.list(on: connection, timeout: 3) }))
     }
 
+    /// Where the crew of `directory` places its `roles`, from the hosts file alone: what the roster knows before core's first list, or without one.
+    func crewRosterPlaces(root directory: String, roles: [String]) async throws -> CrewRosterStar {
+        try checkLocalCrewTarget()
+        return try await BlockingWork.run {
+            .placed(roles: roles, hosts: CrewPlanner.mainCheckout(of: directory).map { CrewHostsStore.load(path: $0 + "/.git/" + CrewHosts.file) } ?? .missing)
+        }
+    }
+
     /// Whether the crew of `directory` may give a machine access. The roster asks it for every crew, most of which have no role on a machine: for
     /// those it looks for two files of this Mac and at the terminals the app already knows, starts no process and makes no call to core. `crew` is
     /// what the roster knows it by, for a repository whose folder these files don't tell.
