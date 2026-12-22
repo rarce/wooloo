@@ -132,7 +132,7 @@ extension CrewLauncher {
                     panes[label] = try createRemoteTerminal(on: machine, in: workspace, label: label, cwd: cwd)
                 case .writePrompt(let name, let path):
                     if isRemote(name) {
-                        try writeRemote(try remotePrompt(for: name, pane: try address(of: CrewPlanPane.ofTab(name))), to: path, role: name)
+                        try writeRemote(try remotePrompt(for: name, pane: try address(of: Self.pane(of: name, in: plan))), to: path, role: name)
                     } else {
                         // The hub of a crew with roles on machines says where they run (the other prompts are as they were).
                         let placed = name == remote.hub
@@ -152,6 +152,17 @@ extension CrewLauncher {
                 case .seedStatus(let path): try write(path, CrewBoardSchema.seed(writer: manifest.board.writer, now: tools.now()))
                 }
             }
+        }
+
+        /// The terminal in which the plan starts or resumes `name`: the one made for it, or the one it already has.
+        private static func pane(of name: String, in plan: CrewPlan) -> CrewPlanPane {
+            for step in plan.steps {
+                switch step {
+                case .startAgent(_, name, let pane, _, _), .resumeAgent(_, name, let pane, _, _): return pane
+                default: continue
+                }
+            }
+            return .ofTab(name)
         }
 
         private func address(of pane: CrewPlanPane) throws -> String {
@@ -196,8 +207,7 @@ extension CrewLauncher {
         private func createTerminal(in workspace: String, label: String, cwd: String) throws -> String {
             let instance = tools.hex(8)
             let labels = terminalLabels(in: workspace, label: label, instance: instance)
-            let argv = ["/usr/bin/env", "-u", "HC_SOCKET", "CREW_HC_BIN=\(hc)", "HC_SESSION=\(session)",
-                        "WOOLOO_CREW_INSTANCE=\(instance)", "CREW_HOST=herdr-core", tools.shell(), "-l"]
+            let argv = shellArgv(instance: instance)
             do {
                 return try connection.call("terminal.run", ["argv": argv, "cwd": cwd, "labels": labels,
                                                             "no_parent": true, "no_notify": true, "keep": true],
@@ -205,6 +215,44 @@ extension CrewLauncher {
             } catch {
                 throw Failure("could not create tab \"\(label)\": \(Self.describe(error))")
             }
+        }
+
+        /// The program of a role's terminal on this core: a login shell with the variables the role's `wooloo-crew` reads.
+        private func shellArgv(instance: String) -> [String] {
+            ["/usr/bin/env", "-u", "HC_SOCKET", "CREW_HC_BIN=\(hc)", "HC_SESSION=\(session)",
+             "WOOLOO_CREW_INSTANCE=\(instance)", "CREW_HOST=herdr-core", tools.shell(), "-l"]
+        }
+
+        /// On a role's terminal: the pid of its shell once that shell was put back (`restoringShell`). `exec` keeps the pid, and so does a
+        /// startup file that ends in another `exec`. A shell that core starts later has another one, except by chance (`restoreShell`).
+        static let shellLabel = "crew.shell"
+
+        /// The line that makes the shell of a role's terminal the one it was created with, nil when core never replaced that one (#520).
+        ///
+        /// Core starts a kept terminal again, after `hc server stop` and start or a lost holder, at the same address and with its labels, but with
+        /// a plain shell of its own: the variables that the creating `env` set are gone, so the role's `wooloo-crew` refuses to send,
+        /// and on Linux it is no login shell, so `claude` may not be in its `PATH`. The terminal's record tells: its `argv` is then that shell's.
+        /// The command is the one of a new terminal, with nothing added: a shell may refuse more (tcsh takes `-l` only alone), and one that refuses
+        /// its options closes the terminal. The instance is the terminal's `crew.core` label; one without it was never bound, and stays as it is
+        /// (`CrewPlanner.warnUnbound`).
+        private func restoringShell(of name: String, _ facts: Facts) -> String? {
+            guard let instance = facts.labels["crew.core"], !instance.isEmpty, let created = facts.argv, !created.isEmpty,
+                  !created.contains("WOOLOO_CREW_INSTANCE=\(instance)") else { return nil }
+            let argv = isRemote(name) ? CrewRemoteLaunch.argv(instance: instance) : shellArgv(instance: instance)
+            return (["exec"] + argv).map(CrewPlanner.shellWord).joined(separator: " ")
+        }
+
+        private static func isRestored(_ facts: Facts) -> Bool {
+            facts.pid.map { facts.labels[shellLabel] == String($0) } ?? false
+        }
+
+        /// The line whose effect tells that the shell was put back: read by the shell in front, it labels the terminal with that shell's pid when the
+        /// shell has the instance, and with `none` when it has not. The label then says that the variables are there **and** that the shell is
+        /// past its startup files and reads what is typed. In `sh`, and with nothing that csh or fish read differently inside quotes.
+        private func shellCheck(of name: String, instance: String) -> String {
+            ["/bin/sh", "-c", "s=none; [ \"$WOOLOO_CREW_INSTANCE\" = \"$1\" ] && s=$PPID; "
+                + "exec \"$0\" label \"$HC_TERMINAL_ID\" \"\(Self.shellLabel)=$s\" >/dev/null 2>&1",
+             isRemote(name) ? "hc" : hc, instance].map(CrewPlanner.shellWord).joined(separator: " ")
         }
 
         /// `terminal.get`'s facts that the launch reads.
@@ -216,6 +264,8 @@ extension CrewLauncher {
                 init(from decoder: Decoder) throws { value = try? Status(from: decoder) }
             }
             let pid: Int64?
+            /// The program the terminal was started with, or the shell core replaced it with.
+            let argv: [String]?
             let foreground: Foreground?
             let status: Status?
             /// Child records, which core 0.1.23 and later list: a dialog may be a subagent's.
@@ -226,11 +276,12 @@ extension CrewLauncher {
             let state: String?
             let turn: UInt64?
 
-            enum CodingKeys: String, CodingKey { case pid, foreground, status, records, statusMs = "status_ms", labels, state, turn }
+            enum CodingKeys: String, CodingKey { case pid, argv, foreground, status, records, statusMs = "status_ms", labels, state, turn }
 
             init(from decoder: Decoder) throws {
                 let values = try decoder.container(keyedBy: CodingKeys.self)
                 pid = try values.decodeIfPresent(Int64.self, forKey: .pid)
+                argv = try? values.decodeIfPresent([String].self, forKey: .argv)
                 foreground = try values.decodeIfPresent(Foreground.self, forKey: .foreground)
                 status = try values.decodeIfPresent(Status.self, forKey: .status)
                 records = (try? values.decode([String: LossyStatus].self, forKey: .records))?.compactMapValues(\.value) ?? [:]
@@ -285,6 +336,12 @@ extension CrewLauncher {
             case silent
             /// The shell is back in front: the agent exited.
             case exited
+            /// Nothing came to the front, and the shell may not have read the line yet (one that was put back, `restoreShell`).
+            case unread
+        }
+
+        private func warnUnread(_ name: String, _ pane: String) {
+            warnings.append("\(name) did not start in \(pane) yet: its shell may still be reading its startup files. Check that tab before you press Bring Up again")
         }
 
         /// Claude's options that take every word up to the next flag: a message after one of them would be
@@ -392,6 +449,7 @@ extension CrewLauncher {
             case .reported(false): break
             case .reported(true), .silent:
                 warnings.append("\(name) in \(pane) is waiting for an answer at startup; check that tab")
+            case .unread: warnUnread(name, pane)
             case .exited: throw Failure(Self.exited(name, pane))
             }
             try recordVersion(name: name, pane: pane)
@@ -418,6 +476,7 @@ extension CrewLauncher {
             case .reported(false): break
             case .reported(true), .silent:
                 warnings.append("\(name) resumed in \(pane) but waits for an answer; check that tab")
+            case .unread: warnUnread(name, pane)
             case .exited:
                 // `claude --resume` exits when it has no such conversation: the agent died before its
                 // first message was saved. Start that conversation instead.
@@ -430,6 +489,7 @@ extension CrewLauncher {
                 switch try launch(name: name, pane: pane, line: anew) {
                 case .reported(let blocked): waiting = blocked
                 case .silent: waiting = true
+                case .unread: warnUnread(name, pane)
                 case .exited: throw Failure(Self.exited(name, pane))
                 }
                 warnings.append("\(name): session \(conversation) held no conversation to resume (the agent stopped before "
@@ -455,6 +515,7 @@ extension CrewLauncher {
             case .reported(false): break
             case .reported(true), .silent:
                 warnings.append("\(name) resumed in \(pane) but waits for an answer; check that tab")
+            case .unread: warnUnread(name, pane)
             case .exited: throw Restart.CouldNotResume(session: conversation)
             }
             try recordVersion(name: name, pane: pane)
@@ -582,27 +643,107 @@ extension CrewLauncher {
             }
         }
 
-        /// Waits for the pane's shell, types `line` and waits for the agent's first status report
-        /// after it: a status left by an earlier program does not count.
-        private func launch(name: String, pane: String, line: String) throws -> Launch {
-            let timing = tools.timing
+        /// Waits until the pane's shell is in front, and has been for `steady`, and says what the terminal is then. `starting` is one that may
+        /// still run its startup files, whose programs core does not always tell from the shell (`CrewMachines.readers`).
+        private func awaitShell(name: String, pane: String, starting: Bool = false, steady: TimeInterval = 0) throws -> Facts {
             let since = tools.clock()
-            var before: Facts
+            var inFront: TimeInterval?
+            var readers: [CrewMachines.Reader] = []
             while true {
                 try checkCancelled()
-                before = try facts(of: pane, for: name)
-                if before.shellInFront { break }
-                if tools.clock() - since >= timing.shellWait {
-                    throw Failure("could not start \(name) in \(pane): its shell is not in the foreground")
+                let now = try facts(of: pane, for: name)
+                let looked = tools.clock()
+                if now.shellInFront {
+                    let start = inFront ?? looked
+                    inFront = start
+                    if looked - start >= steady {
+                        readers = starting ? self.readers(of: pane, now) : []
+                        if readers.isEmpty { return now }
+                        inFront = nil
+                    }
+                } else {
+                    (inFront, readers) = (nil, [])
                 }
-                tools.sleep(timing.poll)
+                if inFront == nil, looked - since >= tools.timing.shellWait {
+                    guard !readers.isEmpty else { throw Failure("could not start \(name) in \(pane): its shell is not in the foreground") }
+                    throw Failure("could not start \(name): \(CrewMachines.named(readers)) may be reading the terminal \(pane); answer it or end it, "
+                        + "and press Bring Up again")
+                }
+                tools.sleep(tools.timing.poll)
             }
+        }
+
+        /// Empty also when it could not be asked: what core says is all there is then.
+        private func readers(of pane: String, _ facts: Facts) -> [CrewMachines.Reader] {
+            guard let shell = facts.pid,
+                  let answer = try? CrewMachines.exec(on: connection, machine: CrewRemoteMessaging.machine(of: pane),
+                                                      line: CrewMachines.inputLine(shell: shell), timeout: 5) else { return [] }
+            return CrewMachines.readers(answer) ?? []
+        }
+
+        private func type(_ line: String, name: String, pane: String) throws {
             do {
                 // Core pastes the line and presses Enter once the person stops typing.
                 _ = try connection.call("terminal.send", ["terminal": pane, "text": line], as: CrewLauncher.Accepted.self, timeout: 90)
             } catch {
                 throw Failure("could not start \(name) in \(pane): \(Self.describe(error))")
             }
+        }
+
+        /// What the shell in front said of itself (`shellCheck`).
+        private enum Shell { case restored, bare, silent }
+
+        /// Types `shellCheck` once the shell has been in front for `steady`, and waits for its label as long as a new shell is given. A program that
+        /// the startup files run (`ssh-add` asking for a passphrase) would take the line for its answer: nothing is typed while one is in front.
+        private func askShell(name: String, pane: String, instance: String, steady: TimeInterval = 0) throws -> Shell {
+            // What an earlier check left would be taken for this one's answer.
+            if try facts(of: pane, for: name).labels[Self.shellLabel] != nil { try label(pane, [Self.shellLabel: ""], for: name) }
+            _ = try awaitShell(name: name, pane: pane, starting: true, steady: steady)
+            try type(shellCheck(of: name, instance: instance), name: name, pane: pane)
+            let since = tools.clock()
+            while tools.clock() - since < tools.timing.shellWait {
+                try checkCancelled()
+                let now = try facts(of: pane, for: name)
+                if Self.isRestored(now) { return .restored }
+                if now.labels[Self.shellLabel] != nil { return .bare }
+                tools.sleep(tools.timing.poll)
+            }
+            return .silent
+        }
+
+        /// Types `line` (`restoringShell`) and has the new shell say that it has its variables. A shell that an earlier launch put back is only
+        /// asked: its label alone does not tell, since a shell that core starts after a reboot may get the same pid. Without the answer it
+        /// wants, a warning and not a failure: the role still starts, though it may not be able to send. False when no answer came: then
+        /// nothing says that the shell reads what is typed.
+        private func restoreShell(name: String, pane: String, line: String, before: Facts) throws -> Bool {
+            let instance = before.labels["crew.core"] ?? ""
+            var shell = Self.isRestored(before) ? try askShell(name: name, pane: pane, instance: instance) : .bare
+            if shell == .bare {
+                _ = try awaitShell(name: name, pane: pane, starting: true)
+                try type(line, name: name, pane: pane)
+                // One look is not enough here. A shell may read ahead, and what the old one has read is lost with it, so it is given the time to
+                // go (on a Mac nothing shows when it did: core's shell has the same command line). And core looks at what is in front only every
+                // half second, so a program that the startup files have just run may not show yet.
+                shell = try askShell(name: name, pane: pane, instance: instance, steady: min(1, tools.timing.exitGrace))
+            }
+            if shell == .restored { return true }
+            warnings.append("core replaced the shell of \(name) in \(pane), and it could not be told that its variables were set again, so \(name) may not be able to "
+                + "message its peers; if its messages are refused, exit Claude there and press Bring Up again")
+            return shell == .bare
+        }
+
+        /// Waits for the pane's shell, puts it back when core replaced it, types `line` and waits for the agent's first
+        /// status report after it: a status left by an earlier program does not count.
+        private func launch(name: String, pane: String, line: String) throws -> Launch {
+            let timing = tools.timing
+            var before = try awaitShell(name: name, pane: pane)
+            // One that was put back and gave no answer may still be in its startup files.
+            var reads = true
+            if let restoring = restoringShell(of: name, before) {
+                reads = try restoreShell(name: name, pane: pane, line: restoring, before: before)
+                before = try awaitShell(name: name, pane: pane, starting: true)
+            }
+            try type(line, name: name, pane: pane)
             let sent = tools.clock()
             var seen = false
             while true {
@@ -619,8 +760,11 @@ extension CrewLauncher {
                     return .reported(waiting: asking || !["idle", "done", "working"].contains(state))
                 }
                 if current.shellInFront {
-                    if seen || tools.clock() - sent >= timing.exitGrace { return .exited }
-                } else {
+                    if seen { return .exited }
+                    // A line that the shell may not have read yet is not one that ended, and a second one would be typed into the first one's Claude.
+                    if tools.clock() - sent >= (reads ? timing.exitGrace : timing.shellWait) { return reads ? .exited : .unread }
+                } else if current.foreground?.argv?.contains(where: { $0.contains(Self.shellLabel + "=") }) != true {
+                    // Anything in front but the check of the shell, which a late sample may still show.
                     seen = true
                 }
                 if tools.clock() - sent >= timing.readyWait {

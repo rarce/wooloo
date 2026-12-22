@@ -14,10 +14,12 @@ extension CrewMachines {
         try connection.call("server.status", [:], as: Status.self).version
     }
 
-    /// `machine.exec on:<machine>`: runs `line` through the machine's shell, in its home directory, and waits for it.
+    /// `machine.exec on:<machine>`: runs `line` through the machine's shell, in its home directory, and waits for it. Nil is the core's own machine.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
-    static func exec(on connection: CoreConnection, machine: String, line: String, timeout: TimeInterval = 20) throws -> Exec {
-        let reply = try connection.call("machine.exec", ["on": machine, "line": line, "timeout": timeout],
+    static func exec(on connection: CoreConnection, machine: String?, line: String, timeout: TimeInterval = 20) throws -> Exec {
+        var parameters: [String: Any] = ["line": line, "timeout": timeout]
+        if let machine { parameters["on"] = machine }
+        let reply = try connection.call("machine.exec", parameters,
                                         as: ExecReply.self, timeout: timeout + 10)
         return reply.exec
     }

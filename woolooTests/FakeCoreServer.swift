@@ -56,6 +56,27 @@ final class FakeCore: @unchecked Sendable {
     var lostConversations: Set<String> = []
     /// Typing `/exit` at an agent in front does nothing: a Claude that does not exit.
     var ignoresExit = false
+    /// `exec` typed at a shell changes nothing.
+    var ignoresExec = false
+    /// What is in front once an `exec`ed shell has read its startup files (one that ends in `exec fish`); nil for the shell itself.
+    var startupExec: [String]?
+    /// How long an `exec`ed shell takes to read its startup files: what is typed meanwhile is read after them.
+    var shellStartup: TimeInterval = 0
+    /// A program that the startup files of an `exec`ed shell run in front for `shellStartup`, such as one that asks for a passphrase.
+    var startupProgram: [String]?
+    /// The shell runs it in its own process group, as bash and fish do: core says that the shell is in front, and only the terminal's mode and
+    /// its processes tell.
+    var startupProgramIsHidden = false
+    /// What was typed while such a program was in front, which it reads as its answer.
+    var typedAtPrograms: [String] = []
+    /// By address: when such a program ends, and the shell that is in front then.
+    private var programs: [String: (until: Date, shell: [String: Any])] = [:]
+    /// Shells that take `-l` only alone, as tcsh does: one started with more ends, and its terminal with it.
+    var shellRefusesMoreThanLogin = false
+    /// By address: the crew instance in the environment of the shell in front, when it was `exec`ed with one.
+    var shellInstances: [String: String] = [:]
+    /// By address: lines typed before the shell reads, and when it does.
+    var unread: [String: (until: Date, lines: [String])] = [:]
     /// Called, under the core's lock, once `/exit` has ended an agent.
     var afterExit: (() -> Void)?
     /// Called, under the core's lock, after each `terminal.get` is answered, with the address.
@@ -136,8 +157,37 @@ final class FakeCore: @unchecked Sendable {
 
     /// Records `text` typed into `address` and, at a shell in front, simulates an agent the
     /// line starts. Called under the lock.
-    fileprivate func type(_ text: String, into address: String) {
+    func type(_ text: String, into address: String) {
         sent[address, default: []].append(text)
+        read(address)
+        if programs[address] != nil { typedAtPrograms.append(text); return }
+        if unread[address] != nil { unread[address]?.lines.append(text) } else { run(text, in: address) }
+    }
+
+    /// The shell of `address` reads what was typed while it started, once it is past its startup files.
+    /// What `CrewMachines.inputLine` prints of a terminal whose shell runs such a program, or is at its prompt with a background one left.
+    fileprivate func inputAnswer(_ params: [String: Any]) -> (code: Int, stdout: String, stderr: String)? {
+        guard startupProgramIsHidden, let line = params["line"] as? String, let machine = params["on"] as? String? else { return nil }
+        for (address, fact) in facts {
+            guard let pid = fact["pid"] as? Int, line == CrewMachines.inputLine(shell: Int64(pid)),
+                  machine.map({ address.hasPrefix($0 + "/") }) ?? !address.contains("/") else { continue }
+            read(address)
+            return (0, "speed 38400 baud;\nisig \(programs[address] == nil ? "-" : "")icanon -echo\nreaders\n\(pid + 1) sleep\n\(pid + 2) /usr/bin/\(startupProgram?.first ?? "")\n", "")
+        }
+        return nil
+    }
+
+    fileprivate func read(_ address: String) {
+        if let program = programs[address], program.until <= Date() {
+            programs[address] = nil
+            facts[address]?["foreground"] = program.shell
+        }
+        guard let waiting = unread[address], waiting.until <= Date() else { return }
+        unread[address] = nil
+        for line in waiting.lines { run(line, in: address) }
+    }
+
+    private func run(_ text: String, in address: String) {
         var fact = facts[address] ?? [:]
         let pid = fact["pid"] as? Int
         let foreground = fact["foreground"] as? [String: Any]
@@ -156,6 +206,31 @@ final class FakeCore: @unchecked Sendable {
         }
         guard let pid, foreground?["pid"] as? Int == pid else { return }
         let words = Self.shellWords(text)
+        // `exec` of another shell keeps the pid; the record's `argv` stays what core started.
+        if words.first == "exec" {
+            if ignoresExec { return }
+            if shellRefusesMoreThanLogin, words.last != "-l", words.last?.hasSuffix("\" -l") != true {
+                if let index = terminals.firstIndex(where: { $0.address == address }) { terminals.remove(at: index) }
+                facts[address] = nil
+                return
+            }
+            let shell = words.contains("/bin/sh") ? ["/bin/bash", "-l"] : Array(words.drop { $0 != "CREW_HOST=herdr-core" }.dropFirst())
+            fact["foreground"] = ["pid": pid, "argv": startupExec ?? shell, "cwd": foreground?["cwd"] ?? NSNull()]
+            if let startupProgram, let shell = fact["foreground"] as? [String: Any] {
+                programs[address] = (Date().addingTimeInterval(shellStartup), shell)
+                if !startupProgramIsHidden { fact["foreground"] = ["pid": pid + 1, "argv": startupProgram, "cwd": foreground?["cwd"] ?? NSNull()] }
+            }
+            facts[address] = fact
+            shellInstances[address] = words.first { $0.hasPrefix("WOOLOO_CREW_INSTANCE=") }.map { String($0.dropFirst(21)) }
+            if shellStartup > 0, startupProgram == nil { unread[address] = (Date().addingTimeInterval(shellStartup), []) }
+            return
+        }
+        // The launcher's check of the shell: it labels the terminal with the shell's pid when the shell has the instance.
+        if words.contains(where: { $0.contains("crew.shell=") }), let instance = words.last {
+            let answer = shellInstances[address] == instance ? String(pid) : "none"
+            if let index = terminals.firstIndex(where: { $0.address == address }) { relabel(index, ["crew.shell": answer]) }
+            return
+        }
         guard let program = words.first.map({ ($0 as NSString).lastPathComponent }), let app = agentApps[program] else { return }
         if let index = words.firstIndex(of: "--resume"), index + 1 < words.count,
            lostConversations.contains(words[index + 1]) { return }
@@ -165,6 +240,14 @@ final class FakeCore: @unchecked Sendable {
         fact["records"] = agentReadyRecords
         fact["status_ms"] = statusClock
         facts[address] = fact
+    }
+
+    func relabel(_ index: Int, _ labels: [String: String]) {
+        let old = terminals[index]
+        var merged = old.labels
+        for (key, value) in labels { merged[key] = value.isEmpty ? nil : value }
+        terminals[index] = CoreTerminal(address: old.address, argv: old.argv, cols: old.cols, rows: old.rows, cwd: old.cwd, labels: merged,
+                                        name: old.name, state: old.state, status: old.status, title: old.title, turn: old.turn)
     }
 
     /// Splits a line as a POSIX shell splits words: single and double quotes and backslashes.
@@ -412,7 +495,9 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                    core.unreachableMachines.contains(machine) || core.lostMachines.contains(machine) {
                     errorKind = "unavailable"
                     result = nil
-                } else if let terminal = core.terminals.first(where: { $0.address == params["terminal"] as? String }) {
+                } else if let address = params["terminal"] as? String, core.terminals.contains(where: { $0.address == address }) {
+                    core.read(address)
+                    let terminal = core.terminals.first { $0.address == address }!
                     result = try core.raw(terminal)
                     core.afterGet?(terminal.address)
                 } else {
@@ -461,7 +546,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 core.terminals.append(terminal)
                 let pid = 1000 * core.terminals.count
                 let physical = machine.flatMap { core.reportedCwd[$0] } ?? terminal.cwd
-                if core.tracksShells { core.facts[terminal.address] = ["pid": pid, "foreground": ["pid": pid, "argv": ["/bin/zsh", "-l"], "cwd": physical]] }
+                if core.tracksShells { core.facts[terminal.address] = ["pid": pid, "argv": params["argv"] ?? [], "foreground": ["pid": pid, "argv": ["/bin/zsh", "-l"], "cwd": physical]] }
                 result = try encoded(terminal)
             case "machine.list":
                 result = ["machines": core.machines.map { machine in
@@ -473,7 +558,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 errorKind = "unavailable"
                 result = nil
             case "machine.exec":
-                let answered = core.terminalsSaid(by: params["on"] as? String ?? "", to: params["line"] as? String ?? "") ?? core.machineExec?(params) ?? (code: 0, stdout: "", stderr: "")
+                let answered = core.inputAnswer(params) ?? core.terminalsSaid(by: params["on"] as? String ?? "", to: params["line"] as? String ?? "") ?? core.machineExec?(params) ?? (code: 0, stdout: "", stderr: "")
                 result = ["code": answered.code, "stdout": Data(answered.stdout.utf8).base64EncodedString(),
                           "stderr": Data(answered.stderr.utf8).base64EncodedString(), "truncated": false, "timed_out": false, "ms": 1]
             case "terminal.kill":
@@ -538,12 +623,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
             case "terminal.label":
                 if let address = params["terminal"] as? String, let labels = params["labels"] as? [String: String],
                    let index = core.terminals.firstIndex(where: { $0.address == address }) {
-                    let old = core.terminals[index]
-                    var merged = old.labels
-                    for (key, value) in labels { merged[key] = value.isEmpty ? nil : value }
-                    core.terminals[index] = CoreTerminal(address: old.address, argv: old.argv, cols: old.cols, rows: old.rows,
-                                                         cwd: old.cwd, labels: merged, name: old.name, state: old.state,
-                                                         status: old.status, title: old.title, turn: old.turn)
+                    core.relabel(index, labels)
                 }
                 result = [:]
             default: result = [:]
