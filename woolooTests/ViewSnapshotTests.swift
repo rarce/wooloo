@@ -277,7 +277,7 @@ final class ViewSnapshotTests: XCTestCase {
             whole.strays = [long ? "old-laptop-that-nobody-uses-any-more" : "old-laptop"]
             let done = CrewReply.native(root: space.root)
             var revoked = done
-            revoked.warnings = ["Revoked t3: the hub and 1 kept record(s) were removed.", "\(dev) was started again on \(machine), which has access to the new \(lead)."]
+            revoked.warnings = ["Revoked t3: the hub was ended, and 1 record of an ended terminal was removed.", "\(dev) was started again on \(machine), which has access to the new \(lead)."]
             // What a look that never ends, or a machine that does not answer, leaves on the screen.
             func hang() async throws -> CrewLauncher.Revocation { try await Task.sleep(for: .seconds(3600)); throw CancellationError() }
             @MainActor func show(_ state: String, _ work: CrewRevokeModel.Work, confirming: Bool = false,
@@ -304,7 +304,7 @@ final class ViewSnapshotTests: XCTestCase {
             var unread = ""
             do {
                 let core = FakeCore()
-                core.repliesTooLarge = { $0.method == "terminal.list" }
+                core.repliesTooLarge = { ["events.subscribe", "terminal.list"].contains($0.method) }
                 let connection = CoreConnection(transport: core.connect())
                 try connection.open()
                 defer { connection.close() }

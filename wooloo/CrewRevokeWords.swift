@@ -9,7 +9,7 @@ enum CrewRevokeWords {
     static let asking = "Asking the machines what happens to their roles…"
     /// Task 5.5: what a person could take for the same.
     static let removing = "Removing a machine from herdr-core is not the same: it only suspends its access, and adding the machine again gives it back, with no new start. "
-        + "Restarting Claude in the lead's terminal takes nothing away either."
+        + "Restarting Claude in the lead’s terminal takes nothing away either."
 
     /// Whether the crew may give a machine access: a role is placed on one (a hosts file that can't be read may do so), or a terminal carries the
     /// hub's mark. `marked` is what the app already knows. `listed` asks core for all of them, with the ended ones, and is nil when it can't be read:

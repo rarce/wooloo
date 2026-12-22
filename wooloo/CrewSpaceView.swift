@@ -170,6 +170,10 @@ struct CrewSpaceView: View {
                             } else if preview.actions.isEmpty {
                                 Text(CrewPlanWords.emptyPlan).foregroundStyle(theme.subtext)
                             }
+                            // Said here too: what has to be accepted may be below what is shown, and a disabled Start explains itself only to a pointer.
+                            if CrewPlanWords.startTitle(preview.actions, roles: preview.roles.map(\.name)) != nil, let missing = missingAnswer(preview) {
+                                Label(missing, systemImage: "hand.raised").foregroundStyle(theme.warningText)
+                            }
                             if !preview.actions.isEmpty {
                                 VStack(alignment: .leading, spacing: 8) {
                                     groupHeading("Role actions")
