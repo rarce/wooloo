@@ -161,12 +161,12 @@ extension CrewLauncher {
 
     /// What a Revoke would end now, for the person to confirm, and what to say with it. Read on this Mac: no machine is asked, so it is there at once.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
-    static func revokeEnds(root: String, on connection: CoreConnection, host: CrewBoardHost) throws -> (ends: CrewRevokeEnds, says: [String]) {
+    static func revokeEnds(root: String, session: String, on connection: CoreConnection, host: CrewBoardHost) throws -> (ends: CrewRevokeEnds, says: [String]) {
         let files = RevokeFiles(root: root, host: host), crew = CrewPlanner.crewID(root: root)
         let terminals: [CrewPlanTerminal]
         do { terminals = try CrewPlanTerminal.known(on: connection) } catch {
             throw Failure("wooloo could not read the terminals of herdr-core (\(CrewLauncher.reason(error))), so it doesn't know what to revoke. Nothing was "
-                + "ended: the machines can still reach the hub. \(cutByHand(files.hosts))")
+                + "ended: the machines can still reach the hub. \(cutByHand(files.hosts, session: session))")
         }
         let ends = CrewRevokeEnds(terminals: terminals, crew: crew, hubRole: files.hubRole, core: connection.hello?.core.id ?? "", root: root, hosts: files.hosts,
                                   manifest: files.text.map(CrewManifestStore.revision(of:)))
@@ -198,11 +198,12 @@ extension CrewLauncher {
     /// What ends an access when core's list cannot be read, as with labels that make it larger than a connection takes: `hc` reads less of each terminal.
     /// With a machine's own terminals that large `hc ls` may fail too. Removing the machine takes its terminals off the list, and it reaches nothing until
     /// it is added again.
-    private static func cutByHand(_ hosts: CrewHosts?) -> String {
+    private static func cutByHand(_ hosts: CrewHosts?, session: String) -> String {
+        func hc(_ words: String) -> String { CrewMachines.advised(words, session: session) }
         let machines = hosts?.machines.keys.sorted() ?? []
-        return "To end an access now, use a terminal of this Mac: `hc ls` shows the terminals and their addresses, and `hc kill` and then `hc rm`, each with the "
-            + "address, end the hub's. If `hc ls` fails too, "
-            + (machines.isEmpty ? "`hc machine rm` with a machine's name" : machines.map { "`hc machine rm \($0)`" }.joined(separator: ", "))
+        return "To end an access now, use a terminal of this Mac: \(hc("ls")) shows the terminals and their addresses, and \(hc("kill")) and then \(hc("rm")), each with the "
+            + "address, end the hub's. If that list fails too, "
+            + (machines.isEmpty ? "\(hc("machine rm")) with a machine's name" : machines.map { hc("machine rm \($0)") }.joined(separator: ", "))
             + " keeps that machine out until it is added again: revoke before that. A terminal with very large labels may be why: once it is removed, Revoke works again."
     }
 
@@ -211,7 +212,7 @@ extension CrewLauncher {
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func revocation(root: String, appSpace: String?, session: String, on connection: CoreConnection, host: CrewBoardHost,
                            hostsAcceptance: CrewHostsAcceptance) throws -> Revocation {
-        let (ends, says) = try revokeEnds(root: root, on: connection, host: host)
+        let (ends, says) = try revokeEnds(root: root, session: session, on: connection, host: host)
         var revocation = Revocation(ends: ends, says: says)
         guard !ends.isEmpty, let dry = try? CrewPlanner.planBundle(root: root, appSpace: appSpace, revoking: true, session: session, on: connection, host: host,
                                                                    hostsAcceptance: hostsAcceptance) else { return revocation }
@@ -309,15 +310,15 @@ extension CrewLauncher {
         try work.run(cancellation: cancellation, progress: progress)
         let said = work.revoked
         func stopped(_ error: String) -> Failure {
-            Failure("\(said) The crew did not start again: \(error)\(error.hasSuffix(".") ? "" : ".") Press Bring Up to finish.\(work.unclaimable)")
+            Failure("\(said) The crew did not start again: \(error)\(error.hasSuffix(".") ? "" : ".") Press Bring Up to finish.\(work.unclaimable)\(work.openMessagesNow)")
         }
 
         guard startsAgain else {
             guard let (manifest, text) = try? CrewPlanner.load(root: root) else {
-                throw Failure("\(said) The crew was not started again, and \(CrewManifest.file) cannot be read.\(work.unclaimable)")
+                throw Failure("\(said) The crew was not started again, and \(CrewManifest.file) cannot be read.\(work.unclaimable)\(work.openMessagesNow)")
             }
             return try CrewPlanner.reply(manifest, revision: CrewManifestStore.revision(of: text, root: root), actions: [], steps: [], warnings: [
-                "\(said) The crew was not started again; Bring Up starts it, and gives access to the machines that still have a role.\(work.unclaimable)"],
+                "\(said) The crew was not started again; Bring Up starts it, and gives access to the machines that still have a role.\(work.unclaimable)"] + work.openMessages,
                                          instances: [], preview: nil)
         }
         var placed = CrewHosts(), replaced: [CrewRemoteHub.Replacement] = []
@@ -330,8 +331,9 @@ extension CrewLauncher {
                                       placed = hosts
                                       replaced = plan.steps.compactMap { if case .dropRemoteTab(let replacement) = $0 { replacement } else { nil } }
                                   })
-            reply.warnings.insert(said + work.unclaimable, at: 0)
-            for replacement in replaced {
+            reply.warnings.insert(contentsOf: [said + work.unclaimable] + work.openMessages, at: 0)
+            // One that was left alone after all, as for a message on its way, still has its terminal, and its own line.
+            for replacement in replaced where !reply.instances.contains(where: { $0.address == replacement.address }) {
                 guard let expected, !expected.contains(where: {
                     $0.role == replacement.role && $0.address == replacement.address && $0.session == replacement.session
                 }) else { continue }
@@ -432,6 +434,8 @@ extension CrewLauncher {
         private var unsure: [String: String] = [:]
         private var kept: Set<String> = []
         private var unclaimed: [String] = []
+        /// The messages to roles on machines that may still be typed there.
+        private(set) var openMessages: [String] = []
         /// Nil when Git did not say where it is.
         private var commonDirectory: String?
 
@@ -456,14 +460,23 @@ extension CrewLauncher {
             // It only tells a start to stop: without it the second look does the same later.
             let revokeLock = commonDirectory.flatMap(CrewRevokeLock.take(in:))
             defer { revokeLock?.release() }
-            var lock: CrewProjectLock?
-            defer { lock?.release() }
+            // The roles' locks come before the project's, and all of them wait `revokeWait` at most (`CrewSendLocks`).
+            var sends: CrewSendLocks?, lock: CrewProjectLock?
+            defer {
+                lock?.release()
+                sends?.release()
+            }
             if let commonDirectory {
                 do {
-                    lock = try CrewProjectLock(commonDirectory: commonDirectory, wait: tools.timing.revokeWait, isCancelled: isCancelled)
+                    let since = tools.clock()
+                    let hosts = RevokeFiles(root: root, commonDirectory: commonDirectory).hosts ?? CrewHosts()
+                    sends = CrewSendLocks(commonDirectory: commonDirectory, hosts: hosts, wait: tools.timing.revokeWait, isCancelled: isCancelled, progress: progress)
+                    openMessages = sends?.warnings ?? []
+                    if isCancelled(), hasDoneNothing { throw CancellationError() }
+                    lock = try CrewProjectLock(commonDirectory: commonDirectory, wait: max(0, tools.timing.revokeWait - (tools.clock() - since)), isCancelled: isCancelled)
                 } catch is CancellationError {
                     // Once something was ended, a cancel is no silence: what follows says what was done.
-                    if ended.isEmpty && removed.isEmpty && alive.isEmpty && unsure.isEmpty { throw CancellationError() }
+                    if hasDoneNothing { throw CancellationError() }
                 } catch {}
             }
 
@@ -492,20 +505,22 @@ extension CrewLauncher {
                     var why = "another command was still changing this crew and may have given access again", advice = ""
                     if !isListed {
                         why = "wooloo could not read what else herdr-core has (\(CrewLauncher.reason(error))), so another terminal may still give access"
-                        advice = " " + CrewLauncher.cutByHand(RevokeFiles(root: root, commonDirectory: commonDirectory).hosts)
+                        advice = " " + CrewLauncher.cutByHand(RevokeFiles(root: root, commonDirectory: commonDirectory).hosts, session: here.session)
                     } else if !(error is CancellationError), error as? CrewSaveError != .busy {
                         why = "wooloo could not look again for what else gives access (\(CrewLauncher.reason(error)))"
                     }
-                    throw Failure("\(hasEnded.dropLast()), but \(why). Revoke again.\(notEnded)\(advice)\(unclaimable)")
+                    throw Failure("\(hasEnded.dropLast()), but \(why). Revoke again.\(notEnded)\(advice)\(unclaimable)\(openMessagesNow)")
                 }
             }
             noteOrigins(holdingTheLock: true)
             guard alive.isEmpty, unsure.isEmpty else {
-                throw Failure((ended.isEmpty ? "" : "\(ended.joined(separator: ", ")) was ended. ") + notEnded.dropFirst() + " Revoke again.\(unclaimable)")
+                throw Failure((ended.isEmpty ? "" : "\(ended.joined(separator: ", ")) was ended. ") + notEnded.dropFirst() + " Revoke again.\(unclaimable)\(openMessagesNow)")
             }
             guard !ended.isEmpty || !removed.isEmpty || !kept.isEmpty else {
-                throw Failure("Nothing was left to end\(gone.isEmpty ? "" : ": \(gone.joined(separator: ", ")) is already gone"). Bring Up starts the crew.\(othersNow)\(markedNow)")
+                throw Failure("Nothing was left to end\(gone.isEmpty ? "" : ": \(gone.joined(separator: ", ")) is already gone"). Bring Up starts the crew.\(othersNow)\(markedNow)\(openMessagesNow)")
             }
+            // "Revoked": what the messages' notes say is told now, and once.
+            sends?.settle(hosts: RevokeFiles(root: root, commonDirectory: commonDirectory).hosts)
         }
 
         /// Ends `items` one by one, by their addresses, from what core says of each. An answer that cannot be read keeps none of them: its labels can be
@@ -704,8 +719,10 @@ extension CrewLauncher {
         private var notEnded: String {
             alive.sorted { $0.key < $1.key }.map { " \($0.key) could not be ended (\($0.value)), so the machines may still reach it." }.joined()
                 + unsure.sorted { $0.key < $1.key }.map { " \($0.key) was told to end, but wooloo could not read whether it did (\($0.value)): the machines may still reach it. "
-                    + "`hc kill \($0.key)` and `hc rm \($0.key)` in a terminal of this Mac end it." }.joined() + othersNow + markedNow + keptNow
+                    + "\(CrewMachines.advised("kill \($0.key)", session: here.session)) and \(CrewMachines.advised("rm \($0.key)", session: here.session)) in a terminal of this Mac end it." }.joined() + othersNow + markedNow + keptNow
         }
+        private var hasDoneNothing: Bool { ended.isEmpty && removed.isEmpty && alive.isEmpty && unsure.isEmpty }
+        var openMessagesNow: String { openMessages.map { " \($0)." }.joined() }
         var unclaimable: String {
             guard !unclaimed.isEmpty else { return "" }
             return " Nothing on the terminal of \(unclaimed.joined(separator: ", ")) says which session started it. Unless \(CrewHosts.file) does, Bring Up will "

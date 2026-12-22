@@ -42,6 +42,18 @@ enum CrewHostsStore {
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func load(path: String) -> Loaded { CrewHostsFile.load(path: path) }
 
+    /// Removes the send locks (`CrewSendLock`) of the roles that `held` placed and `next` does not. One that a send holds stays for the next Revoke,
+    /// since the project's lock is held here and nothing waits, and so does one with a message that a Revoke still has to tell of.
+    @available(*, noasync)
+    private static func removeSendLocks(of held: CrewHosts, notIn next: CrewHosts, commonDirectory: String) {
+        for (_, placement) in held.sorted where next.machine(of: placement.role) == nil {
+            guard let name = CrewSendLock.fileName(role: placement.role),
+                  FileManager.default.fileExists(atPath: CrewBoardPath.join(commonDirectory, name)) else { continue }
+            guard let lock = try? CrewSendLock(commonDirectory: commonDirectory, role: placement.role, wait: 0) else { continue }
+            if lock.openNotes(at: Date()).isEmpty { lock.remove() } else { lock.release() }
+        }
+    }
+
     /// Changes the hosts of the project whose common Git directory is `commonDirectory` under the project's
     /// lock: `change` receives what is there (a missing file counts as empty, an unreadable one is refused) and returns the new value, or throws to
     /// refuse. Nothing is written when the value is the same. Returns what is there afterwards.
@@ -80,6 +92,7 @@ enum CrewHostsStore {
         } else {
             try CrewPlanSessions.replace(path, with: next.encode())
         }
+        removeSendLocks(of: held, notIn: next, commonDirectory: commonDirectory)
         return next
     }
 }

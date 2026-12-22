@@ -101,7 +101,7 @@
   - [x] 4.1e `wooloo-crew` (H7): the `warning` of `peer`, `send` and `whois`, the refusal for a role that another core launched, and what is said when the machine is down or cannot be read;
     a local terminal of a placed role is not a ready recipient, nor a sender, until its machine answers `absent`.
   - [x] 4.1f Between local roles (H8): no call waits for a machine (`events.subscribe` instead of `terminal.list` in a crew with a placed role), and no answer of a machine makes a local role ambiguous or unreachable.
-  - [ ] 4.1g The delivery path to a role placed on a machine (H8): a send does not hold the project's lock nor the send record's while the machine is asked or typed to; one lock for each placed role orders the sends to it; Revoke waits 5 s at most for a send in progress, and tells once of one that is open or whose outcome is unknown.
+  - [x] 4.1g The delivery path to a role placed on a machine (H8): a send does not hold the project's lock nor the send record's while the machine is asked or typed to; one lock for each placed role orders the sends to it; Revoke waits 5 s at most for a send in progress, and tells once of one that is open or whose outcome is unknown.
     Tests: two sends at once, also with the role moved to another machine in between; a send and a Revoke that cross; a Revoke while a machine hangs and while sends keep coming; a helper that dies after reserving, whose note is told once and not when it is old; a reservation removed by its values; an unrelated save meanwhile, and one that moves the role;
     an uncertain outcome that stays so; the lock files' mode, their removal, and a waiter whose file was removed.
   - [x] 4.1h A Revoke ends the hub from what this Mac knows, before it asks a machine anything, and nothing that a machine or a file says refuses it (H9): `CrewRevokeEnds` (what is confirmed and ended), `CrewRevokeLock`
@@ -125,6 +125,30 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
 | 5 | 4.2 | 1, 3 | `CrewManifestTransition`, `CrewManifestStore` (`Saved.warnings`), `CrewNative`, `CrewSpaceView` (shows them in its message line) |
 
 ## 5. Board and UI
+
+**Order (accepted 2026-12-22).** A person can see and cut a machine's access before the app lets them give it, so the picker comes after the roster, the placement model and the Revoke button.
+
+| PR | What | Tasks | After |
+|---|---|---|---|
+| 0 | `CrewRosterPanel` in its own file, no change in behavior | – | |
+| 1 | The roster: where a role runs and whether it reaches the lead | 5.2, 5.4 | 0 |
+| 2 | Placing, moving and taking off a role: the model, no UI | 5.3 | 4.1g |
+| 3 | The board reads a role's memory on its machine | 5.1 | |
+| 4 | The Revoke button, and the consent when a crew starts | 5.3, 5.5 | 4.1g |
+| 5 | The machine picker | 5.3, 5.8 | 1, 2, 4, and the Mac checks |
+| 6 | Restarting a role on a machine | 5.7 | 1 |
+
+**Decided:**
+- *The Revoke button does not depend on a plan.* It is offered when the hosts file places a role or the hub is marked. A start notes the hub's address and `created_ms` in Application Support, by crew and core; that note is used **only when core's list can't be read**, never against what the list says. Without a note, or with a wrong one, the text gives the `hc` commands. `CrewLauncher.revoke` gets a `reconnect` closure.
+- *A move asks the old machine first (T2) and starts a new conversation with a new id*, and says so before saving, since the transcript stays on the old machine. It also says that the old machine keeps its access until a Revoke.
+- *The old machine doesn't answer, and this session started the role there* (decided by the user, 2026-12-22): nothing is moved yet, and the person sees **Try Again**, **Cancel** and **Move Anyway…**. Moving anyway starts the role on the other machine with a new conversation and a new id. Before confirming, the text says the risk that the user accepted: if the old machine comes back, two copies of the role may be working until one is closed. The rules are in T2 (design.md).
+- *Two cases read into that decision by wooloo-lead, which the user can change:* taking a role off to run on this Mac gives the same three choices and the same text; and another machine that answers to the old one's name counts as "doesn't answer", with a sentence of its own, and nothing it says counts as an answer about the old one. T2's advice to take the role off and place it again led nowhere, and is corrected.
+- *The warning of two copies is a condition of Move Anyway.* It shows while the new copy runs too, in the plan (PR 2) and in the roster (PR 1), and says how to end the old copy; it stops nothing. **The plan does not give it today while the new copy runs.** When the old machine is no longer in core's list nobody can see the copy, so the text before the confirmation does not promise a warning then.
+- *PR 2 has all of that in the model from the start.* Tests: the old machine back before the new copy starts, and while it runs; the old machine no longer in the list; the name of another machine, whatever it answers; and a start after the move that does not resume the recorded conversation, also when the app died between the save and the start.
+- *5.5 is only the text*, in the picker and in the Revoke sheet: wooloo has no screen that removes a machine from core.
+- *The first release does not wait for PR 3:* until then the board says that it can't read that role's memory yet.
+- *Before PR 5:* `CrewMachines.inputLine` tells a failed process list from an empty one, and the checks of `docs/crew-remote-mac-check.md` have passed on a Mac.
+- *The board's reads* (tried on 0.1.23): `file.read` with a hung machine takes 30 s to fail, so it needs a short limit and its own connection.
 
 - [ ] 5.1 Read a remote role's memory with `file.read on:<machine>`; mark machine and read time; show the last
   read when the machine is down.
