@@ -1,0 +1,51 @@
+import Foundation
+
+/// The calls of `CrewMachines` on a core connection. Blocking: call them inside `BlockingWork`.
+extension CrewMachines {
+    /// `machine.list`: the machines this core knows and whether each is connected.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func list(on connection: CoreConnection) throws -> [Machine] {
+        try connection.call("machine.list", [:], as: MachineList.self).machines
+    }
+
+    /// `server.status`'s version: the hub's core.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func hubVersion(on connection: CoreConnection) throws -> String {
+        try connection.call("server.status", [:], as: Status.self).version
+    }
+
+    /// `machine.exec on:<machine>`: runs `line` through the machine's shell, in its home directory, and waits for it.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func exec(on connection: CoreConnection, machine: String, line: String, timeout: TimeInterval = 20) throws -> Exec {
+        let reply = try connection.call("machine.exec", ["on": machine, "line": line, "timeout": timeout],
+                                        as: ExecReply.self, timeout: timeout + 10)
+        return reply.exec
+    }
+
+    /// Writes `text` to `path` on `machine` (creating its directory), through the shell of `machine.exec` with the text as stdin.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func write(on connection: CoreConnection, machine: String, path: String, text: String) throws -> Exec {
+        let reply = try connection.call("machine.exec", ["on": machine, "line": writeLine(path: path), "timeout": 20.0,
+                                                         "input": Data(text.utf8).base64EncodedString()],
+                                        as: ExecReply.self, timeout: 30)
+        return reply.exec
+    }
+
+    /// Whether the role of `placement` runs on `machine`, for a role that `listed` (the terminals this core lists) does not show there.
+    /// `machines` is what `machine.list` said, nil when it could not be read. A machine that is not connected is not asked.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func presence(of placement: CrewHosts.Placement, crew: String, on machine: String, machines: [Machine]?, listed: [Listed],
+                         connection: CoreConnection) -> Presence {
+        if let doubt = doubt(about: machine, in: machines) { return .unknown(doubt) }
+        return presence(of: placement.role, on: machine,
+                        answer: try? exec(on: connection, machine: machine, line: terminalsLine(crew: crew), timeout: 10), listed: listed)
+    }
+
+    /// Asks `machine` about `root`: nil when the answer cannot be told (it did not run, or printed something else).
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func probe(on connection: CoreConnection, machine: String, root: String) throws -> Probe? {
+        let result = try exec(on: connection, machine: machine, line: probeLine(root: root))
+        guard result.succeeded else { return nil }
+        return probe(from: result.stdout)
+    }
+}

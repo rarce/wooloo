@@ -1,0 +1,203 @@
+import Foundation
+
+/// What a crew asks herdr-core about the machines it knows (`docs/crew-remote-hosts.md` §8, tasks 2.1–2.2):
+/// the machines `machine.list` shows, what `machine.exec` answers, and the one shell line that asks a machine
+/// whether a role can run there. Pure: nothing here talks to a core (`CrewMachinesClient` does).
+enum CrewMachines {
+    /// One entry of `machine.list`, of what the plan reads. Core's other fields are ignored.
+    struct Machine: Decodable, Equatable, Sendable {
+        let name: String
+        /// `connecting`, `connected`, `needs_login`, `needs_update`, `unreachable`, `blocked` or `inbound_only`.
+        let state: String
+        /// The machine's `hc` version when last seen; absent or empty is "cannot tell".
+        let version: String?
+        /// Why it is not connected, when core says.
+        let why: String?
+
+        init(name: String, state: String, version: String? = nil, why: String? = nil) {
+            self.name = name
+            self.state = state
+            self.version = version
+            self.why = why
+        }
+
+        var isConnected: Bool { state == "connected" }
+
+        /// The version when core gave one.
+        var knownVersion: String? { version.flatMap { $0.isEmpty ? nil : $0 } }
+    }
+
+    struct MachineList: Decodable, Sendable {
+        let machines: [Machine]
+    }
+
+    /// `server.status`, of what the plan reads: the version of the hub's core.
+    struct Status: Decodable, Sendable {
+        let version: String
+    }
+
+    /// What a command run on a machine did (`machine.exec`): its output is base64 in the reply.
+    struct Exec: Equatable, Sendable {
+        let code: Int?
+        let stdout: String
+        let stderr: String
+        let truncated: Bool
+        let timedOut: Bool
+
+        /// It ran to its end and exited zero, with all its output.
+        var succeeded: Bool { code == 0 && !timedOut && !truncated }
+    }
+
+    /// The reply of `machine.exec` as core writes it.
+    struct ExecReply: Decodable, Sendable {
+        let code: Int?
+        let stdout: String
+        let stderr: String
+        let truncated: Bool
+        let timedOut: Bool
+
+        enum CodingKeys: String, CodingKey { case code, stdout, stderr, truncated, timedOut = "timed_out" }
+
+        /// Decoded text: output that is not valid base64 or UTF-8 is what it is not, so it becomes "".
+        var exec: Exec {
+            func text(_ base64: String) -> String { Data(base64Encoded: base64).map { String(decoding: $0, as: UTF8.self) } ?? "" }
+            return Exec(code: code, stdout: text(stdout), stderr: text(stderr), truncated: truncated, timedOut: timedOut)
+        }
+    }
+
+    // MARK: Asking a machine
+
+    /// What one command on a machine found about a role's place there.
+    struct Probe: Equatable, Sendable {
+        /// `hc` runs there (`hc --version` exits zero).
+        var hc: Bool
+        /// What `cd -- <root> && pwd -P` printed: the physical path of the root; nil when it cannot be entered.
+        var physicalRoot: String?
+        /// `claude` is on the PATH of the shell core's `machine.exec` runs.
+        var claude: Bool
+    }
+
+    /// `script` for the machine's shell as `/bin/sh -c`: `machine.exec` runs a `line` through the account's login shell, which
+    /// may be fish or nushell, and the scripts below are POSIX.
+    static func posix(_ script: String) -> String { "/bin/sh -c " + quote(script) }
+
+    private static func quote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+
+    /// The line to run on the machine: `probeScript` under `/bin/sh -c`.
+    static func probeLine(root: String) -> String { posix(probeScript(root: root)) }
+
+    /// The shell script that asks about a role's place, with `root` quoted. It prints one `key=value` line for each fact
+    /// and always exits zero, so that a missing program is an answer and not a failure to ask.
+    static func probeScript(root: String) -> String {
+        let quoted = quote(root)
+        return "if hc --version >/dev/null 2>&1; then echo hc=1; else echo hc=0; fi; "
+            + "if command -v claude >/dev/null 2>&1; then echo claude=1; else echo claude=0; fi; "
+            + "if p=$(cd -- \(quoted) 2>/dev/null && pwd -P); then echo \"root=$p\"; else echo root-missing; fi; exit 0"
+    }
+
+    /// The shell line that writes its stdin to `path`, in a directory it creates, replacing what was there. Nothing of `path` reaches the
+    /// shell unquoted.
+    static func writeLine(path: String) -> String { posix(writeScript(path: path)) }
+
+    static func writeScript(path: String) -> String {
+        let directory = (path as NSString).deletingLastPathComponent
+        return "mkdir -p -- \(quote(directory)) && cat > \(quote(path))"
+    }
+
+    // MARK: Whether a role runs on a machine
+
+    /// What is known of a placed role that this core's list does not show on its machine. The list leaves out, with no error, the
+    /// terminals of a machine that did not answer within 3 s, even one that `machine.list` calls connected, so "not in the list" says
+    /// nothing: only the machine's own answer does (`openspec/changes/crew-remote-hosts/design.md`, H1).
+    enum Presence: Equatable, Sendable {
+        /// The machine answered: no live terminal of the crew, other than those the list shows as another role's. It says that the role
+        /// does not run there, not that the machine is free. Only then may the role be started in a new terminal.
+        case absent
+        /// The machine has a live terminal of the crew that the list does not show, the role's or another's: `hc ls` rows do not say.
+        case unlisted
+        case unknown(Doubt)
+    }
+
+    /// Why nothing says whether a role runs on its machine.
+    enum Doubt: Equatable, Sendable {
+        /// `machine.list` could not be read.
+        case machinesUnreadable
+        case unknownMachine
+        case notConnected(state: String, why: String?)
+        /// It is connected, and it did not answer in time: it is not asked anything else.
+        case unanswered
+        /// It answered, with a command that failed (a machine without `hc`, for one) or something that is not a list of terminals.
+        case unusable
+    }
+
+    /// A terminal as this core's list shows it, of what `presence` reads.
+    struct Listed: Equatable, Sendable {
+        let address: String
+        let isLive: Bool
+        /// Its `crew.tab`: the role it was made for.
+        let tab: String?
+    }
+
+    /// The line that asks a machine's own core for the crew's terminals. It asks by crew and not by role: a machine holds one role, so
+    /// another live one there counts, and an answer filtered by role would not tell of it.
+    static func terminalsLine(crew: String) -> String { posix("hc --json ls --label " + quote("crew.project=\(crew)")) }
+
+    /// The addresses of the live terminals in what `terminalsLine` printed, nil when it does not say (not an object with a `terminals`
+    /// array, or a row with no address). Lines before the JSON are a shell's banner. A row counts as live unless it says it finished.
+    static func liveTerminals(in output: String) -> [String]? {
+        var rest = Substring(output)
+        while !rest.isEmpty {
+            if rest.drop(while: \.isWhitespace).first == "{",
+               let object = (try? JSONSerialization.jsonObject(with: Data(rest.utf8))) as? [String: Any], let rows = object["terminals"] as? [Any] {
+                var live: [String] = []
+                for row in rows {
+                    guard let row = row as? [String: Any], let address = row["address"] as? String, !address.isEmpty else { return nil }
+                    if row["state"] as? String != "finished" { live.append(address) }
+                }
+                return live
+            }
+            guard let newline = rest.firstIndex(where: \.isNewline) else { return nil }
+            rest = rest[rest.index(after: newline)...]
+        }
+        return nil
+    }
+
+    /// Why `machine` cannot be asked, nil when it is connected.
+    static func doubt(about machine: String, in machines: [Machine]?) -> Doubt? {
+        guard let machines else { return .machinesUnreadable }
+        guard let known = machines.first(where: { $0.name == machine }) else { return .unknownMachine }
+        return known.isConnected ? nil : .notConnected(state: known.state, why: known.why)
+    }
+
+    /// What the answer of `machine` to `terminalsLine` makes of `role` (nil: it could not be asked). A row with a `/` is a terminal of
+    /// another machine that this one mirrors. A row that `listed` shows live as another role's is known, and is not this role.
+    static func presence(of role: String, on machine: String, answer: Exec?, listed: [Listed]) -> Presence {
+        guard let answer, !answer.timedOut else { return .unknown(.unanswered) }
+        guard answer.succeeded, let live = liveTerminals(in: answer.stdout) else { return .unknown(.unusable) }
+        let others = Set(listed.compactMap { terminal -> String? in
+            guard terminal.isLive, let tab = terminal.tab, !tab.isEmpty, tab != role else { return nil }
+            return terminal.address
+        })
+        return live.contains { !$0.contains("/") && !others.contains("\(machine)/\($0)") } ? .unlisted : .absent
+    }
+
+    /// What the probe's output says; nil when it does not say all three (a banner or an error is not an answer:
+    /// the plan then cannot tell and does not start the role).
+    static func probe(from output: String) -> Probe? {
+        var hc: Bool?, claude: Bool?
+        var root: String??
+        for line in output.split(whereSeparator: \.isNewline).map(String.init) {
+            switch line {
+            case "hc=1": hc = true
+            case "hc=0": hc = false
+            case "claude=1": claude = true
+            case "claude=0": claude = false
+            case "root-missing": root = .some(nil)
+            default:
+                if line.hasPrefix("root=") { root = .some(String(line.dropFirst(5))) }
+            }
+        }
+        guard let hc, let claude, let root else { return nil }
+        return Probe(hc: hc, physicalRoot: root, claude: claude)
+    }
+}

@@ -21,6 +21,8 @@ extension CrewLauncher {
         var skillInstalled = false
         /// The Claude options the plan was made from, which each role's line must still match.
         var claude = CrewClaudeOptions.none
+        /// The roles that run on another machine, as this start launches them (`CrewLauncherRun` end of file).
+        var remote = Remote()
         /// What the start said, in the order it said it: the plan's warnings and the ones met on the way.
         private(set) var warnings: [String] = []
         /// The terminal of each tab the plan has created.
@@ -57,6 +59,7 @@ extension CrewLauncher {
         func preflight(_ plan: CrewPlan) throws {
             for step in plan.steps {
                 switch step {
+                case .writePrompt(let name, _) where isRemote(name): break
                 case .writePrompt(_, let path), .writeSchema(let path), .seedStatus(let path):
                     _ = try validate(path, .file)
                 case .createWorktree(_, let path, let remote, let branch):
@@ -69,7 +72,7 @@ extension CrewLauncher {
                         _ = try validate(cwd, .directory)
                         if FileManager.default.fileExists(atPath: cwd) { try validateWorktree(cwd) }
                     }
-                case .startAgent, .resumeAgent, .warn: break
+                case .createRemoteTab, .dropRemoteTab, .startAgent, .resumeAgent, .warn: break
                 }
             }
         }
@@ -109,15 +112,34 @@ extension CrewLauncher {
             readable = plan.readableNames
             for step in plan.steps {
                 try checkCancelled()
+                if skips(step) { continue }
                 switch step {
                 case .warn(let message): warnings.append(message)
+                case .dropRemoteTab(let replacement): try dropRemoteTab(replacement)
                 case .createWorktree(_, let path, let remote, let branch): try createWorktree(path, remote: remote, branch: branch)
                 case .createTab(let workspace, let label, let cwd):
                     if manifest.sessionRole(label)?.worktree == true { try validateWorktree(cwd) }
                     panes[label] = try createTerminal(in: workspace, label: label, cwd: cwd)
+                    // A hub made because the old one ended without being closed leaves its record, which may still hold a machine's
+                    // access: the finished ones of the hub go (`CrewRemoteHub.sweep`).
+                    if remote.hub == label, !remote.hosts.isEmpty {
+                        let failed = CrewLauncher.sweepHubRecords(crew: crew, hubRole: label, on: connection, sleep: tools.sleep, poll: tools.timing.poll)
+                        if !failed.isEmpty {
+                            addWarning("could not remove \(failed.joined(separator: ", ")): a machine may still read it until it is removed")
+                        }
+                    }
+                case .createRemoteTab(let machine, let workspace, let label, let cwd):
+                    panes[label] = try createRemoteTerminal(on: machine, in: workspace, label: label, cwd: cwd)
                 case .writePrompt(let name, let path):
-                    try write(path, CrewLauncherPrompt.render(manifest, name: name, launcher: launcher,
-                                                              skillInstalled: skillInstalled, readable: readable))
+                    if isRemote(name) {
+                        try writeRemote(try remotePrompt(for: name, pane: try address(of: CrewPlanPane.ofTab(name))), to: path, role: name)
+                    } else {
+                        // The hub of a crew with roles on machines says where they run (the other prompts are as they were).
+                        let placed = name == remote.hub
+                            ? manifest.roles.compactMap { role in remote.hosts.machine(of: role.name).map { (role.name, $0) } } : []
+                        try write(path, CrewLauncherPrompt.render(manifest, name: name, launcher: launcher, skillInstalled: skillInstalled,
+                                                                  readable: readable, remoteRoles: placed))
+                    }
                 case .startAgent(let args, let name, let pane, let prompt, let message):
                     try startAgent(name: name, pane: try address(of: pane), prompt: prompt, args: args, message: message)
                 case .resumeAgent(let args, let name, let pane, let prompt, let session):
@@ -173,17 +195,7 @@ extension CrewLauncher {
         /// Space, started through `env` so that the role's `wooloo-crew` finds this core.
         private func createTerminal(in workspace: String, label: String, cwd: String) throws -> String {
             let instance = tools.hex(8)
-            // The id the tab holds until its agent starts is not a conversation: nothing has started under it,
-            // and a start that stops here leaves a tab the planner knows is unlaunched (no `crew.agent`),
-            // which resumes what is recorded for the role or starts a new conversation, and never this id.
-            // So it is not noted as one wooloo names.
-            let provisional = tools.uuid()
-            let labels = [
-                "herdr.space": workspace, "herdr.tab": "\(workspace)-\(tools.hex(4))", "crew.core": instance,
-                "crew.project": crew, CoreStructure.spaceLabel: space,
-                // A crash after the run leaves enough identity for the planner to recover this role.
-                "crew.kind": "claude", "crew.session": provisional, "crew.tab": label,
-            ]
+            let labels = terminalLabels(in: workspace, label: label, instance: instance)
             let argv = ["/usr/bin/env", "-u", "HC_SOCKET", "CREW_HC_BIN=\(hc)", "HC_SESSION=\(session)",
                         "WOOLOO_CREW_INSTANCE=\(instance)", "CREW_HOST=herdr-core", tools.shell(), "-l"]
             do {
@@ -333,6 +345,8 @@ extension CrewLauncher {
         /// A directory is what was fingerprinted, which the person saw and confirmed, or the role is not
         /// started.
         private func checkDirectories(of name: String) throws {
+            // Its directories are the machine's own, and the plan refused any that is a worktree's.
+            guard !isRemote(name) else { return }
             guard let role = manifest.sessionRole(name),
                   let option = claude.roles.first(where: { $0.name == role.name })?.options.first(where: { $0.key == .addDir })
             else { return }
@@ -366,6 +380,7 @@ extension CrewLauncher {
 
         private func startAgent(name: String, pane: String, prompt: String, args: [String], message: String?) throws {
             try checkDirectories(of: name)
+            try checkRemoteCheckout(of: name, in: pane)
             let conversation = tools.uuid()
             // Named, and noted, before the label that holds it.
             let conversationName = try newConversationName(name, conversation: conversation)
@@ -385,6 +400,7 @@ extension CrewLauncher {
 
         private func resumeAgent(name: String, pane: String, prompt: String, args: [String], session conversation: String) throws {
             try checkDirectories(of: name)
+            try checkRemoteCheckout(of: name, in: pane)
             // The id is typed into a shell line: one that is not safe is no conversation to resume.
             guard CrewPlanSessions.validSession(conversation) else {
                 warnings.append("\(name): the saved conversation id is not usable; started a new conversation in \(pane)")
@@ -641,5 +657,224 @@ extension CrewLauncher {
     /// `terminal.send`'s and `terminal.label`'s answers: nothing the launcher reads.
     struct Accepted: Decodable {
         init(from decoder: Decoder) throws {}
+    }
+}
+
+// MARK: Roles on another machine
+
+extension CrewLauncher.Run {
+    /// What a start knows about the roles the hosts file places on a machine (`docs/crew-remote-hosts.md` §8). Empty for a crew with
+    /// none, and then nothing below does anything.
+    struct Remote {
+        var hosts = CrewHosts()
+        /// What each machine said its root really is (`pwd -P`), for a root written through a link.
+        var resolved: [String: String] = [:]
+        /// The role the remote roles call back, and its terminal when it was there before this start.
+        var hub: String?
+        var hubAddress: String?
+        /// The machines this start launched a role on.
+        var launched: [String] = []
+        /// The hub terminals this start has marked (`CrewRemoteHub.markLabel`), and the nonce the hub was made with.
+        var marked: Set<String> = []
+        var hubCores: [String: String?] = [:]
+        /// A role's hub as its machine names it (`parent` read on the machine), validated, by role.
+        var hubNames: [String: String] = [:]
+        /// The roles whose replacement was given up (what runs there changed or is busy): their other steps are not run.
+        var abandoned: Set<String> = []
+    }
+
+    func isRemote(_ role: String) -> Bool { remote.hosts.machine(of: role) != nil }
+
+    /// Something the start has to say beyond the plan's own warnings.
+    func addWarning(_ message: String) { warnings.append(message) }
+
+    /// Whether a step belongs to a role whose replacement was given up: it is left as it is, and nothing is started in its place.
+    func skips(_ step: CrewPlanStep) -> Bool {
+        guard !remote.abandoned.isEmpty else { return false }
+        switch step {
+        case .createRemoteTab(_, _, let label, _): return remote.abandoned.contains(label)
+        case .writePrompt(let name, _), .startAgent(_, let name, _, _, _), .resumeAgent(_, let name, _, _, _):
+            return remote.abandoned.contains(name)
+        default: return false
+        }
+    }
+
+    /// Ends a remote role's terminal whose hub is gone, so that the same plan makes it again: what runs there is read again first
+    /// (it must be what the plan read, and idle, with nothing typed in its prompt), then it is killed and its record removed. Anything
+    /// that is not so gives the role up, with its reason, and the role stays where it was.
+    func dropRemoteTab(_ replacement: CrewRemoteHub.Replacement) throws {
+        let (role, address) = (replacement.role, replacement.address)
+        func giveUp(_ why: String) {
+            remote.abandoned.insert(role)
+            warnings.append("\(role): left alone: \(why); Bring Up replaces it when it is safe")
+        }
+        let now: CrewPlanTerminal
+        do { now = try connection.call("terminal.get", ["terminal": address], as: CrewPlanTerminal.self) } catch {
+            return giveUp("it could not be read again (\(Self.describe(error)))")
+        }
+        guard now.labels["crew.session"] == replacement.session, now.labels["crew.tab"] == role,
+              CrewRemoteHub.claimed(by: now.labels)?.address == replacement.hub.address else {
+            return giveUp("it changed since the plan was read")
+        }
+        if now.state == "live" {
+            let facts: CrewRestart.Facts
+            do { facts = try restartFacts(pane: address, name: role) } catch { return giveUp("it could not be read again (\(Self.describe(error)))") }
+            if facts.claudeInFront {
+                let screen: String
+                do { screen = try connection.call("terminal.read", ["terminal": address, "lines": 0], as: CoreReadResult.self).text } catch {
+                    return giveUp("its prompt could not be read (\(Self.describe(error)))")
+                }
+                switch CrewRestart.verdict(facts, draft: PromptDraft.read(screen)) {
+                case .ready, .notRunning: break
+                case .busy(let why), .refused(let why): return giveUp(why)
+                }
+            }
+            do { _ = try connection.call("terminal.kill", ["terminal": address], as: CrewLauncher.Accepted.self) }
+            catch CoreProtocolError.remote(let kind, _) where kind == "not_found" {} catch {
+                throw CrewLauncher.Failure("could not end \(role) on \(replacement.machine): \(Self.describe(error))")
+            }
+        }
+        // The record goes once the program has: a live terminal is refused by `rm`.
+        for attempt in 0..<5 {
+            do {
+                _ = try connection.call("terminal.rm", ["terminal": address], as: CrewLauncher.Accepted.self)
+                return
+            } catch CoreProtocolError.remote(let kind, _) where kind == "not_found" {
+                return
+            } catch CoreProtocolError.remote(let kind, _) where kind == "live" && attempt < 4 {
+                tools.sleep(tools.timing.poll)
+            } catch {
+                warnings.append("\(role): the old terminal \(address) could not be removed (\(Self.describe(error)))")
+                return
+            }
+        }
+    }
+
+    /// The labels every role's terminal is made with, local or not.
+    private func terminalLabels(in workspace: String, label: String, instance: String) -> [String: String] {
+        // The id the tab holds until its agent starts is not a conversation: nothing has started under it,
+        // and a start that stops here leaves a tab the planner knows is unlaunched (no `crew.agent`),
+        // which resumes what is recorded for the role or starts a new conversation, and never this id.
+        // So it is not noted as one wooloo names.
+        [
+            "herdr.space": workspace, "herdr.tab": "\(workspace)-\(tools.hex(4))", "crew.core": instance,
+            "crew.project": crew, CoreStructure.spaceLabel: space,
+            // A crash after the run leaves enough identity for the planner to recover this role.
+            "crew.kind": "claude", "crew.session": tools.uuid(), "crew.tab": label,
+        ]
+    }
+
+    /// A kept login shell on `machine`, in the role's root there, whose caller is the hub (`CrewRemoteLaunch`).
+    func createRemoteTerminal(on machine: String, in workspace: String, label: String, cwd: String) throws -> String {
+        guard let hub = remote.hub, let hubAddress = panes[hub] ?? remote.hubAddress else {
+            throw CrewLauncher.Failure("could not create tab \"\(label)\" on \(machine): the hub has no terminal to call back")
+        }
+        // The mark first: a machine is given access by this run, so the hub is known to have granted it even if the run fails
+        // half way, and without the mark no run is sent.
+        let core = try markHub(hubAddress, before: label, on: machine)
+        let instance = tools.hex(8)
+        let terminal = CrewRemoteLaunch.Terminal(machine: machine, hub: hubAddress, root: cwd, instance: instance, hubCore: core,
+                                                 labels: terminalLabels(in: workspace, label: label, instance: instance))
+        let address: String
+        do {
+            address = try connection.call("terminal.run", CrewRemoteLaunch.runParameters(terminal), as: CoreTerminal.self).address
+        } catch {
+            throw CrewLauncher.Failure("could not create tab \"\(label)\" on \(machine): \(Self.describe(error))")
+        }
+        guard address.hasPrefix(machine + "/") else {
+            throw CrewLauncher.Failure("could not create tab \"\(label)\" on \(machine): core started it as \(address), not on that machine")
+        }
+        remote.launched.append(machine)
+        // The hub as this machine's core names it goes in the prompt: read now, validated, from the role's own terminal.
+        remote.hubNames[label] = try readHubName(of: address, role: label, on: machine)
+        return address
+    }
+
+    /// Labels the hub's own terminal with `crew.remote` on its own core (a machine cannot label it), once per start, and reads the
+    /// nonce it was made with. A failure stops the run that would grant the machine access.
+    private func markHub(_ hub: String, before label: String, on machine: String) throws -> String? {
+        if remote.marked.contains(hub), let known = remote.hubCores[hub] { return known }
+        do {
+            _ = try connection.call("terminal.label", ["terminal": hub, "labels": [CrewRemoteHub.markLabel: "1"]], as: CrewLauncher.Accepted.self)
+            let record = try connection.call("terminal.get", ["terminal": hub], as: CrewPlanTerminal.self)
+            remote.marked.insert(hub)
+            remote.hubCores[hub] = .some(record.labels["crew.core"])
+            return record.labels["crew.core"]
+        } catch {
+            throw CrewLauncher.Failure("could not create tab \"\(label)\" on \(machine): the hub \(hub) could not be marked "
+                                        + "as one that gave access (\(Self.describe(error))), so nothing was started there")
+        }
+    }
+
+    /// `hc --json get <tN>` on the machine: the `parent` of the role's terminal as the machine's own core reports it, which is the
+    /// hub's address there (not the name the hub gives itself). Only a machine name and a terminal id go further.
+    private func readHubName(of address: String, role: String, on machine: String) throws -> String {
+        let id = String(address.dropFirst(machine.count + 1))
+        let line = CrewMachines.posix("hc --json get \(id)")
+        let reason: String
+        do {
+            let answer = try CrewMachines.exec(on: connection, machine: machine, line: line)
+            let parent = answer.succeeded ? CrewRemoteHub.parent(inGetJSON: answer.stdout) : nil
+            if let parent, let name = CrewRemoteHub.hubAddress(fromParent: parent) { return name }
+            reason = answer.succeeded ? "its parent is not a machine name and a terminal id" : "exit \(answer.code.map(String.init) ?? "?")"
+        } catch {
+            reason = Self.describe(error)
+        }
+        throw CrewLauncher.Failure("\(role) was not started on \(machine): could not tell how its core names the hub (\(reason)); the terminal \(address) is left as a shell")
+    }
+
+    /// The prompt of a role on a machine: the hub is named as that machine's core names it, which is read there, from the role's own
+    /// terminal, and validated (`CrewRemoteHub.hubAddress`); a machine that cannot say leaves the role not started.
+    func remotePrompt(for role: String, pane: String) throws -> String {
+        guard let machine = remote.hosts.machine(of: role), let placement = remote.hosts.placement(on: machine), let hubRole = remote.hub else {
+            throw CrewLauncher.Failure("\(role) has no machine or no hub to call back")
+        }
+        let hub = try remote.hubNames[role] ?? readHubName(of: pane, role: role, on: machine)
+        return CrewRemotePrompt.render(manifest, name: role, machine: machine, root: placement.root, hub: hub, hubRole: hubRole)
+    }
+
+    /// Writes `text` to `path` on the machine `role` runs on, which has no access to this Mac's files.
+    func writeRemote(_ text: String, to path: String, role: String) throws {
+        guard let machine = remote.hosts.machine(of: role) else { return }
+        do {
+            let result = try CrewMachines.write(on: connection, machine: machine, path: path, text: text)
+            guard result.succeeded else {
+                let why = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw CrewLauncher.Failure("could not write \(path) on \(machine): \(why.isEmpty ? "exit \(result.code.map(String.init) ?? "?")" : why)")
+            }
+        } catch let failure as CrewLauncher.Failure {
+            throw failure
+        } catch {
+            throw CrewLauncher.Failure("could not write \(path) on \(machine): \(Self.describe(error))")
+        }
+    }
+
+    /// A role on a machine starts only where its checkout is: the terminal's `foreground.cwd`, which core reads from the
+    /// process (the physical directory), equals the root, or what the machine says the root is. The top-level `cwd` says only
+    /// where the run asked to start and is not read (`CrewHostsPath`).
+    func checkRemoteCheckout(of name: String, in pane: String) throws {
+        guard let machine = remote.hosts.machine(of: name), let placement = remote.hosts.placement(on: machine) else { return }
+        let since = tools.clock()
+        while true {
+            try checkCancelled()
+            let reported: String?
+            do { reported = try connection.call("terminal.get", ["terminal": pane], as: RemoteWhere.self).foreground?.cwd } catch {
+                throw CrewLauncher.Failure("could not start \(name) in \(pane): \(Self.describe(error))")
+            }
+            let comparison = CrewHostsPath.compare(root: placement.root, resolvedRoot: remote.resolved[machine], reported: reported)
+            if comparison == .same { return }
+            // The first poll of the machine's core may not have happened yet.
+            if comparison != .unreported || tools.clock() - since >= tools.timing.shellWait {
+                let why = CrewHostsPath.explain(comparison, machine: machine) ?? "its checkout cannot be checked"
+                throw CrewLauncher.Failure("\(name) was not started on \(machine): \(why)")
+            }
+            tools.sleep(tools.timing.poll)
+        }
+    }
+
+    /// `terminal.get`'s answer, of what the checkout check reads.
+    private struct RemoteWhere: Decodable {
+        struct Foreground: Decodable { let cwd: String? }
+        let foreground: Foreground?
     }
 }

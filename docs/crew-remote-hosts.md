@@ -169,21 +169,24 @@ A remote role's way back dies when the hub terminal is replaced. Decision, in th
    **`outlive_parent: true`** (§8), so a closed hub does not kill work in progress, and without `rm`. Leaving out
    `die_with_parent` is **not** enough: the machine makes it true by default (§2c, checks 5d and 5e), so without
    `outlive_parent` closing the hub tab ends every remote role.
-2. **Detection.** The plan and the board compare each remote role's `parent` (from `terminal.get machine/tN`,
-   localized to the lead's address) with the live hub terminal. A mismatch, or a hub that is `finished`/absent,
-   marks the role **"cannot reach the hub"**. The board also shows a remote role whose machine line is not
-   connected as "machine unreachable", not as stopped. A hub terminal that is **alive but no longer an agent** (after
-   `hc server stop` and start it is a plain shell at the same address, §2c) is detected from its record
-   (`status.app` is not `claude-code`, `foreground.argv` is a shell) and treated as a hub that needs recovery.
+2. **Detection** (`openspec/changes/crew-remote-hosts/design.md`, "Phase 4", H1-H5). The plan and the board look up the hub each
+   remote role names in its labels, `crew.hub` (address) and `crew.hub.core` (nonce), on the hub's core. A hub that is `finished`, absent,
+   another terminal at the same address, or no longer the chosen one marks the role **"cannot reach the hub"**. The record's `parent` is not
+   compared: it is an address with no nonce, so it cannot tell a reused one. A hub that is **alive but no longer an agent** (after
+   `hc server stop` and start it is a plain shell at the same address, §2c) is one whose `foreground.pid` is its shell's `pid`; one with no
+   `pid` or no foreground is not known yet. A Claude suspended with Ctrl+Z looks the same as one that ended, so the plan says what to do in that case; an editor that Claude opened looks like Claude.
+   **"Machine unreachable" is not "stopped"**: `terminal.list` leaves out, with no error, the terminals of a machine that does not answer
+   within 3 s, also while `machine.list` says it is connected (checked on 0.1.23). A placed role that is not listed is absent only when its own
+   machine says so (`machine.exec` of `hc ls`), and only if it is still the machine the role was started on (its core's id, §4); a read that failed never starts, resumes or replaces anything.
 3. **Recovery: relaunch with resume.** herdr-core cannot re-parent, so the recovery is the one wooloo already
-   plans for any role with a recorded session: **Bring Up** plans the role as *restart* ("parent changed"),
-   kills its terminal on the machine, and starts it again with `--resume <conversation>` and the current hub as
+   plans for any role with a recorded session: **Bring Up** plans the replacement of the role (only when it is idle, in its directory
+   and with a conversation to resume), kills its terminal on the machine, and starts it again with `--resume <conversation>` and the current hub as
    `caller`. The conversation is preserved; the terminal address changes. Nothing is restarted without the
-   plan being shown, as today. For a hub that came back as a shell, Bring Up relaunches **the lead** with
-   `--resume` (the same restart plan any local role with a recorded session gets), after which the remote roles'
+   plan being shown, as today. For a hub that came back as a shell, Bring Up resumes **the lead** with
+   `--resume` **in the same terminal** (as any local role whose tab is at a shell), with the shell and variables its terminal was made with put back first (#520), and the remote roles are not relaunched, after which the remote roles'
    `hc send` reaches an agent again; the grant (`afar`) and the address are unchanged.
 4. **Refusal until then.** `wooloo-crew send` to a role marked "cannot reach the hub" still delivers (the
-   lead→role direction does not depend on `parent`) but prints a warning that the role's replies will not
+   lead→role direction does not depend on the way back) but adds a warning that the role's replies will not
    arrive. The role's prompt (§7) tells it to say in its own terminal when `hc send <hub>` fails and wait.
 
 ## 4. Where placement is kept
@@ -197,7 +200,8 @@ live in **per-checkout local state in Git's common directory**, `wooloo-crew-hos
 ```json
 { "format": 1,
   "hub": "lead",
-  "machines": { "build-box": { "role": "dev-2", "root": "/home/ci/wooloo", "session": "wooloo" } } }
+  "machines": { "build-box": { "role": "dev-2", "root": "/home/ci/wooloo", "session": "wooloo",
+                               "core": "6fb7994308e1db27aa0f7295e21a2208" } } }
 ```
 
 - Written under the project lock (`CrewProjectLock`), atomically, with the same size limit and the same rule:
@@ -212,8 +216,10 @@ live in **per-checkout local state in Git's common directory**, `wooloo-crew-hos
   terminal id), and a machine found on the network can be called `<name>~<4 hex>`. wooloo's own check only keeps
   out what cannot sit in an address (`name/t1`) or a JSON key: ASCII letters, digits, `.`, `_`, `-` and `~`, up
   to 64 bytes, starting with a letter or digit (`core-src/crates/herdr-core/src/addr.rs`, `network.rs`, v0.1.23).
-- Each placed role also records the **session that launched it** (`"session": "<name>"`), used by the
-  transition check (§9).
+- Each placed role also records the **session that launched it** (`"session": "<name>"`) and the permanent id of the
+  machine's core (`"core"`, from `hc machine ls`), both written before the run and used by the plan and the transition
+  check (§9). The run also carries two labels: the permanent id of the core that launched it (`crew.hub.server`), which decides whose role it is, and the session (`crew.hub.session`), for the texts. Two Macs with the checkout at the same path share the crew id and may share the session name; the id tells them apart,
+  and a role of another core is left alone while it still counts as that machine's one role. A role that carries neither is touched only when its hub is on the selected core. The id is what lets another session know that a machine is the same one: names belong to each core.
 - `hub` is optional; default: the board writer role if it is local, else the first local role.
 - `root` is absolute with no `..`; the machine must be in `hc machine ls` and connected, or the plan marks the
   role "machine unavailable" and does not start it.
@@ -467,9 +473,30 @@ the lead's. The remote shell gets `HC_TERMINAL_ID` and `HC_TERMINAL_SOCKET` from
 hc --version`). The rest of the launch (wait for the shell, send the `claude` line, wait for `claude-code`
 status) is the same sequence over `machine/tN` addresses.
 
-Worktree roles: git on the remote is the remote's. wooloo creates the role's worktree there with
-`machine.exec` under the same rules as local (never over a dirty one); phase 4 of the tasks decides whether v1
-supports worktree roles remotely or refuses them in the plan.
+**As built (phase 2a).** `argv` is `/usr/bin/env -u HC_SOCKET WOOLOO_CREW_INSTANCE=<nonce> CREW_HOST=herdr-core /bin/sh -c 'exec "${SHELL:-/bin/sh}" -l'`:
+the lead cannot know where the account's shell lives on the machine, and core gives the terminal `HC_TERMINAL_ID` and
+`HC_TERMINAL_SOCKET` itself (`terminal_env`), never `HC_SOCKET`, so the `-u` is only parity with the local launch.
+**Pending (Mac):** what the real Claude shows as `foreground.argv` (and `foreground.name`) of a role started this way, which the
+plan and `identify` read. The role's prompt file is written **on the machine** with `machine.exec` (stdin as `input`) at
+`<root>/.herdr/prompts/<role>.txt`, because `--append-system-prompt-file` is read there; phase 2b gives it its own text (§7), 2a
+writes the local text. The start waits for the shell, then compares `foreground.cwd` with the root (§5) **before** typing the
+`claude` line, and a role is started only after the hub's terminal exists (remote roles come last in the plan), so `caller` is its address.
+What the person accepted (`CrewHostsConsent`) is kept on this Mac beside the Claude options' (`CrewHostsAcceptance`); a start that
+would run a role on a machine whose words were not accepted is refused, and the plan carries them (`consents`, with a fingerprint
+the start presents). **The confirmation dialog itself is not in 2a** (it needs the Crew sheet): until it is, such a start is refused.
+
+`machine.exec` runs its `line` through the account's login shell, which may be fish or nushell, so the probe and the prompt write are POSIX scripts
+given to **`/bin/sh -c '<script>'`** (`CrewMachines.posix`), never a bare line. A root with a `'` or a `\` is refused, when the placement is written (`CrewHosts.placing`, `CrewHostsPath.shellSafe`) and, for a file that
+already holds one, in the plan ("the folder on <machine> has a ' or \ in its path; wooloo can't run commands there safely"; the machine is not
+probed): the double quoting of `posix()` is not read the same by fish or nushell for those two characters. A machine whose terminals cannot be read (its line is down while the
+list still shows them) keeps its role as it is: the plan leaves it alone with "<machine> could not be reached; its role is left as it is" instead of
+planning from a list entry that has no foreground. A reachable role whose tab is stopped is resumed in it as any role is; when no lead runs or starts
+with the plan, the plan warns "<role> on <machine> has no lead to call back to" and does not block.
+
+Worktree roles: git on the remote is the remote's. **Decided for v1 (2026-12-21): the plan refuses them**, with
+"<role> uses a worktree; roles on another machine can't use one yet: set worktree = false or keep it on this Mac"
+(`CrewRemotePlan`, problem `worktreeRole`). The way forward is `machine.exec`: wooloo would create the role's worktree
+on the machine with the same rules as local (never over a dirty one), and the plan would stop refusing it.
 
 ## 9. Board and UI
 
@@ -486,8 +513,8 @@ supports worktree roles remotely or refuses them in the plan.
 
 | Site | Decision | Reason |
 |---|---|---|
-| `CrewManifestTransition.swift:58` (herdr-crew's `validate_transition`: which live roles block a roster, board-writer or prompt change) | declared machine | A live remote role must block the change like a local one, or the edit lands under a running role. **Remote roles placed in the local state count as live through the mirror. If their machine is unreachable, the edit is refused: "<role> runs on <machine>, which cannot be checked".** Only edits that would block a local role are refused. |
-| `CrewManifestTransition.checkOtherSessions` (reads other sessions' `terminals.json`, no address filter) | stays as is; the gap becomes a check | It sees only what other sessions persisted; whether a core saves the mirror of a machine's terminals is a live check. The hosts file records the session that launched each remote role (§4), and the transition refuses an edit for a placed role started from a session that is not the selected one while that session's records do not show the mirror: "<role> was started from session <s>; edit from there or stop it first". |
+| `CrewManifestTransition.swift:58` (herdr-crew's `validate_transition`: which live roles block a roster, board-writer or prompt change) | declared machine | A live remote role must block the change like a local one, or the edit lands under a running role. **A role placed in the local state counts as live when the list shows its terminal or its machine says so. If the machine does not answer, the edit is refused: "<role> runs on <machine>, which cannot be checked".** Only edits that would block a local role are refused. |
+| `CrewManifestTransition.checkOtherSessions` (reads other sessions' `terminals.json`, no address filter) | stays as is; the gap becomes a check | It sees only what other sessions persisted, and a core keeps the terminals of its machines in memory only (checked on 0.1.23), so those records never show a remote role. The hosts file records the session that launched each remote role (§4), and the transition refuses an edit for a placed role started from a session that is not the selected one: "<role> was started from session <s>; edit from there or stop it first". It is allowed once the same machine (by its core's id) is connected in the selected session and says that the role is not running. A placed role with no recorded session blocks only when its connected machine says that it runs; when the machine cannot be asked, the save succeeds with a warning. A live role that another core launched is refused with a sentence of its own. |
 | `CrewPlanLive.swift:22` (completing a terminal's record with `terminal.get`) | declared machine | The plan needs `foreground.argv` of a remote role as of a local one; `terminal.get machine/tN` works. |
 | `CrewPlanner.swift:72` (`crewTerminals`: the live terminals a plan reads) | declared machine | A remote role is part of the crew's state and plan. |
 | `CrewPlanner.swift:482` (warning that another live Claude is named like the role) | stays local | The warning is about `SendMessage` finding peers by name on this host; a session on another host is not a peer there. |

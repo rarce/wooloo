@@ -36,6 +36,20 @@ final class CrewHostsTests: XCTestCase {
         XCTAssertThrowsError(try CrewHosts().placing(role: "dev", on: "box", root: ""))
     }
 
+    func testARootWithAQuoteOrABackslashIsRefusedWhenThePlacementIsWritten() throws {
+        for root in ["/home/ci/it's", #"/home/ci/a\b"#, "/home/ci/'"] {
+            XCTAssertThrowsError(try CrewHosts().placing(role: "dev", on: "box", root: root)) {
+                XCTAssertEqual($0 as? CrewHosts.Failure, .unsafeRoot(machine: "box", root: root))
+            }
+        }
+        // Spaces, `$`, backticks and non-ASCII letters are quoted safely by `sh` and stay allowed.
+        let placed = try CrewHosts().placing(role: "dev", on: "box", root: "/home/ci/my wooloo $x `y` ñ")
+        XCTAssertEqual(placed.placement(on: "box")?.root, "/home/ci/my wooloo $x `y` ñ")
+        // A file that already holds one is still read, so that the plan can say what is wrong with it.
+        let existing = try CrewHosts().placing(role: "dev", on: "box", root: "/home/ci/it's", unchecked: true)
+        XCTAssertEqual(CrewHosts.decode(Array(existing.encode().utf8))?.placement(on: "box")?.root, "/home/ci/it's")
+    }
+
     func testASecondRoleOnOneMachineIsRefused() throws {
         let held = try hosts()
         XCTAssertThrowsError(try held.placing(role: "dev", on: "build-box", root: "/home/ci/other")) {

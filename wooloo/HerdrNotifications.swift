@@ -218,7 +218,8 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
     }
 
     /// A window stops showing `contextID`. The next owner takes over feeding; the last one to leave forgets the context
-    /// (`forget`), which is what `true` says.
+    /// (`forget`), which is what `true` says. When it was the last one connected, those that stay are all down: nobody feeds
+    /// until one returns, as when every window loses its connection (`follow`), so the first to return is a silent baseline.
     @discardableResult
     func detach(contextID: String, owner: UUID) -> Bool {
         guard var owners = feeders[contextID], let index = owners.firstIndex(of: owner) else { return false }
@@ -226,12 +227,21 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
         disconnected[contextID]?.remove(owner)
         guard owners.isEmpty else {
             feeders[contextID] = owners
+            let down = disconnected[contextID] ?? []
+            if owners.allSatisfy({ down.contains($0) }) { dropBaseline(contextID: contextID) }
             return false
         }
         feeders[contextID] = nil
         disconnected[contextID] = nil
         forget(contextID: contextID)
         return true
+    }
+
+    /// Nobody follows the context any more: the next session is a baseline and not a change, and an alert still on its way is
+    /// not delivered. Unread marks stay.
+    private func dropBaseline(contextID: String) {
+        contextBaselines.remove(contextID)
+        contextEpochs[contextID] = UUID()
     }
 
     /// Whether a snapshot of `owner` is the one to follow: with several windows on a context, the first feeds (`follow`
@@ -288,11 +298,7 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
         }
         guard let session else {
             // A disconnected destination retains unread marks; reconnect establishes a baseline.
-            if contextID.isEmpty { reset() }
-            else {
-                contextBaselines.remove(contextID)
-                contextEpochs[contextID] = UUID()
-            }
+            if contextID.isEmpty { reset() } else { dropBaseline(contextID: contextID) }
             return
         }
         var next: [String: AgentState] = [:]

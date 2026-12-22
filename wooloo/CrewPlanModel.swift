@@ -12,11 +12,14 @@ struct CrewPlanTerminal: Decodable, Equatable, Sendable {
         var pid: UInt64?
         var name: String?
         var argv: [String]?
+        /// The process's own directory (physical), which the top-level `cwd` is not.
+        var cwd: String?
 
-        init(pid: UInt64? = nil, name: String? = nil, argv: [String]? = nil) {
+        init(pid: UInt64? = nil, name: String? = nil, argv: [String]? = nil, cwd: String? = nil) {
             self.pid = pid
             self.name = name
             self.argv = argv
+            self.cwd = cwd
         }
     }
 
@@ -29,9 +32,15 @@ struct CrewPlanTerminal: Decodable, Equatable, Sendable {
     var foreground: Foreground?
     /// `status.app` of an OSC 7501 report, such as `claude-code`.
     var statusApp: String?
+    /// `status.state` (`working`, `idle`, `blocked`, …), when it reports one.
+    var statusState: String?
+    /// The list shows it but its own record could not be read (the machine it is on did not answer): what is known of it is the
+    /// list's, which may lack its foreground. Never set by decoding.
+    var unread = false
 
     init(address: String, state: String? = "live", labels: [String: String] = [:], pid: UInt64? = nil,
-         createdMs: UInt64? = nil, cwd: String? = nil, foreground: Foreground? = nil, statusApp: String? = nil) {
+         createdMs: UInt64? = nil, cwd: String? = nil, foreground: Foreground? = nil, statusApp: String? = nil,
+         statusState: String? = nil) {
         self.address = address
         self.state = state
         self.labels = labels
@@ -40,6 +49,7 @@ struct CrewPlanTerminal: Decodable, Equatable, Sendable {
         self.cwd = cwd
         self.foreground = foreground
         self.statusApp = statusApp
+        self.statusState = statusState
     }
 
     private struct Key: CodingKey {
@@ -82,14 +92,16 @@ struct CrewPlanTerminal: Decodable, Equatable, Sendable {
         if let nested = (try? container.nestedContainer(keyedBy: Key.self, forKey: Key("foreground"))) {
             let argv = (try? nested.decodeIfPresent([Lossy<String>].self, forKey: Key("argv"))) ?? nil
             foreground = Foreground(pid: Self.integer(nested, "pid"), name: Self.text(nested, "name"),
-                                    argv: argv.map { $0.compactMap(\.value) })
+                                    argv: argv.map { $0.compactMap(\.value) }, cwd: Self.text(nested, "cwd"))
         } else {
             foreground = nil
         }
         if let nested = (try? container.nestedContainer(keyedBy: Key.self, forKey: Key("status"))) {
             statusApp = Self.text(nested, "app")
+            statusState = Self.text(nested, "state")
         } else {
             statusApp = nil
+            statusState = nil
         }
     }
 
@@ -227,6 +239,11 @@ enum CrewPlanPane: Equatable, Sendable {
 enum CrewPlanStep: Equatable, Sendable {
     case createWorktree(name: String, path: String, remote: String, branch: String)
     case createTab(workspace: String, label: String, cwd: String)
+    /// The same on another machine: `cwd` is the role's root there, and the tab's terminal is made with `terminal.run on:`.
+    case createRemoteTab(machine: String, workspace: String, label: String, cwd: String)
+    /// Ends a remote role's terminal whose hub is gone (`CrewRemoteHub.judge`): killed on its machine, before the same plan makes it again
+    /// with the conversation it had. Its text is what the plan, its token and a Revoke's fingerprint say of it.
+    case dropRemoteTab(CrewRemoteHub.Replacement)
     case writePrompt(name: String, path: String)
     /// Starts the role's agent in a tab the plan has just created or in the one it names.
     case startAgent(args: [String], name: String, pane: CrewPlanPane, prompt: String, message: String?)
@@ -242,6 +259,9 @@ enum CrewPlanStep: Equatable, Sendable {
             "create the worktree of \(name) in \(path) from \(remote)/\(branch)"
         case .createTab(let workspace, let label, let cwd):
             "create tab \"\(label)\" in \(workspace) (\(cwd))"
+        case .createRemoteTab(let machine, let workspace, let label, let cwd):
+            "create tab \"\(label)\" in \(workspace) on \(machine) (\(cwd))"
+        case .dropRemoteTab(let replacement): replacement.text
         case .writePrompt(_, let path): "write \(path)"
         case .resumeAgent(_, let name, let pane, _, let session):
             "resume \(name) in \(pane.text) (session \(session))"
@@ -268,9 +288,14 @@ struct CrewPlan: Equatable, Sendable {
     /// start names every other one `<role>-<conversation>`. Not part of what a plan says, only of how
     /// its steps are carried out.
     var readableNames: Set<String> = []
+    /// What the person must accept before this start (a role is about to run on a machine): empty for a crew with no
+    /// role on another machine, and for one that accepted these exact words.
+    var consents: [CrewHostsConsent.Request] = []
+    /// The machines the hosts file no longer names that can still reach the hub (`CrewRemoteHub.strays`).
+    var strays: [String] = []
 
     static func == (lhs: CrewPlan, rhs: CrewPlan) -> Bool {
-        lhs.steps == rhs.steps && lhs.verdicts.count == rhs.verdicts.count
+        lhs.steps == rhs.steps && lhs.consents == rhs.consents && lhs.strays == rhs.strays && lhs.verdicts.count == rhs.verdicts.count
             && zip(lhs.verdicts, rhs.verdicts).allSatisfy { $0.role == $1.role && $0.verdict == $1.verdict }
     }
 

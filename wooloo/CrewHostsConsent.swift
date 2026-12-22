@@ -19,7 +19,7 @@ enum CrewHostsConsent {
     }
 
     /// What the confirmation asks for, apart from its words.
-    struct Request: Equatable, Sendable {
+    struct Request: Equatable, Sendable, Codable {
         let machine: String
         let hub: String
         let text: String

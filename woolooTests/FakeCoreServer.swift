@@ -79,7 +79,44 @@ final class FakeCore: @unchecked Sendable {
     private var statusClock: UInt64 = 0
     /// Documents by name: the value (nil when deleted or never written) and its version.
     var documents: [String: (value: Any?, version: Int)] = [:]
+    /// What `machine.list` says (`MachineView`: at least `name`, `state` and `version`).
+    var machines: [[String: Any]] = []
+    /// What `machine.exec` answers for its params: the exit code and the output (the fake never runs a shell).
+    var machineExec: (([String: Any]) -> (code: Int, stdout: String, stderr: String))?
+    /// The `foreground.cwd` a terminal started `on` a machine reports, by machine: the process's physical directory,
+    /// which is the run's `cwd` unless a link was written there.
+    var reportedCwd: [String: String] = [:]
+    /// Machines whose line is down: as core 0.1.23 does, `machine.list` says so, `terminal.list` leaves their terminals out with no
+    /// error, and neither `terminal.get` nor `machine.exec` reaches them.
+    var unreachableMachines: Set<String> = []
+    /// Machines that `machine.list` calls connected and whose terminals `terminal.list` leaves out with no error, as core 0.1.23 does with
+    /// one that did not answer within 3 s. `machine.exec` still answers for them (`terminalsAnswer` replaces the answer).
+    var slowMachines: Set<String> = []
+    /// Machines whose line drops after `terminal.list` showed their terminals: `terminal.get` cannot read them.
+    var lostMachines: Set<String> = []
+    /// What a machine says to `hc --json ls`, by machine; without an entry it lists its own live terminals with the labels asked for.
+    var terminalsAnswer: [String: (code: Int, stdout: String, stderr: String)] = [:]
     private(set) var connections: [FakeCoreServer] = []
+
+    // MARK: Records that outlive a kill (herdr-core's `kept`/`finished`, phase 2b)
+
+    /// With it, `terminal.kill` leaves the terminal as a finished record, `terminal.rm` removes it (refused while it is live) and
+    /// `terminal.list` shows finished ones only to `all: true`, as herdr-core does; and ids are given in order and never again
+    /// (`Registry::create`: `next_id` only grows), where without it a new terminal is `t<count + 1>` as before.
+    var keepsFinished = false
+    var nextTerminalID = 1
+    /// Called, under the lock, as each request is taken, before it is answered: a test changes the world between two steps of a start.
+    var onCall: ((String, [String: Any]) -> Void)?
+    /// A core whose `terminal.kill` ends the terminal but answers only with its address, not its record.
+    var killAnswersWithoutTheRecord = false
+    /// `terminal.get` of these addresses fails (a read that does not answer), whatever the terminal is.
+    var failingGets: Set<String> = []
+    /// Takes the next id, counting the terminals the core already holds as before. Called under the lock.
+    fileprivate func takeTerminalID() -> Int {
+        nextTerminalID = max(nextTerminalID, terminals.count + 1)
+        defer { nextTerminalID += 1 }
+        return nextTerminalID
+    }
 
     func connect() -> FakeCoreServer {
         let server = FakeCoreServer(core: self)
@@ -148,6 +185,31 @@ final class FakeCore: @unchecked Sendable {
         if inWord { words.append(word) }
         return words
     }
+
+    /// The terminals `terminal.list` shows. Called under the lock.
+    fileprivate func listed(all: Bool) -> [CoreTerminal] {
+        terminals.filter { terminal in
+            let machine = terminal.address.firstIndex(of: "/").map { String(terminal.address[..<$0]) }
+            return !(machine.map { unreachableMachines.contains($0) || slowMachines.contains($0) } ?? false)
+                && (!keepsFinished || all || terminal.state == "live")
+        }
+    }
+
+    /// What `machine`'s own core prints for `hc --json ls [--label k=v]…` in `line`, nil for another line: its addresses have no
+    /// machine and its rows no labels. Called under the lock.
+    fileprivate func terminalsSaid(by machine: String, to line: String) -> (code: Int, stdout: String, stderr: String)? {
+        let outer = Self.shellWords(line)
+        let words = outer.first == "/bin/sh" && outer.count == 3 ? Self.shellWords(outer[2]) : outer
+        guard words.prefix(3) == ["hc", "--json", "ls"] else { return nil }
+        if let answer = terminalsAnswer[machine] { return answer }
+        let asked = words.indices.filter { words[$0] == "--label" && $0 + 1 < words.count }.map { words[$0 + 1] }
+        let rows = terminals.filter { terminal in
+            terminal.address.hasPrefix(machine + "/") && terminal.state == "live"
+                && asked.allSatisfy { pair in terminal.labels.contains { "\($0.key)=\($0.value)" == pair } }
+        }.map { "{\"address\":\"\($0.address.dropFirst(machine.count + 1))\",\"state\":\"live\"}" }
+        return (0, "{\"hidden_finished\":0,\"terminals\":[" + rows.joined(separator: ",") + "]}\n", "")
+    }
+
     func update(_ change: (FakeCore) -> Void) { lock.withLock { change(self) } }
 }
 
@@ -331,6 +393,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
             return
         }
         core.trace.append("call:\(method):\(params["history"] ?? "")")
+        core.onCall?(method, params)
         var errorKind = "refused"
         let result: Any?
         if let override = core.overrides[method] {
@@ -338,10 +401,18 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
         } else {
             switch method {
             case "terminal.list":
-                result = ["terminals": core.facts.isEmpty || core.listOmitsFacts ? try encoded(core.terminals) : try core.terminals.map(core.raw),
+                let shown = core.listed(all: params["all"] as? Bool == true)
+                result = ["terminals": core.facts.isEmpty || core.listOmitsFacts ? try encoded(shown) : try shown.map(core.raw),
                           "hidden_finished": 0, "machines": []]
             case "terminal.get":
-                if let terminal = core.terminals.first(where: { $0.address == params["terminal"] as? String }) {
+                if let address = params["terminal"] as? String, core.failingGets.contains(address) {
+                    errorKind = "unavailable"
+                    result = nil
+                } else if let machine = (params["terminal"] as? String).flatMap({ address in address.firstIndex(of: "/").map { String(address[..<$0]) } }),
+                   core.unreachableMachines.contains(machine) || core.lostMachines.contains(machine) {
+                    errorKind = "unavailable"
+                    result = nil
+                } else if let terminal = core.terminals.first(where: { $0.address == params["terminal"] as? String }) {
                     result = try core.raw(terminal)
                     core.afterGet?(terminal.address)
                 } else {
@@ -381,17 +452,56 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
             case "terminal.read":
                 result = ["text": core.screens[params["terminal"] as? String ?? ""] ?? "", "complete": true, "how": "screen"]
             case "terminal.run":
-                let terminal = CoreTerminal(address: "t\(core.terminals.count + 1)", argv: ["/bin/zsh"],
+                // A terminal `on` a machine has that machine's address, `machine/tN`.
+                let machine = params["on"] as? String
+                let number = core.keepsFinished ? core.takeTerminalID() : core.terminals.count + 1
+                let terminal = CoreTerminal(address: (machine.map { "\($0)/" } ?? "") + "t\(number)", argv: ["/bin/zsh"],
                                             cwd: params["cwd"] as? String ?? "/",
                                             labels: params["labels"] as? [String: String] ?? [:])
                 core.terminals.append(terminal)
                 let pid = 1000 * core.terminals.count
-                if core.tracksShells { core.facts[terminal.address] = ["pid": pid, "foreground": ["pid": pid, "argv": ["/bin/zsh", "-l"], "cwd": terminal.cwd]] }
+                let physical = machine.flatMap { core.reportedCwd[$0] } ?? terminal.cwd
+                if core.tracksShells { core.facts[terminal.address] = ["pid": pid, "foreground": ["pid": pid, "argv": ["/bin/zsh", "-l"], "cwd": physical]] }
                 result = try encoded(terminal)
+            case "machine.list":
+                result = ["machines": core.machines.map { machine in
+                    core.unreachableMachines.contains(machine["name"] as? String ?? "")
+                        ? machine.merging(["state": "unreachable", "why": "timed out"]) { $1 } : machine
+                }]
+            case "server.status": result = ["core": ["id": core.coreID, "name": "fake"], "version": core.version, "pid": 1, "uptime_ms": 1]
+            case "machine.exec" where core.unreachableMachines.contains(params["on"] as? String ?? ""):
+                errorKind = "unavailable"
+                result = nil
+            case "machine.exec":
+                let answered = core.terminalsSaid(by: params["on"] as? String ?? "", to: params["line"] as? String ?? "") ?? core.machineExec?(params) ?? (code: 0, stdout: "", stderr: "")
+                result = ["code": answered.code, "stdout": Data(answered.stdout.utf8).base64EncodedString(),
+                          "stderr": Data(answered.stderr.utf8).base64EncodedString(), "truncated": false, "timed_out": false, "ms": 1]
             case "terminal.kill":
                 if let index = core.terminals.firstIndex(where: { $0.address == params["terminal"] as? String }) {
-                    core.terminals.remove(at: index)
-                    result = ["address": params["terminal"] ?? ""]
+                    // As herdr-core does, the answer is the terminal's own record, labels included.
+                    let record = try core.raw(core.terminals[index])
+                    if core.keepsFinished {
+                        let old = core.terminals[index]
+                        core.terminals[index] = CoreTerminal(address: old.address, argv: old.argv, cols: old.cols, rows: old.rows,
+                                                             cwd: old.cwd, labels: old.labels, name: old.name, state: "finished",
+                                                             status: nil, title: old.title, turn: old.turn)
+                    } else {
+                        core.terminals.remove(at: index)
+                    }
+                    result = core.killAnswersWithoutTheRecord ? ["address": params["terminal"] ?? ""] : record.merging(["address": params["terminal"] ?? ""]) { $1 }
+                } else {
+                    errorKind = "not_found"
+                    result = nil
+                }
+            case "terminal.rm":
+                if let index = core.terminals.firstIndex(where: { $0.address == params["terminal"] as? String }) {
+                    if core.terminals[index].state == "live" {
+                        errorKind = "live"
+                        result = nil
+                    } else {
+                        core.terminals.remove(at: index)
+                        result = ["removed": params["terminal"] ?? ""]
+                    }
                 } else {
                     errorKind = "not_found"
                     result = nil

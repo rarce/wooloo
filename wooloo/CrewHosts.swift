@@ -50,6 +50,8 @@ struct CrewHosts: Equatable, Sendable {
         case roleName(String)
         case sessionName(String)
         case root(String, CrewHostsPath.Refusal)
+        /// The root has a `'` or a `\`: wooloo cannot run commands in it on a machine safely (`CrewHostsPath.shellSafe`).
+        case unsafeRoot(machine: String, root: String)
         /// `machine` already holds `role`, so a second one cannot be placed there.
         case machineTaken(machine: String, role: String)
         /// `role` already runs on `machine`.
@@ -60,6 +62,14 @@ struct CrewHosts: Equatable, Sendable {
     func machine(of role: String) -> String? { machines.first { $0.value.role == role }?.key }
 
     func placement(on machine: String) -> Placement? { machines[machine] }
+
+    /// The crew's hub: the role that remote roles call back to. What the file says, else the board writer when it runs here, else the first
+    /// role that does (`docs/crew-remote-hosts.md` §4). `roles` are the crew's, in order.
+    func hubRole(writer: String, roles: [String]) -> String? {
+        if let hub { return hub }
+        let local = roles.filter { machine(of: $0) == nil }
+        return local.first { $0 == writer } ?? local.first
+    }
 
     /// The machines in name order, so what is shown and what is written never depend on a dictionary.
     var sorted: [(machine: String, placement: Placement)] {
@@ -86,15 +96,17 @@ struct CrewHosts: Equatable, Sendable {
     /// `role` placed on `machine`, in `root`. Placing the role again on the machine it already has changes
     /// its root and keeps what the launch recorded; the same role on another machine, or another role on a
     /// machine that holds one, is refused.
-    func placing(role: String, on machine: String, root: String, session: String? = nil) throws -> CrewHosts {
+    /// `unchecked` is for a file that already holds the root, read as it is so that the plan can say what is wrong with it.
+    func placing(role: String, on machine: String, root: String, session: String? = nil, unchecked: Bool = false) throws -> CrewHosts {
         guard Self.validMachine(machine) else { throw Failure.machineName(machine) }
-        guard CrewPlanSessions.validName(role) else { throw Failure.roleName(role) }
-        if let session, !CrewPlanSessions.validName(session) { throw Failure.sessionName(session) }
+        guard CrewNames.validName(role) else { throw Failure.roleName(role) }
+        if let session, !CrewNames.validName(session) { throw Failure.sessionName(session) }
         let normalized: String
         switch CrewHostsPath.normalize(root) {
         case .success(let text): normalized = text
         case .failure(let why): throw Failure.root(root, why)
         }
+        if !unchecked, !CrewHostsPath.shellSafe(normalized) { throw Failure.unsafeRoot(machine: machine, root: normalized) }
         if let held = machines[machine], held.role != role { throw Failure.machineTaken(machine: machine, role: held.role) }
         if let elsewhere = self.machine(of: role), elsewhere != machine { throw Failure.roleElsewhere(role: role, machine: elsewhere) }
         var next = self
@@ -105,7 +117,7 @@ struct CrewHosts: Equatable, Sendable {
 
     /// The session that launched the role on `machine`, recorded when it is launched.
     func launched(on machine: String, by session: String) throws -> CrewHosts {
-        guard CrewPlanSessions.validName(session) else { throw Failure.sessionName(session) }
+        guard CrewNames.validName(session) else { throw Failure.sessionName(session) }
         guard let held = machines[machine] else { throw Failure.machineName(machine) }
         var next = self
         next.machines[machine] = Placement(role: held.role, root: held.root, session: session)
@@ -136,7 +148,7 @@ struct CrewHosts: Equatable, Sendable {
               case .object(let machines)? = object["machines"] else { return nil }
         var result = CrewHosts()
         if let hub = object["hub"] {
-            guard case .string(let name) = hub, CrewPlanSessions.validName(name) else { return nil }
+            guard case .string(let name) = hub, CrewNames.validName(name) else { return nil }
             result.hub = name
         }
         for entry in machines.entries {
@@ -150,7 +162,7 @@ struct CrewHosts: Equatable, Sendable {
             }
             // Stored normalized: a file that holds something else was not written by `encode`.
             guard case .success(let normalized) = CrewHostsPath.normalize(root), normalized == root,
-                  let next = try? result.placing(role: role, on: entry.key, root: root, session: session) else { return nil }
+                  let next = try? result.placing(role: role, on: entry.key, root: root, session: session, unchecked: true) else { return nil }
             result = next
         }
         return result

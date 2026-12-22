@@ -1925,6 +1925,10 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
             XCTAssertEqual(try batchSections("repo", WorkspaceFiles.remoteBatchScript([]), shell: shell), [])
             XCTAssertEqual(try batchSections("repo", WorkspaceFiles.remoteBatchScript([(git + ["no-such-command"], false)]),
                                              shell: shell).count, 1)
+            // The account may export variables of the names the script uses; with two commands it never sets `c` itself.
+            XCTAssertEqual(try batchSections("repo", WorkspaceFiles.remoteBatchScript([(["echo", "a"], false), (["echo", "b"], false)]),
+                                             shell: "env d=/none p=1 sig=1 cleaning=1 c=1 n='1 2' " + shell),
+                           ["0 a\n | ", "0 b\n | "], shell)
         }
     }
 
@@ -1979,20 +1983,64 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
 
     /// The script removes its temporary folder when the connection closes before it printed
     /// everything, which it learns from SIGPIPE, or when it is stopped while its commands run.
+    /// Stopped at once, as the first command shows it started: a job forked as the signal
+    /// arrives, or one that has not yet opened its files, must not leave one behind (#517).
     func testBatchScriptCleansUpWhenCutShort() throws {
         try sandbox.repository("repo")
+        let started = WorkspaceFiles.quote(sandbox.path("started"))
         let script = WorkspaceFiles.remoteBatchScript([
             // More than a pipe holds, so writing it blocks until the reader goes away.
-            (["sh", "-c", "sleep 0.2; yes line | head -n 100000"], false),
+            (["sh", "-c", ": > \(started); sleep 0.2; yes line | head -n 100000"], false),
             (["git", "rev-parse", "--show-toplevel"], true),
             (["sh", "-c", "sleep 0.3; echo late"], false),
         ])
         try FileManager.default.createDirectory(atPath: sandbox.path("tmp"), withIntermediateDirectories: true)
         let shells = ["sh"] + (FileManager.default.isExecutableFile(atPath: "/bin/dash") ? ["/bin/dash"] : [])
         for shell in shells {
+            let tmp = WorkspaceFiles.quote(sandbox.path("tmp"))
+            // The account exports `sig`, `p` and `cleaning`, which the script uses: it must set them itself.
+            let run = "sig=1 p=1 cleaning=1 TMPDIR=" + tmp + " " + shell + " -c " + WorkspaceFiles.quote(script)
+            // The reader goes away after ten bytes.
+            try sandbox.sh("cd repo && " + run + " | head -c 10 > /dev/null")
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("tmp")), [], shell)
+            // A TERM as soon as a command started, followed at once by a HUP and a TERM, twenty times:
+            // each time at another point of the script. bash can lose a signal that arrives as it changes a
+            // trap, and then ends normally, so not every round has to fail, but each removes the folder.
+            try sandbox.sh("cd repo; stopped=0; i=0; while [ $i -lt 20 ]; do i=$((i + 1)); rm -f \(started); "
+                           + run + " > /dev/null 2>&1 & pid=$!; n=0; "
+                           + "while [ ! -e \(started) ] && [ $n -lt 2000 ]; do sleep 0.005; n=$((n + 1)); done; "
+                           + "[ -e \(started) ]; kill $pid; kill -HUP $pid 2>/dev/null || true; kill $pid 2>/dev/null || true; "
+                           + "wait $pid || stopped=$((stopped + 1)); "
+                           + "[ -z \"$(ls -A \(tmp))\" ] || exit 1; done; [ $stopped -gt 0 ]")
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("tmp")), [], shell)
+        }
+    }
+
+    /// A job that does not die when told to must not keep the script, nor the connection, which
+    /// closes once nobody holds its output: the script exits without waiting for it and removes
+    /// its folder, though the signal comes again, as when wooloo cancels and the channel then drops.
+    /// Here the jobs' own shells ignore TERM, which no command can arrange, so the script is edited to.
+    func testBatchScriptDoesNotWaitForAJobThatIgnoresTerm() throws {
+        let started = WorkspaceFiles.quote(sandbox.path("started"))
+        var script = WorkspaceFiles.remoteBatchScript([
+            (["sh", "-c", ": > \(started); trap '' TERM; sleep 6"], false),
+            (["sh", "-c", "trap '' TERM; sleep 6"], false),
+        ])
+        let before = script
+        script = script.replacingOccurrences(of: "run() { ", with: "run() { trap '' TERM; ")
+        XCTAssertNotEqual(script, before, "the test edits the script's run function")
+        try FileManager.default.createDirectory(atPath: sandbox.path("tmp"), withIntermediateDirectories: true)
+        let shells = ["sh"] + (FileManager.default.isExecutableFile(atPath: "/bin/dash") ? ["/bin/dash"] : [])
+        for shell in shells {
             let run = "TMPDIR=" + WorkspaceFiles.quote(sandbox.path("tmp")) + " " + shell + " -c " + WorkspaceFiles.quote(script)
-            try sandbox.sh("cd repo && " + run + " | head -c 10 > /dev/null; " + run + " > /dev/null & pid=$!; "
-                           + "sleep 0.1; kill $pid; status=0; wait $pid || status=$?; [ $status -ne 0 ]")
+            // The reader of `channel` ends once the script and its jobs let go of it, as sshd does. TERM
+            // when a command started, then HUP. The jobs last 6 s; the time is in whole seconds, so at most
+            // 3 means under 4.
+            try sandbox.sh("rm -f \(started) channel; mkfifo channel; cat channel > /dev/null & reader=$!; "
+                           + run + " > channel 2>&1 & pid=$!; n=0; "
+                           + "while [ ! -e \(started) ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n + 1)); done; "
+                           + "[ -e \(started) ]; t0=$(date +%s); kill $pid; kill -HUP $pid 2>/dev/null || true; "
+                           + "status=0; wait $pid || status=$?; [ $status -ne 0 ]; wait $reader; [ $(($(date +%s) - t0)) -le 3 ]")
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("tmp")), [], shell)
         }
     }

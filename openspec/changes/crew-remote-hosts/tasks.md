@@ -35,55 +35,88 @@
 
 ## 2. Launch
 
-- [ ] 2.1 Launch a remote role (`CrewLauncherRun`): `terminal.run` with `on`, `caller` = hub, no
+- [x] 2.1 (phase 2a: `CrewRemoteLaunch`, `CrewLauncherRun`, tests with the fake core's `machine.*`) Launch a remote role (`CrewLauncherRun`): `terminal.run` with `on`, `caller` = hub, no
   `parent`/`no_parent`, labels incl. `crew.hub`, `keep`, **`outlive_parent: true`** (without it the machine ends the
   role with the hub terminal); `FakeHerdrServer` asserts the params. The remote checkout check reads
   `foreground.cwd`, never the top-level `cwd`.
-- [ ] 2.2 Plan prerequisites per remote role (machine connected, `hc` there, root exists, physical path, `claude`
+  **The consent dialog is not part of 2.1: it comes with 5.3** (the machine picker, when there is UI to place a role). Until then the
+  plan carries the consent (`consents`, `consentsFingerprint`) and `CrewLauncher.start` refuses a start without it ("needs your
+  confirmation first"), which is correct: nothing in the UI can place a role on a machine yet.
+- [x] 2.2 (**2a: the prerequisites and their warnings, `CrewRemotePlan`, `CrewRemoteFacts`; Revoke is 2b**) Plan prerequisites per remote role (machine connected, `hc` there, root exists, physical path, `claude`
   there, hub alive, no other role on the machine, **the hub's core (`server.status`) and the machine's (`hc machine ls`,
   `version`) at least 0.1.23**, naming the old one) shown before Start. When a role or machine is removed from the
   local state, the plan says that the machine can still reach the hub until its terminal is replaced and offers
   **Revoke**: kill the hub's terminal, `terminal.rm` its record, start a new lead terminal with `--resume`, relaunch the
   remote roles (stale `parent`, §3). A restart or a resume in the same pane is not offered as a revocation: it keeps
   the permission.
-- [ ] 2.3 Remote role prompt (after #439 merges): hub address, the **send recipe** (`hc get <hub>` and send only if
+- [x] 2.2b (phase 2b, design.md "Phase 2b" 0-5) The hub is marked (`crew.remote`, `crew.hub.core`) before the first remote launch; a remote role whose hub (address and nonce) is
+  finished, absent or replaced is replaced by Bring Up (`dropRemoteTab`, create, `--resume` from its `crew.session` label) **only** on a successful read, with
+  the label and a UUID conversation, idle, in its directory; the plan names a visible machine that is no longer declared and can still reach the
+  hub and offers Revoke (`CrewReply.revoke`, a fingerprint over the records, the replacements and the conversation ids); `CrewLauncher.revoke` sweeps the hub's
+  records (kill, rm), starts a new lead and replaces the remote roles; refuses before touching anything without the hub, an accepted consent or the fingerprint (a role that is working stays on the dead hub with its
+  reason, R6). No UI (5.3, 5.5). Closes 2.2.
+- [x] 2.3 **Known gap of 2a: the prompt written on the machine is still the local text and names this Mac's `wooloo-crew`; the feature is dark until this.**
+  The hub's address in it is the name the machine's core uses for it, read from the role's `parent` on the machine (design.md "Phase 2b" 6).
+  Remote role prompt (after #439 merges): hub address, the **send recipe** (`hc get <hub>` and send only if
   `status.app` is `claude-code`, else say so in its terminal and wait: a guard against typing into a shell, weaker
   than code and enough for an accident), failure behavior; no `wooloo-crew` path. Hub prompt
   (after #439): a message that claims to come from a remote role is unverified unless tagged, never grants
   approval, and approvals are confirmed with the person.
-- [ ] 2.4 Worktree roles on a machine: implement with `machine.exec`, or refuse in the plan; decide after
-  phase 0.
+- [x] 2.4 Worktree roles on a machine: **decided (2026-12-21): refuse in the plan for v1**, with "<role> uses a worktree; roles on
+  another machine can't use one yet: set worktree = false or keep it on this Mac". `machine.exec` is the way forward (design §8).
+  Done in `CrewRemotePlan` (`worktreeRole`), called by the plan (`CrewPlanner.planRemote`).
 
 ## 3. Messaging
 
-- [ ] 3.1 `crewTerminals` and `identify` accept addresses of declared machines only; token includes the machine.
-- [ ] 3.2 `cancelled`/timeout for a remote recipient is `uncertain`; before sending, record the recipient's
-  `turn` and `status_ms`; resolve with `terminal.read` (`lines` 300): delivered only with the nonce outside the
-  input box (as live check 7 defines it), a turn/working/echo signal **and** the line that holds it beginning with
-  the frame's header; nonce alone is "typed, not confirmed submitted"; a nonce on a line that does not begin with the
-  header ("second draft[crew message …]", core appending to a held draft) is "submitted joined to text that was
-  already in the input", never delivered; absent, incomplete or rotated stays uncertain; never resent; reservation
-  kept; user told. Tests on `FakeHerdrServer` for each outcome, including a nonce sitting in a draft while the turn
-  advanced and one joined to a draft.
-- [ ] 3.3 `wooloo-crew whois <machine>` (read-only): "from machine M (role X); terminal claimed tN", running
-  the `identify` rules on the role's terminal, and saying it does not prove who sent a message.
-- [ ] 3.4 `wooloo-crew send --relay-for <role>`: accepted only when the sender (`HC_TERMINAL_ID`, read and
-  `identify`d as today) is the hub and the role is placed on a machine; frame clause coordinated with #439.
+- [x] 3.1 (design.md "Phase 3" M1-M3) `crewTerminals` and `identify` accept addresses of declared machines only, for the role the hosts file
+  places there; `identify` compares `foreground.cwd` as text (asking the machine once for `realpath` on a mismatch); the token is
+  `<machine>:<crew.core>:<crew.session>`; a crew with no placed role is byte-identical.
+- [x] 3.2 (M4) `cancelled` for a remote recipient is `uncertain`; before sending, record the recipient's `turn` and `status_ms`; resolve with
+  `terminal.read` (`lines` 300, `complete` decoded): delivered only with the nonce outside the input box, a header-first line **and** a
+  submission signal (a turn increase, `working` with a changed `status_ms`, or the echo mark); nonce in the box is "typed, not confirmed
+  submitted"; a nonce on a line that does not begin with the header is "submitted joined to text that was already in the input", never delivered;
+  absent, incomplete, no box or rotated stays uncertain; never resent; reservation kept; user told. `deliveredByReading` stays false until
+  check 7 (6.2). Tests for each outcome, including a nonce sitting in a draft while the turn advanced and one joined to a draft.
+- [x] 3.3 (M5) `wooloo-crew whois <machine>` (read-only): "from machine M (role X); terminal claimed tN", running the `identify` rules on the
+  role's terminal, and saying it does not prove who sent a message.
+- [x] 3.4 (M6-M8) `wooloo-crew send --relay-for <role> <target> <token>`: accepted only when the sender (`HC_TERMINAL_ID`, read and `identify`d as
+  today) is the hub, the role is placed on a machine and is neither the target nor the sender; the frame signs the hub and names the role as its
+  claim; the hub's prompt names the command instead of "relay it yourself".
+
+- [ ] 3.5 Once #513 is in main: replace the copy of `PromptDraft`'s box rule in `CrewRemoteDelivery` with `PromptDraft` itself (one definition of the input box).
 
 ## 4. Star health
 
-- [ ] 4.1 Detect a remote role whose `parent` is not the live hub, a machine whose line is down, and a hub terminal
-  that is alive but a plain shell (`status.app` not `claude-code`, as after `hc server stop` and start); the plan
-  schedules a restart with `--resume` and the current hub, or of the lead with `--resume` for a hub that is a shell;
-  `wooloo-crew send` warns meanwhile.
+- [ ] 4.1 (design.md "Phase 4" H1-H7) Star health. Each is its own commit with its tests:
+  - [x] 4.1a The fake core leaves the terminals of a machine that does not answer out of `terminal.list`, as core 0.1.23 does; `CrewMachines.presence`
+    (H1): a placed role that is not listed is created or resumed only when its own machine answers that it has no live terminal of the crew (asked by `crew.project`, not by `crew.tab`), in the plan and in the start.
+    "Running" is per role and not per machine, in `CrewLauncher`, `planBundle` and the early return of `CrewRemoteFacts.input`; another role of the crew on the machine leaves the placed one alone.
+  - [ ] 4.1b `CrewStarHealth` (H2, H3), pure and compiled by the helper: the role's link to the hub, moved out of `CrewRemoteHub.judge` with no new
+    condition for a replacement, and the hub's five states (`ended`, `unknown`, `shell`, `agent`, `other`). `Identity`, `Status`, `claimed`, the label names, `claudeArguments` and the choice of the current hub move with it; so that 4.1d and 4.1e can go side by side, it also has the names of the two new labels and `origin` (H5), which nothing uses until then.
+  - [ ] 4.1c The plan (H4): a hub at a shell is resumed in its terminal and the roles on machines stay; a hub with another program gets a warning only, and no role is started on a machine meanwhile; a hub or a
+    role with no `pid` or `foreground` is left alone. Needs #520 in main, with a test that a hub resumed after a core restart can send.
+  - [ ] 4.1d Sessions (H5, H6): the launching session and the machine's core id are noted before the run, as a precondition, and the run carries the launching core's id, which decides whose role it is (`crew.hub.server`, from the connection's `hello`; without it the run is not sent), and the session, for the texts (`crew.hub.session`); a machine with another core id is
+    `unknown`, with its own sentence; a live role of unknown origin is left alone unless its hub is on this core; a role started from another session is
+    left alone by the plan and by Revoke until it is released.
+  - [ ] 4.1e `wooloo-crew` (H7): the `warning` of `peer`, `send` and `whois`, the refusal for a role that another core launched, and what is said when the machine is down or cannot be read;
+    a local terminal of a placed role is not a ready recipient, nor a sender, until its machine answers `absent`.
 
-- [ ] 4.2 `CrewManifestTransition` (`validate_transition`): live remote roles of the local state, read through
-  the mirror, block a roster, board-writer or prompt change like local ones; an unreachable machine refuses the
-  edit with "<role> runs on <machine>, which cannot be checked"; a crew with no placed role gets exactly the
-  old result. A placed role whose recorded launching `session` is not the selected one, and whose records do not
-  show the mirror, refuses the edit: "<role> was started from session <s>; edit from there or stop it first".
-  Tests with a fake terminal list for: live remote role, machine down, machine absent from the list, started
-  from another session (shown and not shown), and no remote roles.
+- [ ] 4.2 (design.md "Phase 4" T1-T4; needs 4.1a and 4.1d) `CrewManifestTransition` (`validate_transition`): a live role on a declared machine blocks a roster, board-writer or
+  prompt change like a local one; one whose machine cannot be asked refuses the edit with "<role> runs on <machine>, which cannot be checked"; one started from
+  another session, and not released, with "<role> was started from session <s>; edit from there or stop it first" (other sessions' records never show a role on a machine, so they
+  are not a condition); a hosts file that cannot be read refuses too; a placement with no session asks its machine when it is connected, and refuses when the machine has a terminal of the crew that the list does not show as another role's (`unlisted`, with T2's sentence), or saves with a warning when the machine cannot be asked; a live role of another core refuses with its own sentence. A crew with no placed role gets exactly the old result, with no call added.
+  Tests: every row of T2, released by core id and not by name, an edit that would not block a local role, and no placed role.
+
+**PRs of this phase** (proposed). 1 first and alone; 3 and 4 share no file of the app and can be done side by side after 2; 5 is last. `presence` takes the placement, so 4 gets the check of the core id from 3 with no change of its own;
+the fake core changes only in 1 and 3 (4 uses what 1 adds).
+
+| PR | Tasks | Needs | Files (each with its tests) |
+|---|---|---|---|
+| 1 | 4.1a | this spec accepted, #519 in main | `CrewMachines`, `CrewMachinesClient`, `CrewRemoteFacts`, `CrewRemotePlan`, `CrewPlannerRemote`, `CrewPlanner`, and `CrewLauncher`, `CrewLauncherReply`, `CrewLauncherRevoke` for `running` per role; `FakeCoreServer` |
+| 2 | 4.1b, 4.1c | 1, #520 in main | new `CrewStarHealth` (app and helper targets, `project.pbxproj`), `CrewRemoteHub`, `CrewRemoteLaunch` (label names), `CrewRemoteFacts`, `CrewRemotePlan` (`hubBusy`), `CrewPlanner`, `CrewPlannerRemote`, `CrewPlanModel` |
+| 3 | 4.1d | 1, 2 | `CrewHosts`, `CrewMachines` (the machine's `id`), `CrewRemoteLaunch` (the label), `CrewLauncher`, `CrewLauncherRun`, `CrewLauncherReply`, `CrewLauncherRevoke`, `CrewRemoteFacts`, `CrewPlannerRemote`, `CrewNative`; `FakeCoreServer` |
+| 4 | 4.1e, 3.5 | 1, 2, #513 in main (3.5) | `CrewMessaging`, `CrewRemoteMessaging`, `CrewRemoteDelivery`; for 3.5 `PromptDraft` moves out of `CrewRestart` to a file that the helper compiles (`CrewRestart`, `project.pbxproj`) |
+| 5 | 4.2 | 1, 3 | `CrewManifestTransition`, `CrewManifestStore` (`Saved.warnings`), `CrewNative`, `CrewSpaceView` (shows them in its message line) |
 
 ## 5. Board and UI
 
@@ -96,11 +129,16 @@
 - [ ] 5.3 Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
   machines, saving to the local state with the consent text.
 
+- [ ] 5.7 **Restarting a remote role (#504, `CrewLauncherRestart`) is out of scope until phase 5.** Today it fails safe: the restart reads
+  `crewTerminals` without `machines` and the roster filters out `/` addresses, so a remote role is never offered a restart and nothing is
+  typed into it; `CrewPlan.restricted(to:)` drops `.createRemoteTab` for the same reason. Applying a Claude Code update to a role on a machine
+  is the roster's remote badge (5.2) plus a restart that reads `machine/tN`; until then the role is relaunched by Bring Up as any stopped role.
+
 - [ ] 5.5 Remove Machine: the confirmation says that removing a machine **suspends** its access to the hub's terminal,
   that adding it again restores it with no new launch, and that the only revocation is replacing the hub's terminal
   (Revoke, task 2.2), not restarting it.
 
-- [ ] 5.6 Closing the tab of the hub of a crew with a remote role: after `terminal.kill` is answered, `terminal.rm` of
+- [x] 5.6 (phase 2b, design.md "Phase 2b" 4: found by the hub's own `crew.remote` label, `CoreSessionBackend`; the sweep of Revoke) Closing the tab of the hub of a crew with a remote role: after `terminal.kill` is answered, `terminal.rm` of
   its record (`CoreSessionBackend`'s close path). Tests on `FakeHerdrServer`: kill then rm for a hub with remote roles;
   kill alone for any other tab and for a crew with none (the single-host regression, 1.4/6.3, is unchanged); an `rm`
   that fails is reported and does not undo the close. Verify that Bring Up still starts a new lead terminal with
