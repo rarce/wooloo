@@ -46,12 +46,7 @@ extension CrewPlanner {
                                              roles: manifest.roles.map { CrewRemotePlan.Role(name: $0.name, worktree: $0.worktree) })
         let hubs = liveHubs(in: terminals, crew: crew, hubRole: hubRole)
         if revoking { terminals.removeAll { terminal in hubs.contains { $0.address == terminal.address } } }
-        // What a machine's terminal says of the hub, finished ones too (they show that a machine had access), is read only when the crew
-        // has a machine in play, so that a crew without one asks nothing more than it did.
-        var seen = terminals
-        if !hosts.isEmpty || terminals.contains(where: { $0.address.contains("/") && crewOf($0, is: crew) && CrewRemoteHub.claimed(by: $0.labels) != nil }) {
-            seen += CrewPlanTerminal.finishedOnMachines(on: connection, crew: crew)
-        }
+        let seen = withFinished(terminals, hosts: hosts, crew: crew, on: connection)
         let unreached = Set(terminals.filter(\.unread).compactMap { machine(of: $0.address) })
         let here = CrewRemotePlan.Here(core: connection.hello?.core.id ?? "", session: session)
         var remote: CrewRemotePlan.Input?
@@ -67,6 +62,16 @@ extension CrewPlanner {
         }
         return Bundle(manifest: manifest, text: text, preview: preview, crew: crew, hubRole: hubRole, hubs: hubs, seen: seen, hosts: hosts,
                       remote: remote, hostsUnreadable: unreadable, recorded: recorded)
+    }
+
+    /// `terminals` with the finished ones on machines, which show that a machine had access to the hub: a plan and its start both read them, or
+    /// their plans would differ. Read only when the crew has a machine in play, so that a crew without one asks nothing more than it did.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func withFinished(_ terminals: [CrewPlanTerminal], hosts: CrewHosts, crew: String, on connection: CoreConnection) -> [CrewPlanTerminal] {
+        guard !hosts.isEmpty || terminals.contains(where: {
+            $0.address.contains("/") && crewOf($0, is: crew) && CrewRemoteHub.claimed(by: $0.labels) != nil
+        }) else { return terminals }
+        return terminals + CrewPlanTerminal.finishedOnMachines(on: connection, crew: crew)
     }
 
     static func crewOf(_ terminal: CrewPlanTerminal, is id: String) -> Bool {
@@ -235,7 +240,7 @@ extension CrewLauncher {
         // With a hosts file that cannot be read the crew does not start again, so only what ends has to be what was confirmed.
         if dry.hostsUnreadable, !revocation.endsWhat(confirmed) {
             throw Failure("\(CrewHosts.file) cannot be read, and the hub is not the one you confirmed. Nothing was ended, so the machines can still reach the hub. "
-                + "Move it aside or fix it, then preview the Revoke again and confirm it.")
+                + "\(CrewHostsStore.Unreadable.advice) Then preview the Revoke again and confirm it.")
         }
         guard dry.hostsUnreadable || confirmed == revocation.fingerprint else {
             throw Failure("Revoking \(revocation.hubs.joined(separator: ", ")) needs your confirmation of what it will do: nothing was changed. Preview it again and confirm it.")

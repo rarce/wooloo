@@ -202,6 +202,23 @@ extension CrewPlanner {
         }
     }
 
+    /// Why nothing may be started for a role that core's list shows live on a machine where the hosts file does not place it: it was taken off, or
+    /// moved, while it ran there, or the file is gone, and a second one would open the same conversation. Nil for one that another core launched, which
+    /// is not this crew's. A machine that does not answer is not in the list, so this says nothing of it.
+    static func runsUndeclared(_ role: String, crew: String, in remote: CrewRemotePlan.Input) -> String? {
+        for terminal in remote.terminals {
+            guard terminal.state == "live", let machine = machine(of: terminal.address), remote.hosts.placement(on: machine)?.role != role,
+                  terminal.label("crew.tab").map({ CrewBoardText.same($0, role) }) == true, crewOf(terminal, is: crew) else { continue }
+            switch origin(of: terminal, hosts: remote.hosts, here: remote.here) {
+            case .here, .unsaid: break
+            case .anotherCore, .anotherSession: continue
+            }
+            return "\(role) still runs on \(machine) (\(terminal.address)), where \(CrewHosts.file) does not place it, so it is left as it is. "
+                + "Close it there, or place \(role) on \(machine) again"
+        }
+        return nil
+    }
+
     /// Why a role that is listed on its machine is not this session's to touch: another core or session launched it, or nothing says which did
     /// and its hub is not on this core. One such terminal is enough, whatever others the role has there. Nil when it may be judged by its hub.
     static func launchedElsewhere(_ role: String, crew: String, in remote: CrewRemotePlan.Input) -> String? {

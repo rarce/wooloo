@@ -3280,7 +3280,8 @@ extension CrewLauncherTests {
     }
 
     /// The words of a hosts file that is there and cannot be read.
-    private static let unreadable = "wooloo-crew-hosts.json cannot be read, so wooloo doesn't know which roles run on other machines. Move it aside or fix it."
+    private static let unreadable = "wooloo-crew-hosts.json cannot be read, so wooloo doesn't know which roles run on other machines. "
+        + "Fix it. Move it aside only if no role runs on another machine: wooloo would start them all on this Mac."
 
     /// A broken file is not "no role runs on a machine": the plan and the start refuse, instead of starting here the conversation that runs there.
     func testAHostsFileThatCannotBeReadStopsThePlanAndTheStart() throws {
@@ -3300,6 +3301,51 @@ extension CrewLauncherTests {
         edit(h, to: was)
         _ = try startRemote(h, try planAgain(h))
         XCTAssertEqual(h.terminals().filter { $0.labels["crew.tab"] == "fx-dev" && $0.state == "live" }.map { String($0.address.prefix(10)) }, ["build-box/"])
+    }
+
+    /// A role that runs on a machine where the file does not place it (it is gone, or names another machine) is not started a second time. Closing it
+    /// there, or placing it there again, is the way on.
+    func testARoleThatStillRunsWhereTheFileDoesNotPlaceItIsLeftAlone() throws {
+        let moved = try CrewHosts().placing(role: "fx-dev", on: "other-box", root: "/home/ci/wooloo").encode()
+        for (name, text) in [("no file", nil), ("another machine", moved)] as [(String, String?)] {
+            for hubEnded in [true, false] {
+                for placedAgain in [true, false] {
+                    let what = "\(name), hub ended \(hubEnded), placed again \(placedAgain)"
+                    let h = try remoteStarted()
+                    h.core.update { $0.machines.append(["name": "other-box", "state": "connected", "version": "0.1.23"]) }
+                    let was = try String(contentsOfFile: h.common + "/" + CrewHosts.file, encoding: .utf8)
+                    let session = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+                    h.screen("fx-dev", Self.emptyPrompt)
+                    if hubEnded { _ = try h.connection.call("terminal.kill", ["terminal": "t1"], as: CrewLauncher.Accepted.self) }
+                    edit(h, to: text)
+                    let plan = try planAgain(h)
+                    let why = "fx-dev still runs on build-box (build-box/t2), where wooloo-crew-hosts.json does not place it, so it is left as it is. "
+                        + "Close it there, or place fx-dev on build-box again"
+                    XCTAssertEqual(plan.actions.map(\.action), [hubEnded ? "resume" : "running", "skip"], what)
+                    XCTAssertTrue(plan.warnings.contains(why), "\(what): \(plan.warnings)")
+                    _ = try startRemote(h, plan)
+                    func live() -> [String] { h.terminals().filter { $0.labels["crew.tab"] == "fx-dev" && $0.state == "live" }.map(\.address) }
+                    XCTAssertEqual(live(), ["build-box/t2"], what)
+
+                    if placedAgain { edit(h, to: was) } else {
+                        _ = try h.connection.call("terminal.kill", ["terminal": "build-box/t2"], as: CrewLauncher.Accepted.self)
+                    }
+                    _ = try startRemote(h, try planAgain(h))
+                    let after = h.terminals().filter { $0.labels["crew.tab"] == "fx-dev" && $0.state == "live" }
+                    XCTAssertEqual(after.map { $0.labels["crew.session"] }, [session], what)
+                    let there = placedAgain ? "build-box" : name == "no file" ? nil : "other-box"
+                    XCTAssertEqual(after.first.flatMap { CrewPlanner.machine(of: $0.address) }, there, what)
+                }
+            }
+        }
+    }
+
+    /// One that another core launched is not this crew's to wait for: with no file, the role starts here as before.
+    func testARoleOfAnotherCoreThatNoFilePlacesStopsNothing() throws {
+        let h = try remoteStarted()
+        relabel(h, "build-box/t2", ["crew.hub.server": "another-core"])
+        edit(h, to: nil)
+        XCTAssertEqual(try planAgain(h).actions.map(\.action).last?.hasPrefix("resume"), true)
     }
 
     /// A Revoke is there to cut access: it ends the hub it was confirmed for whenever the file broke, and starts nothing, since a role of a machine
@@ -3655,10 +3701,19 @@ extension CrewLauncherTests {
             try closeTheHub(h)
             answer(h)
             let plan = try planAgain(h)
+            // What the tab was labelled with is no conversation: none is recorded as it ends, or a later start would resume nothing.
+            let recorded = Locked<[String?]>([])
+            let sessions = h.common + "/" + CrewPlanSessions.file
+            h.core.update { $0.onCall = { method, params in
+                if method == "terminal.rm", params["terminal"] as? String == "build-box/t2" {
+                    recorded.withValue { $0.append(CrewPlanSessions.read(path: sessions)["fx-dev"]?.session) }
+                }
+            } }
             XCTAssertEqual(plan.actions.last?.action, "create", "\(plan.warnings)")
             XCTAssertTrue(plan.steps?.contains { $0.hasPrefix("replace fx-dev on build-box (build-box/t2): ") && $0.hasSuffix("; start a new conversation") } == true,
                           "\(plan.steps ?? [])")
             let reply = try startRemote(h, plan)
+            XCTAssertEqual(recorded.withValue { $0 }, [nil])
             XCTAssertFalse(reply.warnings.contains { $0.contains("fx-dev") }, "\(reply.warnings)")
             XCTAssertNil(h.terminals().first { $0.address == "build-box/t2" })
             XCTAssertEqual(remoteRuns(h), 2)
@@ -3814,6 +3869,8 @@ extension CrewLauncherTests {
         h.core.update { $0.onCall = { method, params in
             if method == "terminal.kill", params["terminal"] as? String == "t1" {
                 try? moved.encode().write(toFile: file, atomically: true, encoding: .utf8)
+                // Stopped where it ran: while it runs there nothing is started elsewhere.
+                h.core.terminals.removeAll { $0.address == "build-box/t2" }
             }
         } }
         XCTAssertThrowsError(try revoke(h, confirmed: revocation.fingerprint)) {

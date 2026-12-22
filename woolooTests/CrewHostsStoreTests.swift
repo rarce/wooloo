@@ -133,7 +133,7 @@ final class CrewHostsStoreTests: XCTestCase {
             try text.write(toFile: path, atomically: true, encoding: .utf8)
             XCTAssertThrowsError(try CrewHostsStore.update(commonDirectory: directory, place("dev", on: "box", root: "/x")), text) {
                 XCTAssertEqual(($0 as? CrewPlanSessions.WriteFailure)?.message,
-                               "wooloo-crew-hosts.json cannot be read; move it aside or fix it")
+                               "wooloo-crew-hosts.json cannot be read. \(CrewHostsStore.Unreadable.advice)")
             }
             XCTAssertEqual(FileManager.default.contents(atPath: path), Data(text.utf8), "the file is unchanged")
             XCTAssertEqual(CrewHostsStore.read(path: path), CrewHosts(), "reading still counts it as absent")

@@ -201,6 +201,13 @@ enum CrewPlanner {
         let ambiguous = severalHubs.count > 1 ? "more than one terminal is the hub (\(severalHubs.joined(separator: ", "))); its role is left as it is" : nil
         if let ambiguous { plan.steps.append(.warn("roles on machines: " + ambiguous)) }
         let front = hubFront(crew: crew, hubRole: hubRole, in: remote)
+        // A second one of a role that runs where the file does not place it is not started, here nor on another machine.
+        func leftUndeclared(_ role: String) -> Bool {
+            guard let known, let why = runsUndeclared(role, crew: crew, in: known) else { return false }
+            plan.verdicts.append((role, .leaveAlone(why)))
+            plan.steps.append(.warn(why))
+            return true
+        }
         for role in manifest.roles {
             // What is in front of the hub decides it before what the state reads as an agent does: another program is none.
             if let front, front.role == role.name, let left = front.leftAlone {
@@ -236,6 +243,7 @@ enum CrewPlanner {
                     plan.steps.append(.warn("\(role.name): \(why)"))
                     continue
                 case .replace(let replacement):
+                    if leftUndeclared(role.name) { continue }
                     if let why = remoteRefusal(role.name, crew: crew, in: remote) {
                         plan.verdicts.append((role.name, .leaveAlone(why)))
                         plan.steps.append(.warn(why))
@@ -257,6 +265,7 @@ enum CrewPlanner {
                     plan.verdicts.append((role.name, .occupied(describe(agent))))
                     warnAgentMismatch(&plan.steps, role: role, agent: agent)
                     warnPromptChanged(manifest, role, running: agent, state: state, environment: e, into: &plan)
+                } else if leftUndeclared(role.name) {
                 } else if let machine = remote?.hosts.machine(of: role.name), remote?.unreachable.contains(machine) == true {
                     // Its record could not be read, so nothing in the list says whether anything runs there: nothing is planned.
                     let why = "\(machine) could not be reached; its role is left as it is"
@@ -281,6 +290,7 @@ enum CrewPlanner {
                 }
                 continue
             }
+            if leftUndeclared(role.name) { continue }
             // A machine holds one role of a crew: another one that still runs there is said before anything else, and then a session that
             // launched the role and has not released it.
             if let remote, let machine = remote.hosts.machine(of: role.name),

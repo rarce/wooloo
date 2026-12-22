@@ -769,7 +769,8 @@ final class CrewPlannerTests: XCTestCase {
         }
     }
 
-    /// A role taken off its machine whose terminal is still there gives the plan something to read of machines, and no placed role.
+    /// A role taken off its machine whose terminal is still there gives the plan something to read of machines, and no placed role: the lead is planned
+    /// as without it, and the role is not started a second time.
     func testACrewWhoseLastRoleWasTakenOffItsMachinePlansItsLeadAsItDid() throws {
         let (_, crew, text, manifest) = try base()
         for front in [vim, nil, shell] {
@@ -783,9 +784,12 @@ final class CrewPlannerTests: XCTestCase {
                                                       facts: .init(machines: nil, hubVersion: nil, hub: .absent),
                                                       terminals: [lead, left])
             let after = try preview(manifest, text: text, [lead, left], environment: environment)
-            XCTAssertEqual(after.plan.verdicts.map(\.verdict), before.plan.verdicts.map(\.verdict))
-            // It says only that the machine can still reach the hub, as it did.
-            XCTAssertEqual(after.plan.steps.filter { $0.warning?.contains("can still reach") != true }, before.plan.steps)
+            XCTAssertEqual(after.plan.verdicts.first?.verdict, before.plan.verdicts.first?.verdict)
+            XCTAssertEqual(after.actions.last?.action, "skip")
+            func ofTheLead(_ plan: CrewPlan) -> [String] { plan.steps.map(\.text).filter { $0.contains("fx-lead") && !$0.contains("can still reach") } }
+            XCTAssertEqual(ofTheLead(after.plan), ofTheLead(before.plan))
+            XCTAssertTrue(after.warnings.contains { $0.hasPrefix("fx-dev still runs on build-box (build-box/t2)") }, "\(after.warnings)")
+            XCTAssertFalse(after.plan.steps.contains { $0.warning == nil && $0.text.contains("fx-dev") }, "\(after.plan.steps.map(\.text))")
         }
     }
 
@@ -880,6 +884,26 @@ final class CrewPlannerTests: XCTestCase {
                                        environment: try remoteEnvironment(terminals: [running, old, other, elsewhere]))
         XCTAssertEqual(result.plan.strays, ["old-box"])
         XCTAssertEqual(result.warnings.filter { $0.contains("can still reach") }, ["old-box can still reach fx-lead until its terminal is replaced; Revoke ends it"])
+    }
+
+    /// Neither the stopped tab a role has here nor its terminal on the machine where it is placed is touched while it runs on a third one.
+    func testARoleThatRunsWhereItIsNotPlacedIsNeitherResumedInItsTabNorReplaced() throws {
+        let (_, crew, text, manifest) = try base()
+        let hub = terminal("t1", tab: "fx-lead", role: "fx-lead", session: lead, crew: crew, front: true, name: "fx-lead")
+        let stray = terminal("old-box/t5", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew, front: true, name: "fx-dev", hub: "t1")
+        let here = terminal("t3", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew)
+        let orphan = terminal("build-box/t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew, hub: "t7", cwd: "/home/ci/wooloo")
+        for (other, hosts) in [(here, CrewHosts()), (orphan, nil)] as [(CrewPlanTerminal, CrewHosts?)] {
+            for runsThere in [true, false] {
+                let terminals = [hub, other] + (runsThere ? [stray] : [])
+                var environment = try remoteEnvironment(terminals: terminals, hubs: ["t1": .live(core: nil), "t7": .gone])
+                if let hosts { environment.remote?.hosts = hosts }
+                let result = try remotePreview(manifest, text: text, terminals, environment: environment)
+                XCTAssertEqual(result.actions.last?.action, runsThere ? "skip" : "resume", "\(other.address) \(runsThere): \(result.warnings)")
+                XCTAssertEqual(result.warnings.contains { $0.hasPrefix("fx-dev still runs on old-box (old-box/t5)") }, runsThere, "\(result.warnings)")
+                XCTAssertEqual(result.plan.steps.contains { $0.warning == nil && $0.text.contains("fx-dev") }, !runsThere, "\(result.plan.steps.map(\.text))")
+            }
+        }
     }
 
     func testSeveralLiveHubsLeaveTheRolesOnMachinesAloneAndSayWhy() throws {

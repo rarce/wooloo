@@ -13,9 +13,9 @@ import Foundation
 enum CrewHostsStore {
     /// The file is there and cannot be read, which is not "no role runs on a machine": what would start here may be running there.
     struct Unreadable: LocalizedError, Equatable {
-        var errorDescription: String? {
-            "\(CrewHosts.file) cannot be read, so wooloo doesn't know which roles run on other machines. Move it aside or fix it."
-        }
+        /// Moving it aside is no equal choice: a role on a machine that does not answer now is in no list, and would start here too.
+        static let advice = "Fix it. Move it aside only if no role runs on another machine: wooloo would start them all on this Mac."
+        var errorDescription: String? { "\(CrewHosts.file) cannot be read, so wooloo doesn't know which roles run on other machines. \(Self.advice)" }
     }
 
     /// The hosts of the project at `root` for what may start a role: absent when there is no file, and refused (`Unreadable`) when it cannot be read.
@@ -65,7 +65,7 @@ enum CrewHostsStore {
         case .missing: held = CrewHosts()
         case .hosts(let hosts): held = hosts
         case .unreadable:
-            throw CrewPlanSessions.WriteFailure(message: "\(CrewHosts.file) cannot be read; move it aside or fix it")
+            throw CrewPlanSessions.WriteFailure(message: "\(CrewHosts.file) cannot be read. \(Unreadable.advice)")
         }
         let next = try change(held)
         guard next != held else { return held }

@@ -118,6 +118,7 @@ enum CrewLauncher {
         let machines = Set(hosts.machines.keys)
         let remoteAcceptance = hostsAcceptance ?? .files(in: CrewHostsAcceptance.directory(in: runtimeRoot))
         let terminals = try CrewPlanTerminal.read(on: connection, crew: crew, machines: machines)
+        let seen = CrewPlanner.withFinished(terminals, hosts: hosts, crew: crew, on: connection)
         let unreached = Set(terminals.filter(\.unread).compactMap { CrewPlanner.machine(of: $0.address) })
         // What another core or session launched on a machine is not this crew's: only what the plan is told of machines includes it.
         let here = CrewRemotePlan.Here(core: connection.hello?.core.id ?? "", session: session)
@@ -130,7 +131,7 @@ enum CrewLauncher {
                 var environment = try CrewPlanInputs.environment(for: manifest, host: tools.host, freshRoles: freshRoles)
                 claude = environment.claude
                 environment.remote = CrewRemoteFacts.input(hosts: hosts, crew: crew, here: here, on: connection, unreachable: unreached,
-                                                           terminals: terminals, acceptance: remoteAcceptance)
+                                                           terminals: seen, acceptance: remoteAcceptance)
                 remoteInput = environment.remote
                 return environment
             }

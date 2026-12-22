@@ -94,7 +94,11 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    conversation is recorded before the old terminal ends, so the next start resumes it. A Revoke compares the file with what was confirmed once it has the lock, before it ends the hub, and its refusal says that
    the machines can still reach the hub. **A hosts file that is there and cannot be read is not "no role on a machine"**: a plan and a start refuse (`CrewHostsStore.readable`), because
    a role of a machine would start on this Mac under the conversation that runs there. A Revoke still ends the hub that was confirmed (its fingerprint says apart what ends) and starts
-   nothing: the lead's prompt says where the roles run, which is not known. The next Bring Up does the rest. What a stopped start says is up counts this session's roles on machines, each asked for by its address with a short limit; one that cannot be read is named as such. The other parts of 4.1 (machine line down, a hub that is a
+   nothing: the lead's prompt says where the roles run, which is not known. The next Bring Up does the rest. The words advise to fix the file, and to move it aside only
+   if no role runs on another machine: a role on a machine that does not answer is in no list. **One that core's list shows live on a machine where the file does not place it** (it was
+   taken off or moved while it ran, or the file is gone) is left alone, and no second one is started here or elsewhere (`runsUndeclared`): the plan says to close it there or to place
+   it there again (H6: placing it again starts with no session and no core, and it is found live by the list). One of another core does not count. A plan and its start both read the
+   finished terminals on machines, or a role that was moved and closed would leave them unequal for good. What a stopped start says is up counts this session's roles on machines, each asked for by its address with a short limit; one that cannot be read is named as such. The other parts of 4.1 (machine line down, a hub that is a
    shell, the `wooloo-crew send` warning) stay in phase 4.
 3. **Revoke = replace the hub's terminals, then Bring Up.** `CrewLauncher.revoke(...)`: **sweep** (R5) every record on the hub's core that may hold
    the grant of a machine: the live hub (kill, then `rm`) and every finished record with this crew's `crew.project` that carries the hub mark

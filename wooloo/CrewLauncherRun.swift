@@ -980,7 +980,7 @@ extension CrewLauncher.Run {
         switch CrewHostsStore.load(path: CrewBoardPath.join(commonDirectory, CrewHosts.file)) {
         case .hosts(let hosts): held = hosts
         case .missing: held = CrewHosts()
-        case .unreadable: throw CrewLauncher.Failure("\(CrewHosts.file) cannot be read any more, so the start stopped. Move it aside or fix it, and preview the crew again")
+        case .unreadable: throw CrewLauncher.Failure("\(CrewHosts.file) cannot be read any more, so the start stopped. \(CrewHostsStore.Unreadable.advice)")
         }
         // The hub's role too, whose tab may be made already: the others call it back.
         if let changed = remote.hosts.firstChange(in: held, of: roles + [remote.hub].compactMap { $0 }) {
