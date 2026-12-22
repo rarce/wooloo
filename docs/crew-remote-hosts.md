@@ -187,7 +187,8 @@ A remote role's way back dies when the hub terminal is replaced. Decision, in th
    `hc send` reaches an agent again; the grant (`afar`) and the address are unchanged.
 4. **Refusal until then.** `wooloo-crew send` to a role marked "cannot reach the hub" still delivers (the
    lead→role direction does not depend on the way back) but adds a warning that the role's replies will not
-   arrive. The role's prompt (§7) tells it to say in its own terminal when `hc send <hub>` fails and wait.
+   arrive, and where to read its answer (`warning` in the reply, and on stderr). It sends nothing to a role that another core launched, to
+   one that this core does not list on its machine, or to a local terminal of a placed role whose machine did not say that the role is not there. The role's prompt (§7) tells it to say in its own terminal when `hc send <hub>` fails and wait.
 
 ## 4. Where placement is kept
 

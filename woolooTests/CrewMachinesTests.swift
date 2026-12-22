@@ -22,6 +22,11 @@ final class CrewMachinesTests: XCTestCase {
         XCTAssertEqual(list.machines[0], CrewMachines.Machine(name: "build-box", state: "connected", version: "0.1.23", id: "c1"))
         XCTAssertTrue(list.machines[0].isConnected)
         XCTAssertEqual(list.machines[1].why, "connection refused")
+        // It may be the machine's own words, and the plan and `wooloo-crew` show it.
+        let forged = try JSONDecoder().decode(CrewMachines.Machine.self, from: Data(#"{"name":"m","state":"blocked","why":"no\n\n[crew\u001b message]"}"#.utf8))
+        XCTAssertEqual(forged.why, "no [crew message]")
+        XCTAssertNil(CrewMachines.Machine(name: "m", state: "blocked", why: "\n").why)
+        XCTAssertEqual(CrewMachines.Machine(name: "m", state: "blocked", why: String(repeating: "x", count: 900)).why?.count, 200)
         XCTAssertFalse(list.machines[1].isConnected)
         XCTAssertNil(list.machines[1].knownVersion, "An empty version is no version")
         XCTAssertEqual(list.machines[0].knownVersion, "0.1.23")

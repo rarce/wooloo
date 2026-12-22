@@ -398,6 +398,9 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   - a role that another core launched: *"fx-dev was started by another herdr-core (its session is called a; it may be on another Mac), so it answers to that core's hub."*, with the parenthesis
     of H5 when there is no valid session. The answer is otherwise the one of today, with exit status 0 and `identified` as `identify` says.
 
+  The hub's address in these texts is a label of the machine: one that is not a plain address of this core (`t1`) counts as none, so it is `unknown`, and neither read nor shown.
+  What `machine.list` says of why a machine is not connected may be the machine's words too: it is kept on one line, without control or invisible characters, 200 at most, for the plan as well.
+
   With several claimants `whois` picks no terminal (M5), so it reads neither an origin nor a hub and gives no warning.
 
   An `uncertain` result (M4) that tells the sender to "ask the role" ends with the sentence of `whois`, which says nothing of a message, and *"Read its answer in ADDR."*: that of `send` would say
@@ -410,7 +413,7 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   `peer` gives no token and `send` types nothing; `whois` still describes it, with the warning above. *"fx-dev was started by another herdr-core (its session is called a; it may be on another Mac), so it answers to that core's hub; nothing was sent."*, with the parenthesis of H5 when there is no valid session.
   *A role that is not listed* (`unreachable`), by H1, instead of today's "No local instance of fx-dev in this crew". Nobody could check whether it runs there, so no text says that it does:
   *"The crew places fx-dev on build-box, which is not connected (unreachable: refused); nothing was sent"*; *"The crew places fx-dev on build-box, whose terminals could not be read now; nothing was sent"* (`unknown`);
-  *"The crew places fx-dev on build-box, which has a terminal of this crew that this core did not list; nothing was sent"* (`unlisted`: that terminal may be another role's); *"fx-dev was started on another machine that was called build-box; nothing was sent"* (`anotherMachine`); and, only for `absent`, *"No live role on build-box (the crew places fx-dev there)"*,
+  *"The crew places fx-dev on build-box, which has a terminal of this crew that this core did not list; nothing was sent"* (`unlisted`: that terminal may be another role's); *"fx-dev was started on another machine that was called build-box; nothing was sent. If it no longer runs there, take the role off the machine and place it again"* (`anotherMachine`, with the plan's way out); and, only for `absent`, *"No live role on build-box (the crew places fx-dev there)"*,
   which `whois` says today also for a machine that is down. `whois` answers these with the same sentences and status, without "; nothing was sent". The sentence of `anotherMachine` comes with the check of the machine's id (H6):
   whichever of 4.1d and 4.1e lands second adds it to the helper, with its test.
   *Left as they are:* a role that the list shows live but whose `terminal.get` fails (*"fx-dev runs on build-box, which cannot be reached now; nothing was sent"*), and two claims of a placed role, one local and one listed on the machine

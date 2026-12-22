@@ -153,18 +153,30 @@ enum CrewStarHealth {
             guard let pid = record.pid, let front = record.frontPid else { return .unknown }
             if front == pid { return .shell }
             if record.app == "claude-code" || claudeArguments(record.argv) != nil { return .agent }
-            return .other(programName(record.argv?.first ?? record.name))
+            return .other(programName(record.argv?.first.flatMap { $0.isEmpty ? nil : $0 } ?? record.name))
         }
     }
 
-    /// The last component of a program's path as a sentence can show it: it is another terminal's text, so without control or invisible
-    /// characters and 40 at most.
+    /// The last component of a program's path as a sentence can show it (`shown`), 40 characters at most.
     static func programName(_ program: String?) -> String {
-        let last = ((program ?? "") as NSString).lastPathComponent
-        let hidden: Set<Unicode.GeneralCategory> = [.control, .format, .lineSeparator, .paragraphSeparator, .surrogate, .privateUse, .unassigned]
-        let clean = String(String.UnicodeScalarView(last.unicodeScalars.filter { !hidden.contains($0.properties.generalCategory) }))
-            .trimmingCharacters(in: .whitespaces)
-        return clean.isEmpty ? "another program" : String(clean.prefix(40))
+        let clean = shown(((program ?? "") as NSString).lastPathComponent, limit: 40)
+        return clean.isEmpty ? "another program" : clean
+    }
+
+    /// The text of another terminal or machine as a sentence can show it: on one line, without control or invisible characters, and `limit`
+    /// Unicode scalars at most, since one character may be made of any number of them.
+    static func shown(_ text: String, limit: Int) -> String {
+        let hidden: Set<Unicode.GeneralCategory> = [.control, .format, .surrogate, .privateUse, .unassigned]
+        var clean = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars where clean.count < limit {
+            if scalar.properties.isWhitespace {
+                if let last = clean.last, last != " " { clean.append(" ") }
+            } else if !hidden.contains(scalar.properties.generalCategory) {
+                clean.append(scalar)
+            }
+        }
+        if clean.last == " " { clean.removeLast() }
+        return String(clean)
     }
 
     /// The arguments of Claude after its program, nil when `argv` is not a Claude's. An npm install of Claude Code runs as `node …/bin/claude`.

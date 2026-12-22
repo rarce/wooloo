@@ -52,4 +52,143 @@ enum CrewRemoteMessaging {
         return "from machine \(machine) (role \(role)); terminal claimed \(claimed). This shows that the role runs on \(machine), not who sent a "
             + "message: \(limit)"
     }
+
+    // MARK: Whether a role can answer (`design.md`, "Phase 4", H7)
+
+    /// Why a role on a machine may not be able to answer the crew's hub.
+    enum Caution: Equatable, Sendable {
+        /// Its way to the hub is cut, and why.
+        case cannotReach(String)
+        case anotherSession(String)
+        case anotherCore(session: String?)
+        /// Its hub is there, with something other than Claude in front.
+        case hubNotClaude(hub: String, address: String, front: String)
+        /// Nothing says whether it reaches the hub.
+        case unknown
+    }
+
+    /// What one `terminal.get` of the hub a role names came to.
+    struct HubReading: Equatable, Sendable {
+        let status: CrewStarHealth.Status
+        let front: CrewStarHealth.Hub
+        /// Its `crew.tab`.
+        let role: String?
+    }
+
+    /// The hub a role's labels name, when its address is one of this core. The label is the machine's word, and the sentences show it: anything
+    /// that is not a plain local address counts as none.
+    static func claimedHub(by labels: [String: String]) -> CrewStarHealth.Identity? {
+        CrewStarHealth.claimed(by: labels).flatMap { hub in
+            hub.address.utf8.count <= 20 && hub.address.utf8.allSatisfy { UInt8(ascii: "a")...UInt8(ascii: "z") ~= $0 || UInt8(ascii: "0")...UInt8(ascii: "9") ~= $0 }
+                ? hub : nil
+        }
+    }
+
+    /// Whether the hub a role names has to be read here: the address of one that another core or session launched is another terminal's.
+    static func readsHub(_ origin: CrewStarHealth.Origin) -> Bool { origin == .here || origin == .unsaid }
+
+    /// Nil when the role reaches the hub the crew uses and Claude is in front of it. `hub` is nil when it was not read, `chosen` when the crew
+    /// has no single hub.
+    static func caution(origin: CrewStarHealth.Origin, claimed: CrewStarHealth.Identity?, hub: HubReading?,
+                        chosen: CrewStarHealth.Identity?) -> Caution? {
+        switch origin {
+        case .anotherCore(let session): return .anotherCore(session: session)
+        case .anotherSession(let session): return .anotherSession(session)
+        case .unsaid where CrewStarHealth.isFoundHere(claimed, status: hub?.status) != true: return .unknown
+        case .here, .unsaid: break
+        }
+        switch CrewStarHealth.link(claimed: claimed, status: hub?.status, chosen: chosen) {
+        case .cannotReach(let why): return .cannotReach(why)
+        case .unknown: return .unknown
+        case .reaches: break
+        }
+        guard let hub, let claimed else { return .unknown }
+        let name = hub.role ?? "of this crew"
+        switch hub.front {
+        case .agent: return nil
+        case .shell: return .hubNotClaude(hub: name, address: claimed.address, front: "a shell")
+        case .other(let program): return .hubNotClaude(hub: name, address: claimed.address, front: program)
+        case .ended, .unknown: return .unknown
+        }
+    }
+
+    /// What a sender is told with `peer` and `send`, whose message goes through whatever the way back is. A role of another core is not told of
+    /// here: it is refused (`anotherCore`).
+    static func warning(_ caution: Caution, role: String, address: String) -> String {
+        let read = " Read its answer in \(address)."
+        switch caution {
+        case .cannotReach(let why):
+            return "\(role) cannot reach the hub (\(why)): the message goes through, but its reply will not arrive until Bring Up relaunches it." + read
+        case .anotherSession(let session):
+            return "\(role) was started from session \(session): the message goes through, but its reply goes to that session's hub." + read
+        case .hubNotClaude(let hub, let hubAddress, let front):
+            return "the hub \(hub) (\(hubAddress)) is not running Claude (\(front) is in front): \(role)'s reply will not arrive until Claude runs "
+                + "there again." + read
+        case .unknown:
+            return "could not check whether \(role) can reach the hub, so its reply may not arrive." + read
+        case .anotherCore: return description(caution, role: role)
+        }
+    }
+
+    /// The same for `whois`, which sends nothing, and for a send whose outcome is not known: neither says that a message goes through.
+    static func description(_ caution: Caution, role: String) -> String {
+        switch caution {
+        case .cannotReach(let why): "\(role) cannot reach the hub (\(why)) until Bring Up relaunches it."
+        case .anotherSession(let session): "\(role) was started from session \(session), so it answers to that session's hub."
+        case .hubNotClaude(let hub, let address, let front):
+            "the hub \(hub) (\(address)) is not running Claude (\(front) is in front): what \(role) sends will not arrive until Claude runs there again."
+        case .unknown: "could not check whether \(role) can reach the hub."
+        case .anotherCore(let session): anotherCore(role, session: session) + "."
+        }
+    }
+
+    /// Why nothing is sent to a role that another core launched.
+    static func refusalOfAnotherCore(_ role: String, session: String?) -> String { anotherCore(role, session: session) + "; nothing was sent." }
+
+    private static func anotherCore(_ role: String, session: String?) -> String {
+        let called = session.map { "its session is called \($0); " } ?? ""
+        return "\(role) was started by another herdr-core (\(called)it may be on another Mac), so it answers to that core's hub"
+    }
+
+    // MARK: A placed role that its machine does not show
+
+    private static let placeAgain = ". If it no longer runs there, take the role off the machine and place it again"
+
+    /// What is known of a machine that did not say what runs on it, after its name.
+    private static func clause(_ doubt: CrewMachines.Doubt) -> String {
+        guard case .notConnected(let state, let why) = doubt else { return "whose terminals could not be read now" }
+        return "which is not connected (\(state)\(why.map { ": \($0)" } ?? ""))"
+    }
+
+    /// Why a role that this core does not list on its machine is no recipient (`sending`), or why `whois` cannot describe it. Only `absent` says
+    /// that it does not run there.
+    static func notListed(_ role: String, on machine: String, _ presence: CrewMachines.Presence, sending: Bool) -> String {
+        let end = sending ? "; nothing was sent" : ""
+        switch presence {
+        case .absent: return "No live role on \(machine) (the crew places \(role) there)"
+        case .unlisted: return "The crew places \(role) on \(machine), which has a terminal of this crew that this core did not list" + end
+        case .unknown(.anotherMachine): return "\(role) was started on another machine that was called \(machine)" + end + placeAgain
+        case .unknown(let doubt): return "The crew places \(role) on \(machine), \(clause(doubt))" + end
+        }
+    }
+
+    /// Why the terminal of this Mac at `address` is not taken for a role that the crew places on `machine`, as a recipient or as the sender: its
+    /// machine did not say that the role is absent there. Nil when it did.
+    static func localClaim(of role: String, on machine: String, at address: String, _ presence: CrewMachines.Presence,
+                           asSender: Bool) -> (status: String, detail: String)? {
+        let end = asSender ? "" : "; nothing was sent"
+        switch presence {
+        case .absent: return nil
+        case .unlisted:
+            return ("ambiguous", "\(machine) has a terminal of this crew that this core did not list, and \(address) claims \(role) here" + end)
+        case .unknown(let doubt):
+            let another = doubt == .anotherMachine
+            if asSender {
+                let place = another ? "\(role) was started on another machine that was called \(machine)" : "The crew places \(role) on \(machine), \(clause(doubt))"
+                return ("unreachable", place + ", so this terminal cannot be taken for it" + (another ? placeAgain : ""))
+            }
+            let place = another ? "it was started on another machine that was called \(machine)" : "the crew places it on \(machine), \(clause(doubt))"
+            return ("unreachable", "\(address) claims \(role) here, but \(place)" + end + (another ? placeAgain : ""))
+        }
+    }
 }
