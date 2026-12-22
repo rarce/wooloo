@@ -95,7 +95,7 @@ enum CrewRemoteDelivery {
             let reason: String
             switch why {
             case .incomplete: reason = "its screen could not be read whole"
-            case .notFound: reason = "the message is not on its screen (it may have scrolled away, or never been typed)"
+            case .notFound: reason = "the message is not on its screen (it may have scrolled away, be waiting behind a draft in its input box, or never have been typed)"
             case .noInputBox: reason = "its screen shows no input box, so where the message sits cannot be told"
             case .unread: reason = "its screen could not be read"
             }

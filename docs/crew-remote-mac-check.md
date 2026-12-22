@@ -79,7 +79,7 @@ prompt = "You are {{NAME}}, a helper in a test crew. Answer what lead asks in on
 EOF
 ```
 
-Let Claude trust both folders, or its question would stop the start. Open it, accept, and type `/exit`:
+Let Claude trust both folders, or its question would stop the start. Claude keeps the answer in `~/.claude.json`, one entry for each folder, on both machines. Open it, accept, and type `/exit`:
 
 ```sh
 (cd "${PROJECT:?}" && claude)
@@ -194,6 +194,8 @@ What is left are Claude's conversations and the crew's notes, all with `crew-che
 ls -d ~/.claude/projects/*crew-check-project* ~/.local/share/herdr-crew/memory/crew-check-project-*
 onbox 'ls -d ~/.claude/projects/*crew-check-project* ~/.local/share/herdr-crew/memory/crew-check-project-*'
 ```
+
+Claude's file `~/.claude.json` also keeps an entry for the test folder, on each machine: the answer you gave in section 1. It gives nothing to anyone while the folder doesn't exist, and there is no need to edit the file.
 
 If `testhc machine add` copied `hc` to the other machine, it stays there too.
 

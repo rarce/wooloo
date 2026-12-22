@@ -4650,6 +4650,53 @@ extension CrewLauncherTests {
         XCTAssertEqual(Array(reply.warnings.dropFirst()), ["A message to fx-dev on build-box is still being sent: it may be typed there after this"])
     }
 
+    /// A cancel ends that wait as its limit does: the hub has ended, and the message can still arrive.
+    func testARevokeCancelledWhileItWaitsForAMessageStillTellsOfIt() throws {
+        for startsAgain in [true, false] {
+            let h = try remoteStarted()
+            h.screen("fx-dev", Self.emptyPrompt)
+            let confirmed = try revocation(h).ends.confirmation, cancellation = ProcessCancellation()
+            h.cancellation = cancellation
+            // One role was looked at before the cancel, and one comes after it.
+            for (role, seconds) in [("fx-aaa", 0), ("fx-zzz", 60)] {
+                let noted = try CrewSendLock(commonDirectory: h.common, role: role, wait: 0)
+                try noted.write([.init(id: "0badf00d", machine: "build-box", terminal: "build-box/t2", at: UInt64(Date().timeIntervalSince1970) - UInt64(seconds))])
+                noted.release()
+            }
+            let send = try CrewSendLock(commonDirectory: h.common, role: "fx-dev", wait: 0)
+            defer { send.release() }
+            let began = ProcessInfo.processInfo.systemUptime
+            var told = ""
+            do {
+                told = try revoke(h, confirmed: confirmed, startsAgain: startsAgain) { if $0.hasPrefix("Waiting for a message") { cancellation.cancel() } }
+                    .warnings.joined(separator: " ")
+                XCTAssertFalse(startsAgain, told)
+            } catch {
+                told = error.localizedDescription
+                XCTAssertTrue(startsAgain, told)
+                XCTAssertTrue(told.contains("The crew did not start again: it was cancelled."), told)
+            }
+            XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - began, 4, "it does not wait for the message")
+            XCTAssertTrue(told.hasPrefix("Revoked t1: "), told)
+            XCTAssertTrue(told.contains("A message to fx-dev on build-box is still being sent: it may be typed there after this"), told)
+            for role in ["fx-aaa", "fx-zzz"] { XCTAssertTrue(told.contains("A message to \(role) on build-box, sent at "), "\(role): \(told)") }
+        }
+    }
+
+    /// The plan was to replace the role, and the message on its way left it alone: only that is said.
+    func testARevokeDoesNotSayThatItReplacesARoleThatAMessageLeftAlone() throws {
+        let h = try remoteStarted()
+        h.screen("fx-dev", Self.emptyPrompt)
+        h.tools.timing.revokeWait = 0.3
+        let confirmed = try revocation(h).ends.confirmation, role = try XCTUnwrap(h.address("fx-dev"))
+        let send = try CrewSendLock(commonDirectory: h.common, role: "fx-dev", wait: 0)
+        defer { send.release() }
+        let reply = try revoke(h, confirmed: confirmed, expected: [])
+        XCTAssertEqual(h.terminals().first { $0.address == role }?.state, "live")
+        XCTAssertTrue(reply.warnings.contains("fx-dev: left alone: a message to it is still being sent; press Bring Up again later"), "\(reply.warnings)")
+        XCTAssertFalse(reply.warnings.contains { $0.contains("although that is not what was confirmed") }, "\(reply.warnings)")
+    }
+
     /// The note of a send that nobody saw end is told by the Revoke that goes through, once; one that fails leaves it for the next.
     func testARevokeTellsOnceOfAMessageWhoseOutcomeIsNotKnown() throws {
         for (what, text) in [("placed", nil), ("no longer placed", try CrewHosts().encode()), ("the file cannot be read", "{\"format\":")] as [(String, String?)] {
