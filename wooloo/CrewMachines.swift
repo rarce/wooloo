@@ -250,6 +250,8 @@ enum CrewMachines {
         case notConnected(state: String, why: String?)
         /// The one that is called so now is not the one the role was launched on (its core has another id, or none): it is not asked.
         case anotherMachine
+        /// The one that the role was launched on has this name now (`name(of:placedOn:in:)`): it is asked once the hosts file has it.
+        case renamed(String)
         /// It is connected, and it did not answer in time: it is not asked anything else.
         case unanswered
         /// It answered, with a command that failed (a machine without `hc`, for one) or something that is not a list of terminals.
@@ -311,6 +313,14 @@ enum CrewMachines {
         // Core can list one machine twice.
         return (same.first { $0.name == machine } ?? same.first(where: \.isConnected) ?? same.first)?.name
     }
+
+    /// The name that the machine of `placement` has now, when it is not the one it was placed by.
+    static func newName(of placement: CrewHosts.Placement, placedOn machine: String, in machines: [Machine]?) -> String? {
+        name(of: placement, placedOn: machine, in: machines).flatMap { $0 == machine ? nil : $0 }
+    }
+
+    /// What a person does about it: no move, only the name is corrected (`CrewPlacementChange.save`).
+    static func renamedAdvice(_ role: String, now: String) -> String { "place \(role) on \(now), in the same folder, to go on with it" }
 
     /// What the answer of `machine` to `terminalsLine` makes of `role` (nil: it could not be asked). A row with a `/` is a terminal of
     /// another machine that this one mirrors. A row that `listed` shows live as another role's is known, and is not this role.

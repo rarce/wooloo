@@ -63,6 +63,8 @@ enum CrewPlacementChange {
     enum Outcome: Equatable, Sendable {
         /// The hosts file says it, or said it already. `warnings` is what the person should know.
         case saved(CrewHosts, warnings: [String])
+        /// Nothing moved: only the name of the role's machine was corrected, and the role goes on as it was.
+        case renamed(CrewHosts)
         /// Nothing was written.
         case unanswered(Unanswered)
     }
@@ -159,9 +161,9 @@ enum CrewPlacementChange {
                 throw CrewHosts.Failure.machineTaken(machine: place.machine, role: other.placement.role)
             }
             // The machine where this session launched the role, under its present name: nothing moves.
-            if let old, old.placement.core == id, old.placement.session == session, found == place.machine, let folder = next.placement(on: place.machine)?.root, folder == old.placement.root {
+            if let old, old.placement.core == id, old.placement.session == session, next.placement(on: place.machine)?.root == old.placement.root {
                 next = try placing(role, in: place, over: hosts, hub: hub, writer: manifest.board.writer, names: names, keeping: old.placement)
-                return .saved(try CrewHostsStore.update(commonDirectory: commonDirectory, holdingTheLock: true) { _ in next }, warnings: [])
+                return .renamed(try CrewHostsStore.update(commonDirectory: commonDirectory, holdingTheLock: true) { _ in next })
             }
         }
 

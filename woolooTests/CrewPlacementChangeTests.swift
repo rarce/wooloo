@@ -252,7 +252,7 @@ final class CrewPlacementChangeTests: XCTestCase {
             rename(taken: taken)
             try placed()
             core.terminals = [terminal("old-box/t2", "fx-dev", ["crew.hub.server": core.coreID])]
-            XCTAssertEqual(try move(to: .init(machine: "old-box", root: "/home/ci/fx/")), .saved(hosts, warnings: []))
+            XCTAssertEqual(try move(to: .init(machine: "old-box", root: "/home/ci/fx/")), .renamed(hosts))
             XCTAssertEqual(hosts.machines, ["old-box": .init(role: "fx-dev", root: "/home/ci/fx", session: "crew-test", core: "core-box")])
             XCTAssertEqual(recorded, conversation)
             // Another folder there is a move, and the names of another session's core are its own.

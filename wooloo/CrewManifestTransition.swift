@@ -223,6 +223,8 @@ enum CrewManifestTransition {
         case .unknown(.anotherMachine):
             return .refused("\(role) was started on another machine that was called \(machine), which cannot be checked; if it no longer runs there, "
                 + "take the role off the machine and place it again")
+        case .unknown(.renamed(let now)):
+            return .refused("\(machine) is now called \(now): first \(CrewMachines.renamedAdvice(role, now: now))")
         case .unknown: return .refused("The crew places \(role) on \(machine), which cannot be checked")
         }
     }

@@ -1089,17 +1089,16 @@ final class CrewPlannerTests: XCTestCase {
         let (_, crew, text, manifest) = try base()
         let lead = terminal("t1", tab: "fx-lead", role: "fx-lead", session: self.lead, crew: crew, front: true, name: "fx-lead")
         let there = ours(terminal("old-box/t2", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew, front: true, name: "fx-dev", hub: "t1", cwd: "/home/ci/wooloo"))
-        let said = "fx-dev runs on build-box, which is now called old-box (old-box/t2): place fx-dev on old-box, in the same folder, to go on with it"
+        let said = "build-box is now called old-box, so fx-dev is left as it is: place fx-dev on old-box, in the same folder, to go on with it"
         // Alone, or with another machine that has the old name.
         for others in [[], [CrewMachines.Machine(name: "build-box", state: "connected", version: "0.1.23", id: "c2")]] {
-            for recorded in [true, false] {
-                var environment = try remoteEnvironment(terminals: [lead, there], on: "c1")
+            for (recorded, terminals) in [(true, [lead, there]), (false, [lead, there]), (true, [lead])] {
+                var environment = try remoteEnvironment(terminals: terminals, presence: .absent, on: "c1")
                 environment.remote?.facts.machines = [.init(name: "old-box", state: "connected", version: "0.1.23", id: "c1")] + others
                 if recorded { environment.recorded = ["fx-dev": .init(kind: .claude, session: dev)] }
-                let result = try remotePreview(manifest, text: text, [lead, there], environment: environment)
+                let result = try remotePreview(manifest, text: text, terminals, environment: environment)
                 XCTAssertEqual(result.actions.map(\.action), ["running", "skip"], "\(result.warnings)")
-                XCTAssertEqual(result.warnings.filter { $0 == said }.count, 1, "\(result.warnings)")
-                XCTAssertFalse(result.warnings.contains { $0.contains("hc kill") }, "\(result.warnings)")
+                XCTAssertEqual(result.warnings.filter { !$0.contains("can still reach") }, [said])
                 XCTAssertEqual(result.plan.freshStartsIt, [])
             }
         }

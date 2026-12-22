@@ -40,6 +40,7 @@ extension CrewMachines {
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func presence(of placement: CrewHosts.Placement, crew: String, on machine: String, machines: [Machine]?, listed: [Listed], limit: TimeInterval? = nil,
                          connection: CoreConnection) -> Presence {
+        if let now = newName(of: placement, placedOn: machine, in: machines) { return .unknown(.renamed(now)) }
         if let doubt = doubt(about: machine, in: machines) { return .unknown(doubt) }
         if isAnother(machine, than: placement, in: machines) { return .unknown(.anotherMachine) }
         return presence(of: placement.role, on: machine,
