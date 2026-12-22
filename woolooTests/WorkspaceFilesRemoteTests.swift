@@ -1034,6 +1034,21 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: sandbox.path("readlink-called")))
     }
 
+    /// As the first test of its process, a test may find the main thread blocked for 6 to 8 s, from the first time that it lets the run loop turn.
+    /// Why is not known (#551). It is not what a test here checks, so its own waits start once the main thread has answered at once for a while.
+    @MainActor
+    private func mainThreadAnswers() async {
+        let start = Date()
+        var inARow = 0
+        while inARow < 5, Date().timeIntervalSince(start) < 30 {
+            let asked = Date()
+            try? await Task.sleep(for: .milliseconds(50))
+            inARow = Date().timeIntervalSince(asked) < 0.25 ? inARow + 1 : 0
+        }
+        let waited = Date().timeIntervalSince(start)
+        if waited > 1 { print("The main thread kept \(name) waiting for \(String(format: "%.1f", waited)) s (#551)") }
+    }
+
     /// Opening an unclassified linked folder closes its file tab and shows it as a folder in
     /// the explorer, including in later listings.
     @MainActor
@@ -1045,6 +1060,7 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         let posted = expectation(forNotification: WorkspaceFiles.folderOpenedAsFile, object: nil) {
             $0.object as? String == location.identity && $0.userInfo?["path"] as? String == "folder"
         }
+        await mainThreadAnswers()
         store.open(.file, path: "folder", at: location, preview: true)
         await fulfillment(of: [posted], timeout: 5)
         XCTAssertTrue(store.documents.isEmpty, "The tab of the folder is closed")
