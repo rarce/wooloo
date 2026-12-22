@@ -248,7 +248,7 @@ final class CrewRemotePresenceTests: XCTestCase {
         let h = try harness()
         addOther(h)
         try assertLeftAlone(h, Self.other, lead: "create")
-        XCTAssertEqual(h.core.callsTo("machine.exec").count, 0, "the list already says it")
+        XCTAssertEqual(h.core.callsTo("machine.exec").filter { $0.params["on"] != nil }.count, 0, "the list already says it")
         XCTAssertNotNil(h.address("fx-lead"), "the local role starts")
     }
 

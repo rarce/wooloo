@@ -1937,6 +1937,149 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(h.sent("fx-dev").count, 3, "\(h.sent("fx-dev"))")
     }
 
+    // MARK: A new terminal's shell that is slow to start (#523)
+
+    private func claudeLines(_ h: Harness, _ role: String) -> Int { h.sent(role).filter { $0.hasPrefix("claude ") }.count }
+
+    func testAFirstStartTypesNothingBeforeTheShellIsAtItsPrompt() throws {
+        let h = try harness()
+        h.tools.timing.exitGrace = 1
+        h.core.update { $0.newShellStartup = 0.4 }
+        let reply = try h.previewAndStart()
+        XCTAssertEqual(reply.warnings, [])
+        XCTAssertEqual(h.core.lock.withLock { h.core.typedAhead }, [])
+        for role in ["fx-lead", "fx-dev"] { XCTAssertEqual(h.sent(role).count, 1, "\(h.sent(role))") }
+    }
+
+    /// One that reads its files for longer than a line is given to show something: it gets the line ahead, once, and nothing says that Claude ended.
+    func testAShellSlowerThanTheGraceGetsOneLineAndItsClaudeIsWaitedFor() throws {
+        let h = try harness()
+        h.core.update { $0.newShellStartup = 0.4 }
+        let reply = try h.previewAndStart()
+        XCTAssertEqual(reply.warnings, [])
+        for role in ["fx-lead", "fx-dev"] {
+            XCTAssertEqual(claudeLines(h, role), 1, "\(h.sent(role))")
+            XCTAssertNotNil(h.labels(role)?["crew.session"])
+        }
+    }
+
+    func testAShellThatNeverGetsToItsPromptIsNotSaidToHaveEndedClaude() throws {
+        let h = try harness()
+        h.tools.timing.shellWait = 0.3
+        h.core.update { $0.newShellStartup = 60 }
+        let reply = try h.previewAndStart()
+        XCTAssertEqual(claudeLines(h, "fx-lead"), 1)
+        XCTAssertFalse(reply.warnings.contains { $0.contains("exited") }, "\(reply.warnings)")
+        XCTAssertFalse(reply.warnings.isEmpty)
+    }
+
+    /// Back at the prompt, a Claude that ended is said after the same time as before.
+    func testAClaudeThatEndsAtOnceIsStillReportedByAShellThatStartedSlowly() throws {
+        for startup in [0.02, 0.3] {
+            let h = try harness()
+            h.tools.timing.shellWait = 20
+            h.core.update { core in
+                core.newShellStartup = startup
+                core.agentApps = [:]
+            }
+            let began = Date()
+            XCTAssertThrowsError(try h.previewAndStart()) {
+                XCTAssertTrue($0.localizedDescription.contains("claude exited as soon as it started in t1"), $0.localizedDescription)
+            }
+            XCTAssertLessThan(Date().timeIntervalSince(began), 10)
+            XCTAssertEqual(claudeLines(h, "fx-lead"), 1)
+        }
+    }
+
+    func testAFirstStartTypesNothingToAProgramOfTheStartupFiles() throws {
+        let h = try harness()
+        h.core.update { core in
+            core.newShellStartup = 0.3
+            core.startupProgram = ["ssh-add"]
+            core.startupProgramIsHidden = true
+        }
+        XCTAssertEqual(try h.previewAndStart().warnings, [], "answered in time")
+        XCTAssertEqual(h.core.lock.withLock { h.core.typedAtPrograms }, [])
+        let stuck = try harness()
+        stuck.tools.timing.shellWait = 0.2
+        stuck.core.update { core in
+            core.newShellStartup = 60
+            core.startupProgram = ["ssh-add"]
+            core.startupProgramIsHidden = true
+        }
+        XCTAssertThrowsError(try stuck.previewAndStart()) {
+            XCTAssertTrue($0.localizedDescription.contains("`ssh-add` (pid "), $0.localizedDescription)
+        }
+        XCTAssertEqual(stuck.core.lock.withLock { stuck.core.typedAtPrograms }, [])
+        XCTAssertEqual(stuck.sent("fx-lead"), [])
+    }
+
+    /// oh-my-zsh asks whether to update and reads one key: the first character of a line that wooloo types would answer it, and the shell would run the rest.
+    func testAShellThatAsksForAKeyGetsNothingUntilThePersonAnswers() throws {
+        let h = try harness()
+        h.core.update { $0.startupPhases = [.computes(0.02), .asksForKey, .computes(0.1)] }
+        let person = Thread {
+            for address in ["t1", "t2"] {
+                for _ in 0..<50 {
+                    // Later than the time after which a slow shell is typed to.
+                    Thread.sleep(forTimeInterval: 0.3)
+                    let answered = h.core.lock.withLock { () -> Bool in
+                        guard h.core.facts[address] != nil else { return false }
+                        let before = h.core.keysTyped.count
+                        h.core.pressKey("n", in: address)
+                        return h.core.keysTyped.count > before
+                    }
+                    if answered { break }
+                }
+            }
+        }
+        person.start()
+        let reply = try h.previewAndStart()
+        XCTAssertEqual(reply.warnings, [])
+        XCTAssertEqual(h.core.lock.withLock { h.core.keysTyped }, ["n", "n"], "only the person answered")
+        for role in ["fx-lead", "fx-dev"] { XCTAssertEqual(claudeLines(h, role), 1, "\(h.sent(role))") }
+    }
+
+    func testAShellThatAsksForAKeyAndIsNotAnsweredStopsTheStartAndSaysSo() throws {
+        let h = try harness()
+        h.tools.timing.shellWait = 0.2
+        h.core.update { $0.startupPhases = [.asksForKey] }
+        XCTAssertThrowsError(try h.previewAndStart()) {
+            let said = "could not start fx-lead: the shell in t1 is asking something and waits for a key; answer it there, and press Bring Up again"
+            XCTAssertTrue($0.localizedDescription.contains(said), $0.localizedDescription)
+        }
+        XCTAssertEqual(h.core.lock.withLock { h.core.keysTyped }, [])
+        XCTAssertEqual(h.sent("fx-lead"), [])
+    }
+
+    /// The line was typed ahead, and what comes to the front next is the profile's: its end is not Claude's.
+    func testProgramsOfASlowProfileAreNotTakenForAClaudeThatEnded() throws {
+        let h = try harness()
+        h.core.update { $0.startupPhases = [.computes(0.2), .runs(0.05), .computes(0.02), .runs(0.05), .computes(0.02)] }
+        let reply = try h.previewAndStart()
+        XCTAssertEqual(reply.warnings, [])
+        XCTAssertFalse(h.core.lock.withLock { h.core.typedAhead }.isEmpty)
+        for role in ["fx-lead", "fx-dev"] { XCTAssertEqual(claudeLines(h, role), 1, "\(h.sent(role))") }
+    }
+
+    /// Taken for an end, it would be followed by a second line that starts a new conversation.
+    func testAResumeTypedAheadOfASlowProfileIsTypedOnce() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        let sessions = try ["fx-lead", "fx-dev"].map { try XCTUnwrap(h.labels($0)?["crew.session"]) }
+        h.core.update { core in
+            (core.terminals, core.facts, core.sent) = ([], [:], [:])
+            core.startupPhases = [.computes(0.2), .runs(0.05), .computes(0.3)]
+        }
+        let reply = try h.previewAndStart()
+        XCTAssertEqual(reply.warnings, [])
+        XCTAssertFalse(h.core.lock.withLock { h.core.typedAhead }.isEmpty)
+        for (role, session) in zip(["fx-lead", "fx-dev"], sessions) {
+            XCTAssertEqual(claudeLines(h, role), 1, "\(h.sent(role))")
+            XCTAssertTrue(h.sent(role).first?.hasPrefix("claude --resume \(session) ") == true, "\(h.sent(role))")
+        }
+    }
+
     /// One that does not answer in the time a new shell is given: its line may still be read, so no second one follows it.
     func testAShellThatNeverAnswersGetsOneLineAndTheStartSaysToLook() throws {
         let h = try harness()
@@ -2401,7 +2544,10 @@ extension CrewLauncherTests {
         XCTAssertEqual(lines.filter { $0 == CrewMachines.terminalsLine(crew: CrewPlanner.crewID(root: h.root)) }.count, 2)
         XCTAssertEqual(lines.filter { $0 == CrewMachines.probeLine(root: "/home/ci/wooloo") }.count, 2)
         XCTAssertEqual(lines.filter { $0.contains("hc --json get") }.count, 1)
-        XCTAssertEqual(execs, 2 + 2 + 1 + writes.count, "and nothing else")
+        // Each launch looks once at the terminal of its shell, on the machine it is on (nil is this core's own).
+        let looks = h.core.callsTo("machine.exec").filter { ($0.params["line"] as? String)?.contains("stty -a") == true }
+        XCTAssertEqual(looks.map { $0.params["on"] as? String }, [nil, "build-box"])
+        XCTAssertEqual(execs, 2 + 2 + 1 + writes.count + looks.count, "and nothing else")
         let again = try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, session: "crew-test", on: h.connection, host: h.tools.host,
                                               hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
         XCTAssertNil(again.consents)
@@ -2833,6 +2979,68 @@ extension CrewLauncherTests {
             XCTAssertNil(h.labels("fx-lead")?["crew.remote"])
             XCTAssertEqual(CrewHostsStore.read(path: file), change, "the file is as it was edited")
         }
+    }
+
+    /// Every terminal is made before any agent starts, so when the hub's shell stops the start, the role's terminal is on the machine already
+    /// and the note tells of it.
+    func testAHubWhoseShellAsksForAKeyLeavesTheRolesTerminalThatTheNoteTellsOf() throws {
+        let h = try remoteHarness()
+        let plan = try h.plan()
+        h.tools.timing.shellWait = 0.2
+        h.core.update { $0.startupPhases = [.asksForKey] }
+        XCTAssertThrowsError(try startRemote(h, plan)) {
+            XCTAssertTrue($0.localizedDescription.contains("could not start fx-lead: the shell in t1 is asking something"), $0.localizedDescription)
+        }
+        XCTAssertEqual(remoteRuns(h), 1)
+        XCTAssertEqual(placement(h)?.session, "crew-test")
+        XCTAssertEqual(h.labels("fx-dev")?["crew.hub.session"], "crew-test")
+
+        h.core.update { core in
+            core.pressKey("n", in: "t1")
+            core.pressKey("n", in: "build-box/t2")
+        }
+        _ = try startRemote(h, try planAgain(h))
+        XCTAssertEqual(remoteRuns(h), 1, "the terminal that is there is used")
+        for role in ["fx-lead", "fx-dev"] { XCTAssertEqual(claudeLines(h, role), 1, "\(h.sent(role))") }
+    }
+
+    /// The note comes before the run and the wait for the shell after it: what it tells of is the terminal that is there, with this core's
+    /// labels. So the next start uses that terminal, and another session leaves it alone.
+    func testAShellOnTheMachineThatAsksForAKeyLeavesATerminalThatTheNextStartUses() throws {
+        let h = try remoteHarness()
+        let plan = try h.plan()
+        h.tools.timing.shellWait = 0.2
+        h.core.update { core in
+            core.onCall = { [unowned core] method, params in
+                if method == "terminal.run", params["on"] != nil { core.startupPhases = [.asksForKey] }
+            }
+        }
+        XCTAssertThrowsError(try startRemote(h, plan)) {
+            XCTAssertTrue($0.localizedDescription.contains("could not start fx-dev: the shell in build-box/t2 is asking something"), $0.localizedDescription)
+        }
+        XCTAssertEqual(remoteRuns(h), 1)
+        XCTAssertEqual(h.sent("fx-dev"), [])
+        XCTAssertEqual(placement(h)?.session, "crew-test")
+        XCTAssertEqual(placement(h)?.core, "core-of-build-box")
+        XCTAssertEqual(h.labels("fx-dev")?["crew.hub.session"], "crew-test")
+        XCTAssertNotNil(h.labels("fx-dev")?["crew.hub.server"])
+
+        // As another session sees it, whose core has another id: a terminal with no Claude yet is not its to use either.
+        let ours = try XCTUnwrap(h.labels("fx-dev")?["crew.hub.server"])
+        relabel(h, "build-box/t2", ["crew.hub.server": "another-core"])
+        let elsewhere = try planAgain(h)
+        XCTAssertEqual(elsewhere.actions.map { [$0.role, $0.action] }, [["fx-lead", "running"], ["fx-dev", "skip"]], "\(elsewhere.warnings)")
+        relabel(h, "build-box/t2", ["crew.hub.server": ours])
+
+        h.core.update { core in
+            core.onCall = nil
+            core.pressKey("n", in: "build-box/t2")
+        }
+        _ = try startRemote(h, try planAgain(h))
+        XCTAssertEqual(remoteRuns(h), 1, "the terminal that is there is used")
+        XCTAssertEqual(claudeLines(h, "fx-dev"), 1, "\(h.sent("fx-dev"))")
+        XCTAssertEqual(h.core.lock.withLock { h.core.keysTyped }, ["n"])
+        XCTAssertEqual(placement(h)?.session, "crew-test")
     }
 
     func testARoleThatNamesNoSessionIsReplacedOnlyWhileTheRecordOfItsHubIsHere() throws {

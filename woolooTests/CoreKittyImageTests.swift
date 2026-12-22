@@ -529,6 +529,63 @@ final class CoreKittyImageTests: XCTestCase {
         await rig.stop()
     }
 
+    /// #536: the surface published in the pass of the switch shows the new attachment, text and image, not an empty pane. The candidate is
+    /// released long after the last surface, as by a ⌘F in a quiet terminal, so nothing puts that surface off.
+    @MainActor
+    func testTheSurfaceOfTheSwitchHasTheTextAndTheImage() async throws {
+        let rig = Rig(focused: true, owner: self)
+        defer { Task { await rig.stop() } }
+        try await switchWithAnImage(rig)
+        await rig.stop()
+    }
+
+    /// #536: the image can go in only between sequences, so a candidate whose output stops inside one takes the pane's place when the
+    /// rest arrives, and not before.
+    @MainActor
+    func testASwitchInsideASequenceWaitsForItsRest() async throws {
+        let rig = Rig(focused: true, owner: self)
+        defer { Task { await rig.stop() } }
+        try await switchWithAnImage(rig, unfinished: "\(Self.esc)[3") {
+            // Passes run meanwhile; the wait for the rest is a second long.
+            try await Task.sleep(for: .milliseconds(50))
+            rig.server?.send(Data("1m".utf8), on: rig.channels()[1])
+        }
+        await rig.stop()
+    }
+
+    /// `t1` shows image 31 and is attached again with 3,000 lines and that image, followed by `unfinished`. Every surface after the
+    /// candidate's release must have the image, and those of the new attachment also its text.
+    @MainActor
+    private func switchWithAnImage(_ rig: Rig, unfinished: String = "", then finish: () async throws -> Void = {}) async throws {
+        let deepPaint = Data("\(Self.esc)[!p".utf8) + Data((0..<3000).map { "line \($0)\r\n" }.joined().utf8) + placeholders(31)
+            + Data("\(Self.esc)[?9001l\(unfinished)".utf8)
+        let plain = Data("\(Self.esc)[!p\(Self.esc)[?9001l".utf8)
+        rig.core.update {
+            $0.initialPaintForAttach = { params in (params["history"] as? Int ?? 0) >= CoreFindWidening.history ? deepPaint : plain }
+        }
+        rig.start()
+        try await rig.wait("first attach") { rig.channels().count == 1 }
+        rig.server?.send(transmit(31) + place(31) + placeholders(31), on: rig.channels()[0])
+        try await rig.wait("the image on screen") { rig.surfaces(of: "t1").contains { $0.graphics.count == 2 } }
+        rig.drainHeld.withLock { $0 = true }
+        rig.presentation.widenHistory(in: "t1")
+        try await rig.wait("the candidate") { rig.presentation.wideningPanes == ["t1"] }
+        // Longer than the time between two surfaces.
+        try await Task.sleep(for: .milliseconds(50))
+        let mark = rig.surfaces.withLock { $0.count }
+        rig.drainHeld.withLock { $0 = false }
+        rig.presentation.nudge()
+        try await finish()
+        let deep: @Sendable (HerdrSurface) -> Bool = { ($0.paneScrollback["t1"]?.totalRows ?? 0) > 2000 }
+        try await rig.wait("a surface of the new attachment") { rig.surfaces(of: "t1", after: mark).contains(where: deep) }
+        try await Task.sleep(for: .milliseconds(50))
+        let after = rig.surfaces(of: "t1", after: mark)
+        XCTAssertTrue(after.allSatisfy { $0.graphics.count == 2 }, "The image is on every surface")
+        XCTAssertTrue(after.filter(deep).allSatisfy { surface in
+            surface.cells.rows.contains { $0.map(\.symbol).joined().hasPrefix("line 2999") }
+        }, "and the text on every surface of the new attachment")
+    }
+
     @MainActor
     func testTheImageDoesNotComeBackAfterThirtyMinutes() async throws {
         let rig = Rig(focused: true, owner: self)

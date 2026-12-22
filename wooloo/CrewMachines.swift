@@ -113,6 +113,32 @@ enum CrewMachines {
         let name: String
     }
 
+    /// What the mode of a terminal says of the shell in front.
+    enum Mode: Equatable, Sendable {
+        /// Lines are read whole: the shell is in its startup files, runs a line, or never edits its own.
+        case line
+        /// One key is read, and shown (`read -k` of zsh, `read -n` of bash): something is asked, and what is typed answers it.
+        case key
+        /// Nothing is shown but by whoever reads: a shell that edits its line, at its prompt (zsh, bash, fish and tcsh, measured).
+        case prompt
+    }
+
+    /// Nil when it was not told.
+    static func mode(_ answer: Exec) -> Mode? {
+        let parts = answer.stdout.components(separatedBy: "\nreaders\n")
+        guard answer.succeeded, parts.count == 2 else { return nil }
+        let mode = parts[0].split { " ;\n\t".contains($0) }
+        if mode.contains("icanon") { return .line }
+        guard mode.contains("-icanon") else { return nil }
+        return mode.contains("echo") ? .key : .prompt
+    }
+
+    /// Whether the shell of `argv` edits its line at the prompt, unless its files turn that off: `sh` may be one that never does.
+    static func editsItsLine(_ argv: [String]?) -> Bool {
+        guard let program = argv?.first?.split(separator: "/").last else { return false }
+        return ["bash", "zsh", "fish", "tcsh", "csh"].contains(program.hasPrefix("-") ? program.dropFirst() : program)
+    }
+
     /// `readers` as a sentence names them: all of them, since nothing tells which one reads, up to three.
     static func named(_ readers: [Reader]) -> String {
         let names = readers.prefix(3).map { "`\($0.name)` (pid \($0.pid))" }
@@ -124,11 +150,9 @@ enum CrewMachines {
     /// startup files in their own process group, and core names a group by its leader. The terminal is then in line mode (`icanon`), which they
     /// turn off at their prompt; one whose line editing is off, with a background program that the files left, looks the same. Nil when it was not told.
     static func readers(_ answer: Exec) -> [Reader]? {
-        let parts = answer.stdout.components(separatedBy: "\nreaders\n")
-        guard answer.succeeded, parts.count == 2 else { return nil }
-        let mode = parts[0].split { " ;\n\t".contains($0) }
-        guard mode.contains("icanon") else { return mode.contains("-icanon") ? [] : nil }
-        return parts[1].split(separator: "\n").map { row in
+        guard let mode = mode(answer) else { return nil }
+        guard mode == .line else { return [] }
+        return answer.stdout.components(separatedBy: "\nreaders\n")[1].split(separator: "\n").map { row in
             let columns = row.split(separator: " ", maxSplits: 1)
             let name = columns.count == 2 ? columns[1].split(separator: "/").last.map(String.init) : nil
             return Reader(pid: String(columns[0]), name: name ?? "a program")

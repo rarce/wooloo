@@ -189,6 +189,62 @@ final class CrewMachinesTests: XCTestCase {
         XCTAssertNil(CrewMachines.readers(.init(code: 0, stdout: "", stderr: "", truncated: false, timedOut: false)))
     }
 
+    func testTheModeOfATerminalTellsAPromptFromAQuestion() {
+        func mode(_ flags: String) -> CrewMachines.Mode? {
+            CrewMachines.mode(.init(code: 0, stdout: "speed 38400 baud; rows 40;\nlflags: \(flags) isig iexten echoe -echok echoke -echonl\nreaders\n", stderr: "",
+                                    truncated: false, timedOut: false))
+        }
+        XCTAssertEqual(mode("icanon echo"), .line)
+        XCTAssertEqual(mode("icanon -echo"), .line, "a passphrase")
+        XCTAssertEqual(mode("-icanon -echo"), .prompt)
+        XCTAssertEqual(mode("-icanon echo"), .key)
+        XCTAssertNil(mode(""))
+    }
+
+    /// Every start rests on this: the shells of this system, interactive on a real terminal, at their prompt and asking for one key.
+    func testAShellAtItsPromptAndOneThatAsksForAKeyOnARealTerminal() throws {
+        XCTAssertEqual(try mode(of: "/bin/bash", files: ":", until: .prompt), .prompt)
+        XCTAssertEqual(try mode(of: "/bin/bash", files: "read -n 1 x", until: .key), .key)
+        XCTAssertEqual(try mode(of: "/bin/bash", files: "read x", until: .line), .line)
+        for zsh in ["/bin/zsh", "/usr/bin/zsh"] where FileManager.default.isExecutableFile(atPath: zsh) {
+            XCTAssertEqual(try mode(of: zsh, files: ":", until: .prompt), .prompt)
+            XCTAssertEqual(try mode(of: zsh, files: "read -k 1 x", until: .key), .key)
+            XCTAssertEqual(try mode(of: zsh, files: "read -q x", until: .key), .key)
+        }
+        for tcsh in ["/bin/tcsh", "/usr/bin/tcsh"] where FileManager.default.isExecutableFile(atPath: tcsh) {
+            XCTAssertEqual(try mode(of: tcsh, files: "set x", until: .prompt), .prompt)
+        }
+        #if os(macOS)
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: "/bin/zsh"), "the shell of a Mac")
+        #endif
+    }
+
+    /// The mode of a terminal where `shell` is interactive and its startup file runs `files`: `until` as soon as it is, else the last one told.
+    private func mode(of shell: String, files: String, until: CrewMachines.Mode) throws -> CrewMachines.Mode? {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("wooloo-shell-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let bash = shell.hasSuffix("bash"), file = home.appendingPathComponent("pid")
+        let startup = home.appendingPathComponent(bash ? ".bashrc" : shell.hasSuffix("zsh") ? ".zshrc" : ".tcshrc")
+        try "echo $$ > \"$F\"\n\(files)\n".write(to: startup, atomically: true, encoding: .utf8)
+        return try onATerminal([shell] + (bash ? ["--rcfile", startup.path, "-i"] : ["-i"]), file: file,
+                               environment: ["HOME": home.path, "ZDOTDIR": home.path, "TERM": "xterm-256color"]) { pid in
+            let deadline = Date().addingTimeInterval(10)
+            var told: CrewMachines.Mode?
+            repeat {
+                told = CrewMachines.mode(try self.ask(pid))
+                if told == until { return told }
+                Thread.sleep(forTimeInterval: 0.05)
+            } while Date() < deadline
+            return told
+        }
+    }
+
+    func testOnlyAShellThatEditsItsLineTellsThatItIsAtItsPrompt() {
+        for shell in [["/bin/zsh", "-l"], ["-zsh"], ["bash", "-l"], ["/usr/bin/fish"], ["-tcsh"]] { XCTAssertTrue(CrewMachines.editsItsLine(shell), "\(shell)") }
+        for other in [["/bin/sh", "-l"], ["-sh"], ["dash"], ["node", "/bin/zsh"], [], nil] { XCTAssertFalse(CrewMachines.editsItsLine(other), "\(other ?? [])") }
+    }
+
     func testEveryProgramThatMayReadIsNamedUpToThree() {
         let readers = ["sleep", "ssh-add", "gpg", "su", "cat"].enumerated().map { CrewMachines.Reader(pid: String($0.offset + 1), name: $0.element) }
         XCTAssertEqual(CrewMachines.named(Array(readers.prefix(1))), "`sleep` (pid 1)")
@@ -212,14 +268,22 @@ final class CrewMachinesTests: XCTestCase {
     private func readers(_ script: String) throws -> [String] {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("wooloo-terminal-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: file) }
+        return try onATerminal(["/bin/bash", "--noprofile", "--norc", "-c", script], file: file) { shell in
+            let answer = try self.ask(shell)
+            return try XCTUnwrap(CrewMachines.readers(answer), "not told: \(answer.stdout)").map(\.name)
+        }
+    }
+
+    /// Runs `command` on a terminal of its own and gives `body` the pid that it writes to `file` (`$F`).
+    private func onATerminal<Value>(_ command: [String], file: URL, environment: [String: String] = [:], _ body: (Int64) throws -> Value) throws -> Value {
         let terminal = Process(), input = Pipe()
         terminal.executableURL = URL(fileURLWithPath: "/usr/bin/script")
         #if os(macOS)
-        terminal.arguments = ["-q", "/dev/null", "/bin/bash", "--noprofile", "--norc", "-c", script]
+        terminal.arguments = ["-q", "/dev/null"] + command
         #else
-        terminal.arguments = ["-q", "-c", "exec /bin/bash --noprofile --norc -c \"$S\"", "/dev/null"]
+        terminal.arguments = ["-q", "-c", "exec " + command.map(CrewPlanner.shellWord).joined(separator: " "), "/dev/null"]
         #endif
-        terminal.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "F": file.path, "S": script, "SHELL": "/bin/bash"]
+        terminal.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "F": file.path, "SHELL": "/bin/bash"].merging(environment) { $1 }
         terminal.standardInput = input
         terminal.standardOutput = FileHandle.nullDevice
         terminal.standardError = FileHandle.nullDevice
@@ -235,14 +299,17 @@ final class CrewMachinesTests: XCTestCase {
             shell = (try? String(contentsOf: file, encoding: .utf8)).flatMap { $0.hasSuffix("\n") ? Int64($0.dropLast()) : nil }
             if shell == nil { Thread.sleep(forTimeInterval: 0.05) }
         }
+        return try body(try XCTUnwrap(shell, "the terminal's shell did not start"))
+    }
+
+    private func ask(_ shell: Int64) throws -> CrewMachines.Exec {
         let asked = Process(), output = Pipe()
         asked.executableURL = URL(fileURLWithPath: "/bin/sh")
-        asked.arguments = ["-c", CrewMachines.inputLine(shell: try XCTUnwrap(shell, "the terminal's shell did not start"))]
+        asked.arguments = ["-c", CrewMachines.inputLine(shell: shell)]
         asked.standardOutput = output
         try asked.run()
         let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         asked.waitUntilExit()
-        let answer = CrewMachines.Exec(code: Int(asked.terminationStatus), stdout: said, stderr: "", truncated: false, timedOut: false)
-        return try XCTUnwrap(CrewMachines.readers(answer), "not told: \(said)").map(\.name)
+        return CrewMachines.Exec(code: Int(asked.terminationStatus), stdout: said, stderr: "", truncated: false, timedOut: false)
     }
 }
