@@ -935,6 +935,13 @@ struct HerdrMouseEvent {
     let row: UInt16
     let modifiers: UInt8
     let lines: UInt16
+
+    var scrollsUpOrDown: Bool {
+        switch kind {
+        case .scrollUp, .scrollDown: true
+        default: false
+        }
+    }
 }
 
 /// Deadlines use a monotonic clock, including sleep, so wake can recover a stalled connection.

@@ -33,7 +33,7 @@ final class ReviewNoteInputGateTests: XCTestCase {
     /// The conditions `sendInput` handles outside its typed-input test also stop a paste.
     func testTheOtherConditionsStopAPasteToo() {
         let others: [(String, (inout CoreTerminalPresentation.InputGate) -> Void)] = [
-            ("initial paint aborted", { $0.paintAborted = true }),
+            ("text was dropped and the screen has not come", { $0.refusesInput = true }),
             ("draining held input", { $0.draining = true }),
             ("closed by the core", { $0.remotelyClosed = true }),
         ]
