@@ -409,6 +409,7 @@ private struct DestinationContentView: View {
                               machine: herdr.backendKind == .tui ? herdr.machine : nil,
                               showShortcuts: window.settingsShowShortcuts,
                               showRemoteAccess: window.settingsShowRemoteAccess,
+                              isCoreSession: herdr.backendKind != .tui,
                               // Help and Remote Access name their page; the gear returns to the last one.
                               initialCategory: window.settingsShowShortcuts || window.settingsShowRemoteAccess
                                   ? nil : window.settingsCategory,
