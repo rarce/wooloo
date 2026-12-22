@@ -815,6 +815,9 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
             XCTAssertEqual(core.sent["t3"]?.count, 1, name)
             // The role on the machine is the only one that its own answers can stop, and nothing for it is typed here.
             if !name.hasPrefix("rows") { XCTAssertEqual(send().status, 1, name) }
+            if name.hasPrefix("a get") {
+                XCTAssertEqual(detail(run(["peer", "fx-dev"])), "wooloo-crew: fx-dev runs on build-box, which cannot be reached now; nothing was sent", name)
+            }
             XCTAssertTrue(core.sent.keys.allSatisfy { ["t3", "build-box/t2"].contains($0) }, name)
         }
         // A row of this Mac that cannot be read is still an error: it may be a role's.
