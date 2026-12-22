@@ -28,6 +28,8 @@ case "$*" in
 *"--label crew.remote=1"*) printf '{"terminals":[%s]}' "$ACCESS";;
 *"machine ls --json"*) printf '{"machines":[{"name":"build-box","id":"one"},{"name":"studio","id":"%s"},{"name":"old-box"}]}' "${STUDIO:-two}";;
 *"ls --all --json"*) echo '{"terminals":[{"address":"t7"},{"address":"build-box/t8"}]}';;
+*"--json get studio/t9"*) echo x >> "$LOG.gets"; n=$(wc -l < "$LOG.gets")
+    case $((n)) in 3 | 4) echo '{"foreground":{"argv":["claude","-n","dev"]}}';; 5) exit 1;; *) echo '{"foreground":{"argv":["-zsh"]}}';; esac;;
 *"--json get"*) echo '{"parent":"me/t1"}';;
 esac
 """
@@ -143,6 +145,35 @@ class GuideTests(unittest.TestCase):
                                 "its line would start the core there again")
                 self.assertNotIn(("here", "wooloo-crew-check", "kill build-box/t8"), order, "each core ends its own")
 
+    def test_the_cleanup_keeps_what_was_written_on_the_list(self):
+        self.program(self.bin / "git", NOTE + 'case "$*" in *"diff --quiet"*) exit 1;; esac\n')
+        (self.source / "docs").mkdir()
+        (self.source / "docs/crew-remote-mac-check.md").write_text("- [x] seen", encoding="utf-8")
+        results = self.home / "wooloo-crew-check-results"
+        for shell in SHELLS:
+            with self.subTest(shell=shell[0]):
+                self.prepared(shell)
+                calls, _ = self.paste(shell, "cleanup")
+                self.assertEqual((results / "crew-remote-mac-check.md").read_text(encoding="utf-8"), "- [x] seen")
+                self.assertTrue(any(c[1] == "git" and c[4].startswith("worktree remove") for c in calls))
+                shutil.rmtree(results)
+                self.prepared(shell)
+                results.write_text("in the way", encoding="utf-8")
+                calls, shown = self.paste(shell, "cleanup")
+                self.assertIn("can't be saved", shown)
+                self.assertFalse(any(c[1] == "git" and c[4].startswith("worktree remove") for c in calls))
+                results.unlink()
+
+    def test_the_line_is_cut_only_once_claude_was_there_and_exited(self):
+        """The machine says: a shell, a shell, Claude, Claude, nothing, a shell."""
+        for shell in SHELLS:
+            with self.subTest(shell=shell[0]):
+                self.prepared(shell)
+                gets = Path(str(self.log) + ".gets")
+                gets.unlink(missing_ok=True)
+                self.assertIn("studio: off", self.paste(shell, "cut_after_exit studio/t9")[1])
+                self.assertEqual(len(gets.read_text().splitlines()), 6)
+
     def test_the_cleanup_refuses(self):
         cases = {
             "an access is open": ({"ACCESS": '{"address":"t3"}'}, "can still reach t3 of"),
@@ -176,6 +207,16 @@ class GuideTests(unittest.TestCase):
                     self.assertRegex(shown, "STOP: .*not from this preparation")
                     self.assertTrue((self.box / there).exists())
                     shutil.rmtree(self.box / there)
+
+    def test_a_folder_that_is_not_from_the_checks_is_never_deleted(self):
+        yours = self.home / "wooloo-crew-check/yours"
+        yours.parent.mkdir()
+        yours.write_text("mine", encoding="utf-8")
+        for shell in SHELLS:
+            for command in ("prepare me@box", "cleanup"):
+                with self.subTest(shell=shell[0], command=command):
+                    self.assertRegex(self.paste(shell, command)[1], "STOP: .*it is not from these checks")
+                    self.assertEqual(yours.read_text(encoding="utf-8"), "mine")
 
     def test_the_line_script_reaches_the_machine_only_while_it_is_on(self):
         self.prepared(SHELLS[0])

@@ -39,6 +39,8 @@ session_of() { case $1 in build-box) echo wooloo-crew-1;; studio) echo wooloo-cr
 stop_here() { echo "STOP: $*"; return 1; }
 is_machine() { case $1 in build-box | studio) ;; *) stop_here "say build-box or studio."; return 1;; esac; }
 address() { cat "$T/address" 2> /dev/null || { stop_here "nothing is prepared: use 'prepare you@machine'."; return 1; }; }
+# A folder of that name that `prepare` did not make is yours: nothing here deletes it.
+ours() { [ ! -e "$T" ] || [ -e "$T/address" ] || { stop_here "$T exists, and it is not from these checks. Move it to another place first."; return 1; }; }
 test_app_runs() { pgrep -f 'wooloo-crew-check-src/build/.*MacOS/wooloo' > /dev/null; }
 
 # HC_SOCKET would win over HC_SESSION, and lead to whichever core it names.
@@ -71,6 +73,7 @@ again() {
 
 prepare() {
     case ${1:-} in "" | -* | *[[:space:]]*) stop_here "say how you reach the other machine: prepare you@machine"; return 1;; esac
+    ours || return 1
     [ ! -e "$T" ] || { stop_here "$T exists. If 'prepare' ended with READY, use 'again'. If not, use 'cleanup' and then 'prepare'."; return 1; }
     [ ! -e "$CORE_STATE" ] || { stop_here "a herdr-core session $SESSION exists, and it is not from these checks."; return 1; }
     local tool
@@ -175,15 +178,15 @@ line() {
 }
 cut_after_exit() {
     case ${1:-} in build-box/t* | studio/t*) ;; *) stop_here "say its terminal, for example build-box/t1."; return 1;; esac
-    local i
+    local i seen=
     echo "Waiting for Claude to exit in $1. Restart it in the app now."
     for i in $(seq 600); do
-        # Only what the machine says counts: with no answer, it goes on waiting.
+        # Only what the machine says counts: with no answer it goes on waiting, and also while Claude was not yet seen there.
         case $(H --json get "$1" 2> /dev/null | python3 -c 'import json, sys
-print(" ".join(json.load(sys.stdin)["foreground"]["argv"]))' 2> /dev/null) in "" | *claude*) ;; *) line "${1%%/*}" off; return;; esac
+print(" ".join(json.load(sys.stdin)["foreground"]["argv"]))' 2> /dev/null) in "") ;; *claude*) seen=1;; *) [ -z "$seen" ] || { line "${1%%/*}" off; return; };; esac
         sleep 0.2
     done
-    stop_here "its Claude did not exit in two minutes. The line was not cut."
+    stop_here "Claude was not seen to exit there in two minutes. The line was not cut."
 }
 swap() {
     case ${1:-} in there) onbox "ln -sfn studio-2 $THERE/studio";; back) onbox "ln -sfn studio-1 $THERE/studio";; *) stop_here "swap there, or swap back."; return 1;; esac && echo "done"
@@ -231,6 +234,7 @@ remove_there() {
 
 cleanup() {
     local open i checkout
+    ours || return 1
     if [ -d "$CORE_STATE" ]; then
         [ -e "$T/address" ] || { stop_here "a herdr-core session $SESSION exists, and it is not from these checks."; return 1; }
         open=$(access) || { stop_here "the test core can't say which terminals can be reached. Nothing was removed."; return 1; }
@@ -254,7 +258,11 @@ for m in json.load(sys.stdin)["machines"]: print(m["name"])'); do H machine rm "
     if [ -d "$W" ]; then
         checkout=$(git -C "$W" worktree list --porcelain | sed -n '1s/^worktree //p')
         cd "${checkout:-$HOME}" || return 1
-        git worktree remove "$W" || { echo "NOT DONE: $W is still there, and only that."; return 1; }
+        # Your notes, when you wrote them on the list of that checkout. The build leaves files there too, hence --force.
+        if ! git -C "$W" diff --quiet HEAD -- docs/crew-remote-mac-check.md; then
+            mkdir -p "$RESULTS" && cp "$W/docs/crew-remote-mac-check.md" "$RESULTS/" || { echo "NOT DONE: your notes on $W/docs/crew-remote-mac-check.md can't be saved, so $W is still there."; return 1; }
+        fi
+        git worktree remove --force "$W" || { echo "NOT DONE: $W is still there, and only that."; return 1; }
     fi
     echo "DONE."
     [ ! -d "$RESULTS" ] || echo "The results are in $RESULTS."

@@ -4866,6 +4866,25 @@ extension CrewLauncherTests {
         }
     }
 
+    /// The Claude that came back is in front: that its version can't be noted, or the old one cleared, is a warning.
+    func testARoleThatRunsIsNotCalledStoppedForItsVersion() throws {
+        for newer in ["2.1.70", nil] {
+            let h = try farOnAnOlderClaude(newer: newer)
+            // The fake gives every Claude of a terminal the same pid, and a real one has its own: the label is of the one that ended.
+            h.core.update { core in core.terminals.firstIndex { $0.address == "build-box/t2" }.map { core.relabel($0, [CrewRestart.pidLabel: "1"]) } }
+            h.core.update { core in core.overrides["terminal.label"] = { [unowned core] params in
+                guard let labels = params["labels"] as? [String: String], labels[CrewRestart.versionLabel] == nil else { return nil }
+                core.terminals.firstIndex { $0.address == params["terminal"] as? String }.map { core.relabel($0, labels) }
+                return [String: Any]()
+            } }
+            let report = try h.restart(["fx-dev"])
+            XCTAssertEqual(report.entries, [.init(role: "fx-dev", outcome: .restarted(nil), machine: "build-box")], "\(report.lines)")
+            XCTAssertEqual(report.warnings.count, 1, "\(report.warnings)")
+            XCTAssertTrue(report.warnings.first?.hasPrefix("could not note the version of claude that fx-dev runs (") == true, "\(report.warnings)")
+            XCTAssertEqual(h.sent("fx-dev").count, 3)
+        }
+    }
+
     func testARoleOnAMachineIsLeftAloneBeforeExit() throws {
         typealias Change = (Harness) throws -> Void
         func fact(_ key: String, _ value: Any) -> Change { { h in h.core.update { $0.facts["build-box/t2"]?[key] = value } } }

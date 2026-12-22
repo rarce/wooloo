@@ -36,7 +36,7 @@ You need a Mac with Xcode 26, herdr-core 0.1.23 (`hc --version`) and Claude Code
   ```
 
   It builds the test app, makes `~/wooloo-crew-check` on both machines and opens the app. It stops at the first failure with a line that begins with `STOP`; when all is well, the last line is `READY`.
-- [ ] **P2.** In the app's setup choose **Use herdr-core (preview)**, enter the session `wooloo-crew-check` and connect. Create a Space on `~/wooloo-crew-check/crew-check-project`.
+- [ ] **P2.** In the app's setup choose **Use herdr-core (preview)**, put `wooloo-crew-check` in the session field in place of `default`, and connect. Make a new Space (⇧⌘N), type `cd ~/wooloo-crew-check/crew-check-project` in its first terminal, and wait until **Files** shows that folder.
 - [ ] **P3.** `trust`. It opens Claude three times, once in each test folder: accept the folder and type `/exit`. Otherwise its question would stop the start of a role.
 
 **In a new Terminal window, or another day,** the commands of the steps (`H`, `line`, `keep`…) have to be read again. `again` also opens the test app:
@@ -101,7 +101,7 @@ Check 12 needs no step: herdr-core reaches the other machine only with your `ssh
 
 - [ ] **6.1** (check 14) `H server stop; sleep 3; H server start`. The window connects again. See: `lead` at the same address, but at a shell, and `dev` still running. The Crew tab says that `lead` isn't running Claude. Now `H attach build-box/tN` and tell `dev`: "Send lead the word CHERRY, as your instructions say." See: does it look first and **not** send, and say so? `keep lead-is-a-shell build-box/tN`. Leave with `ctrl+\`. If it sent the word, it is in `lead`'s shell as text: write it down.
 - [ ] **6.2** **Start Crew…** See: `lead` resumes in its tab. Ask `dev` again for CHERRY. See: it arrives.
-- [ ] **6.3** (5.4) Close `lead`'s tab and start only `lead` again. See: `dev`'s row says that `lead` has a new terminal since and to start the crew; its menu offers no restart. Start the crew. See: `dev` is started again with its conversation, the line goes away, and it can answer `lead`.
+- [ ] **6.3** (5.4) With `dev` idle, close `lead`'s tab. See: `dev`'s row says that `lead`'s terminal was ended and to start the crew; its menu offers no restart. **Start Crew…** See: `lead` in a new terminal, `dev` started again with its conversation, the line gone, and `dev` can answer `lead`. Then, through `lead`, give `dev` something that takes some minutes, and while it works close `lead`'s tab and start the crew. See: `dev` is left alone, and its row says that `lead` has a new terminal since. When `dev` has finished, start the crew again. See: as the first time. (If `dev` finished before the start, say so and go on.)
 - [ ] **6.4** (check 8) `studio`'s folder is a link to `studio-1`, and until now that was the same place. Close `reviewer`'s terminal (`H kill studio/tN`), then `swap there`, and start the crew. See: does the plan or the start refuse, and say that the folder is another one? `swap back`, and start it. See: `reviewer` runs.
 
 ## 7. Moving, a new name, and an old copy
@@ -123,7 +123,7 @@ Check 12 needs no step: herdr-core reaches the other machine only with your `ssh
 - [ ] **9.3** Open it again and press **Revoke and Start Again**. See: "Revoked", `lead` in a new tab with its conversation, and that `build-box` has access again because `dev` is still placed there.
 - [ ] **9.4** `reach build-box/tN NAME`, with dev's new address and the name of 9.1. See: `denied`. Tell `lead`: "Send dev the word MELON." See: it arrives and is answered.
 - [ ] **9.5** Close `dev`'s terminal and run it on this Mac (**Machine** > **Run on This Mac**). Open the Revoke and take off the tick that starts the crew again. See: `lead`'s terminal ends and nothing starts. The "⋯" menu doesn't offer the Revoke any more. `access` prints nothing.
-- [ ] **9.6** Quit the test app, and `cleanup`. The last lines are `DONE.` and where the results are.
+- [ ] **9.6** Quit the test app, and `cleanup`. The last lines are `DONE.` and where the results are. If you ticked the boxes in the copy of this list in `~/wooloo-crew-check-src`, it is saved with them.
 
 `cleanup` refuses while the other machine can still reach a terminal of the test session. If the Revoke of the app fails, `cut_access` ends that access without it. If the other machine is off, `cleanup` removes nothing: run it when it is back. Do it even if you stopped halfway.
 
