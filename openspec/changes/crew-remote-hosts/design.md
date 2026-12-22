@@ -574,6 +574,13 @@ and another Space's labels made the new lead there.
 - **Which conversation ids a machine can know.** The hub's: its record has `crew.session`, and reading it is part of the access that was accepted. Those of the role placed there: its own
   labels and transcript. Any that the hub's screen shows, which the same access reads: `wooloo-crew whois` prints a peer's there, and a conversation that the old helper started is named `<role>-<id>`.
   Any that a message or a prompt sent to it quotes. So another role can be held back too by a machine that means it, and its way out is the new conversation.
+- **Accepted limit: a claim is seen only while core lists the terminal.** If the hosts file stops placing a role on m (the entry is taken off, or names another place) while the role runs
+  there and m is not connected, the plan has nothing that says where it ran: it resumes the recorded conversation in the new place, with no warning. When m is back, the role runs in its new
+  place, so the claim is not said either; the plan says only that m can still reach the hub, and Revoke ends that. Taking a role out of the crew and adding it again does not lead here by
+  itself: the save refuses the change of roster while m cannot be checked, if this session started the role there (T2); where T2 allows it (no session noted, with a warning), and for a
+  `crew.toml` edited by hand, the entry of the hosts file stays, and an added role is left alone until m answers. Today only a hosts file edited by hand takes a running role off its
+  machine. **The machine picker (5.3) will write that file without a change of roster, so it has to ask about the old machine itself before it takes a role off or moves it.** A warning about
+  every machine that is not connected is not the answer: most have nothing to do with the crew.
 
 ## Risks / Trade-offs
 
