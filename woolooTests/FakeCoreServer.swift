@@ -109,6 +109,10 @@ final class FakeCore: @unchecked Sendable {
     var cancellation = Cancellation.cancelsTheSend
     /// `terminal.send` to these addresses is refused with the error kind named: nothing is typed.
     var refusedSends: [String: String] = [:]
+    /// The message of every error, which for a call about a terminal on a machine may be the machine's own words.
+    var errorMessage: String?
+    /// The `address` that `terminal.get` answers with, by the one asked for, when it is not that one.
+    var addressInGet: [String: String] = [:]
     private var statusClock: UInt64 = 0
     /// Documents by name: the value (nil when deleted or never written) and its version.
     var documents: [String: (value: Any?, version: Int)] = [:]
@@ -566,7 +570,8 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 } else if let address = params["terminal"] as? String, core.terminals.contains(where: { $0.address == address }) {
                     core.read(address)
                     let terminal = core.terminals.first { $0.address == address }!
-                    result = try core.raw(terminal)
+                    let record = try core.raw(terminal)
+                    result = core.addressInGet[address].map { record.merging(["address": $0]) { $1 } } ?? record
                     core.afterGet?(terminal.address)
                 } else {
                     errorKind = "not_found"
@@ -701,7 +706,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
         }
         let reply: [String: Any] = result.map { ["jsonrpc": "2.0", "id": request["id"] ?? 0, "result": $0] }
             ?? ["jsonrpc": "2.0", "id": request["id"] ?? 0,
-                "error": ["code": -32000, "message": "refused \(method)", "data": ["kind": errorKind]]]
+                "error": ["code": -32000, "message": core.errorMessage ?? "refused \(method)", "data": ["kind": errorKind]]]
         var frame = CoreFrame(channel: 0, kind: .data, payload: try JSONSerialization.data(withJSONObject: reply)).encoded()
         if method == "terminal.attach", let channel = (result as? [String: Any])?["channel"] as? UInt32 {
             let paint = core.initialPaintForAttach.map { $0(params) } ?? core.initialPaint

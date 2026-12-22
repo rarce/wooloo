@@ -93,6 +93,20 @@ final class CrewStarHealthTests: XCTestCase {
         XCTAssertEqual(front(11, argv: [String(repeating: "a", count: 90)]), .other(String(repeating: "a", count: 40)))
     }
 
+    func testAProgramNameIsLimitedInScalarsAndAnEmptyOneGivesWayToCoresName() {
+        // One character made of 90 scalars.
+        guard case .other(let name) = front(11, argv: ["e" + String(repeating: "\u{301}", count: 89)]) else { return XCTFail("not another program") }
+        XCTAssertEqual(name.unicodeScalars.count, 40)
+        XCTAssertEqual(front(11, argv: ["", "x"], name: "less"), .other("less"))
+        XCTAssertEqual(front(11, argv: [""]), .other("another program"))
+    }
+
+    func testAnotherMachinesTextIsShownOnOneLineWithoutWhatCannotBeSeen() {
+        XCTAssertEqual(Star.shown(" ssh: refused\r\n\tby\u{1b} build\u{202e}-box\u{2028}now ", limit: 200), "ssh: refused by build-box now")
+        XCTAssertEqual(Star.shown("ab cd", limit: 3), "ab")
+        XCTAssertEqual(Star.shown("\n\u{200b}", limit: 200), "")
+    }
+
     // MARK: Which core launched a role
 
     private func origin(server: String? = nil, named: String? = nil, placed: String? = nil, noted: Bool = false) -> Star.Origin {

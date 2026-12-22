@@ -4,14 +4,18 @@ import Foundation
 /// the machines `machine.list` shows, what `machine.exec` answers, and the one shell line that asks a machine
 /// whether a role can run there. Pure: nothing here talks to a core (`CrewMachinesClient` does).
 enum CrewMachines {
+    /// The words core has for a machine's state.
+    static let states: Set<String> = ["connecting", "connected", "needs_login", "needs_update", "unreachable", "blocked", "inbound_only"]
+
     /// One entry of `machine.list`, of what the plan reads. Core's other fields are ignored.
     struct Machine: Decodable, Equatable, Sendable {
         let name: String
-        /// `connecting`, `connected`, `needs_login`, `needs_update`, `unreachable`, `blocked` or `inbound_only`.
+        /// One of `states`.
         let state: String
         /// The machine's `hc` version when last seen; absent or empty is "cannot tell".
         let version: String?
-        /// Why it is not connected, when core says.
+        /// Why it is not connected, when core says. It may be the machine's own words: the plan shows it to a person, on one line,
+        /// and `wooloo-crew`, whose reader is a role, never does.
         let why: String?
         /// The permanent id of the machine's own core, which its name is not: names belong to the core that lists them.
         let id: String?
@@ -20,8 +24,17 @@ enum CrewMachines {
             self.name = name
             self.state = state
             self.version = version
-            self.why = why
+            self.why = why.map { CrewStarHealth.shown($0, limit: 200) }.flatMap { $0.isEmpty ? nil : $0 }
             self.id = id
+        }
+
+        private enum CodingKeys: String, CodingKey { case name, state, version, why, id }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(name: try values.decode(String.self, forKey: .name), state: try values.decode(String.self, forKey: .state),
+                      version: try values.decodeIfPresent(String.self, forKey: .version), why: try values.decodeIfPresent(String.self, forKey: .why),
+                      id: try values.decodeIfPresent(String.self, forKey: .id))
         }
 
         var isConnected: Bool { state == "connected" }

@@ -181,7 +181,7 @@ replies, error strings, tokens, frames and send history are what they were (a te
   `.different` the helper asks that machine **once** with the plan's own probe (`CrewMachines.probeLine(root:)`, whose
   `cd -- <root> && pwd -P` is `Probe.physicalRoot`, the same function the plan calls, not `realpath`) and compares again with `resolvedRoot`, so a
   root written through a symlink that the plan accepted is accepted here too; if it cannot ask or the probe does not say, it refuses with
-  `CrewHostsPath.explain`. A role with a worktree is
+  `CrewHostsPath.explain` (4.1e: `CrewRemoteMessaging.mismatch`, which leaves out the directory the machine reports). A role with a worktree is
   not placed (2a), so there is no worktree branch. **Token** `"<machine>:<crew.core>:<crew.session>"`; the local token is unchanged.
 - **M3. `peer`/`send` to a remote recipient.** The flow is today's (`terminal.get M/tN`, `identify`, record, frame, `terminal.send`, no
   `caller`), with: the recipient's `turn` and `status_ms` read in the `terminal.get` that precedes the send and kept; the rate limit and
@@ -405,6 +405,16 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   - a role that another core launched: *"fx-dev was started by another herdr-core (its session is called a; it may be on another Mac), so it answers to that core's hub."*, with the parenthesis
     of H5 when there is no valid session. The answer is otherwise the one of today, with exit status 0 and `identified` as `identify` says.
 
+  **No text of a machine is printed by `wooloo-crew`**, however clean: a role reads what the tool prints as wooloo's own word, and whoever runs on the machine writes what the machine says (a line in a `.bashrc` is enough:
+  core puts what `ssh` printed in the `why` of `machine.list`). What is printed of a machine has a fixed form or equals something this Mac already has: a terminal's id is `t` and digits, in an address and in `crew.hub` (another counts as
+  none: the terminal is not listed, the hub is `unknown`); `crew.core` is hexadecimal and `crew.session` a UUID, or `identify` refuses; the state of a machine is one of core's words, or is left out, and its `why` always is;
+  the session of these texts is named only when the placement notes the same one (*"started from another session"*, or no name for another core's); "Checkout mismatch" names our root and not the directory the machine reports; and a refusal by core about
+  a terminal on a machine is told by its kind, without the message. The plan, which a person reads, still shows them, on one line, without control or invisible characters and cut.
+
+  **The project's lock and a machine that hangs.** Until core gives such a machine up (some 30 s), `terminal.list` takes 3 s and a question to the machine more than 10 s, and the crew's other commands wait for the lock meanwhile. In a crew with a placed role, `peer` and `whois`,
+  which type nothing, let it go once they have the manifest and the hosts file: they need it only to wait for a start to end. A `send` that is refused whatever the machine answers lets it go before asking. Any other `send` keeps it from the list to the end,
+  so sends still wait for one another, 3 s each, while a machine hangs; changing that touches the delivery path (4.2).
+
   With several claimants `whois` picks no terminal (M5), so it reads neither an origin nor a hub and gives no warning.
 
   An `uncertain` result (M4) that tells the sender to "ask the role" ends with the sentence of `whois`, which says nothing of a message, and *"Read its answer in ADDR."*: that of `send` would say
@@ -416,8 +426,8 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   launched* (its `crew.hub.server` is there and is not the `hello` id of the helper's own connection, H5) is **refused**, not warned about, with the status `rejected`, since trying again cannot help: it answers to that core's hub, which may be on another Mac, so a message from here would only interrupt it.
   `peer` gives no token and `send` types nothing; `whois` still describes it, with the warning above. *"fx-dev was started by another herdr-core (its session is called a; it may be on another Mac), so it answers to that core's hub; nothing was sent."*, with the parenthesis of H5 when there is no valid session.
   *A role that is not listed* (`unreachable`), by H1, instead of today's "No local instance of fx-dev in this crew". Nobody could check whether it runs there, so no text says that it does:
-  *"The crew places fx-dev on build-box, which is not connected (unreachable: refused); nothing was sent"*; *"The crew places fx-dev on build-box, whose terminals could not be read now; nothing was sent"* (`unknown`);
-  *"The crew places fx-dev on build-box, which has a terminal of this crew that this core did not list; nothing was sent"* (`unlisted`: that terminal may be another role's); *"fx-dev was started on another machine that was called build-box; nothing was sent"* (`anotherMachine`); and, only for `absent`, *"No live role on build-box (the crew places fx-dev there)"*,
+  *"The crew places fx-dev on build-box, which is not connected (unreachable); nothing was sent"*; *"The crew places fx-dev on build-box, whose terminals could not be read now; nothing was sent"* (`unknown`);
+  *"The crew places fx-dev on build-box, which has a terminal of this crew that this core did not list; nothing was sent"* (`unlisted`: that terminal may be another role's); *"fx-dev was started on another machine that was called build-box; nothing was sent. If it no longer runs there, take the role off the machine and place it again"* (`anotherMachine`, with the plan's way out); and, only for `absent`, *"No live role on build-box (the crew places fx-dev there)"*,
   which `whois` says today also for a machine that is down. `whois` answers these with the same sentences and status, without "; nothing was sent". The sentence of `anotherMachine` comes with the check of the machine's id (H6):
   whichever of 4.1d and 4.1e lands second adds it to the helper, with its test.
   *Left as they are:* a role that the list shows live but whose `terminal.get` fails (*"fx-dev runs on build-box, which cannot be reached now; nothing was sent"*), and two claims of a placed role, one local and one listed on the machine

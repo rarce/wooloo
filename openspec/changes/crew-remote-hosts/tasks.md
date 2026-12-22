@@ -98,7 +98,7 @@
   - [x] 4.1d Sessions (H5, H6): the launching session and the machine's core id are noted before the run, as a precondition, and the run carries the launching core's id, which decides whose role it is (`crew.hub.server`, from the connection's `hello`; without it the run is not sent), and the session, for the texts (`crew.hub.session`); a machine with another core id is
     `unknown`, with its own sentence; a live role of unknown origin is left alone unless its hub is on this core; a role started from another session is
     left alone by the plan and by Revoke until it is released.
-  - [ ] 4.1e `wooloo-crew` (H7): the `warning` of `peer`, `send` and `whois`, the refusal for a role that another core launched, and what is said when the machine is down or cannot be read;
+  - [x] 4.1e `wooloo-crew` (H7): the `warning` of `peer`, `send` and `whois`, the refusal for a role that another core launched, and what is said when the machine is down or cannot be read;
     a local terminal of a placed role is not a ready recipient, nor a sender, until its machine answers `absent`.
 
 - [ ] 4.2 (design.md "Phase 4" T1-T4; needs 4.1a and 4.1d) `CrewManifestTransition` (`validate_transition`): a live role on a declared machine blocks a roster, board-writer or
