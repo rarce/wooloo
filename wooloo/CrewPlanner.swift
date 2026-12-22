@@ -30,6 +30,10 @@ enum CrewPlanner {
         var freshRoles: Set<String> = []
         /// Whether `role` starts a new conversation over the recorded one.
         func startsFresh(_ role: String) -> Bool { fresh || freshRoles.contains { CrewBoardText.same($0, role) } }
+        /// The conversation a role with no terminal of its own resumes: the one recorded for it, unless it starts fresh.
+        func recordedSession(of role: CrewManifest.Role) -> String? {
+            recorded[role.name].flatMap { resume && !startsFresh(role.name) && $0.kind == role.kind ? $0.session : nil }
+        }
         var statusExists = false
         /// The current content of `.herdr/status.schema.json`, when there is one.
         var currentSchema: String?
@@ -224,7 +228,7 @@ enum CrewPlanner {
                 plan.steps.append(.warn("\(role.name): \(noProgram(unknown.address))"))
                 continue
             }
-            if let remote, let standing = remoteStanding(role, crew: crew, chosen: hubIdentity, in: remote) {
+            if let remote, let standing = remoteStanding(role, crew: crew, chosen: hubIdentity, recorded: e.recordedSession(of: role), in: remote) {
                 switch standing {
                 case .current: break
                 case .leaveAlone(let why):
@@ -292,8 +296,7 @@ enum CrewPlanner {
             }
             // A role that runs on a machine is decided once the hub is, below: it needs the hub's terminal to call back.
             if remote?.hosts.machine(of: role.name) != nil {
-                let recorded = e.recorded[role.name].flatMap { e.resume && !e.startsFresh(role.name) && $0.kind == role.kind ? $0.session : nil }
-                deferred.append((role, recorded, nil))
+                deferred.append((role, e.recordedSession(of: role), nil))
                 continue
             }
             // A crew whose tabs are gone resumes each role's recorded conversation in a new tab.

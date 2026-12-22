@@ -228,7 +228,7 @@ extension CrewPlanner {
 
     /// What `CrewRemoteHub.judge` makes of the role's terminal on its machine, nil when the role has none there (a role that is not
     /// on a machine, or has no live terminal yet).
-    static func remoteStanding(_ role: CrewManifest.Role, crew: String, chosen: CrewRemoteHub.Identity?,
+    static func remoteStanding(_ role: CrewManifest.Role, crew: String, chosen: CrewRemoteHub.Identity?, recorded: String?,
                                in remote: CrewRemotePlan.Input) -> CrewRemoteHub.Standing? {
         guard let machine = remote.hosts.machine(of: role.name), let placement = remote.hosts.placement(on: machine),
               let terminal = terminals(of: role.name, on: machine, crew: crew, in: remote.terminals).first else { return nil }
@@ -238,7 +238,7 @@ extension CrewPlanner {
         }
         return CrewRemoteHub.judge(role: role.name, machine: machine, terminal: terminal,
                                    status: claimed.flatMap { remote.hubStatuses[$0.address] }, chosen: chosen,
-                                   root: placement.root, resolvedRoot: resolved)
+                                   root: placement.root, resolvedRoot: resolved, recorded: recorded)
     }
 
     /// Whether the hub's terminal is there for a remote role to call back, from what the plan decided for the hub's role.

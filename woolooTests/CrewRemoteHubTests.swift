@@ -107,6 +107,44 @@ final class CrewRemoteHubTests: XCTestCase {
         guard case .leaveAlone = judge(finished, status: .gone, chosen: nil) else { return XCTFail("finished elsewhere") }
     }
 
+    // MARK: A terminal where no agent was launched (#540)
+
+    private func unlaunched(front: UInt64? = 5, argv: [String] = ["-zsh"], cwd: String = "/home/ci/wooloo", labels: [String: String] = [:]) -> CrewPlanTerminal {
+        var terminal = role(agent: nil)
+        terminal.labels.merge(["crew.core": "n1"]) { $1 }
+        terminal.labels.merge(labels) { $1 }
+        terminal.state = "live"
+        terminal.pid = 5
+        terminal.foreground = .init(pid: front, name: nil, argv: argv, cwd: cwd)
+        (terminal.statusApp, terminal.statusState) = (nil, nil)
+        return terminal
+    }
+
+    func testATerminalWhereNoAgentWasLaunchedIsReplacedByANewConversation() {
+        // Neither the id it was made with nor its directory is a conversation's.
+        for terminal in [unlaunched(), unlaunched(cwd: "/tmp"), unlaunched(labels: ["crew.session": "not-a-uuid"]), unlaunched(labels: ["crew.agent": ""])] {
+            guard case .replace(let found) = judge(terminal, status: .gone, chosen: nil) else { return XCTFail("\(judge(terminal, status: .gone, chosen: nil))") }
+            XCTAssertNil(found.session)
+            XCTAssertFalse(found.launched)
+            XCTAssertEqual(found.text, "replace dev on build-box (build-box/t2): its hub t1 is gone; start a new conversation")
+        }
+        XCTAssertEqual(judge(unlaunched()), .current)
+        let recorded = CrewRemoteHub.judge(role: "dev", machine: "build-box", terminal: unlaunched(), status: .gone, chosen: nil,
+                                           root: "/home/ci/wooloo", resolvedRoot: nil, recorded: session)
+        guard case .replace(let resumed) = recorded else { return XCTFail("\(recorded)") }
+        XCTAssertEqual(resumed.session, session, "an earlier conversation of the role is not lost")
+    }
+
+    func testATerminalWhereNoAgentWasLaunchedAndSomethingRunsIsLeftAlone() {
+        let later = "; Bring Up replaces it when its shell is free"
+        XCTAssertEqual(judge(unlaunched(front: 9, argv: ["vim", "x"]), status: .gone, chosen: nil), .leaveAlone("vim runs in its terminal" + later))
+        XCTAssertEqual(judge(unlaunched(front: 9, argv: ["claude", "--resume", session]), status: .gone, chosen: nil),
+                       .leaveAlone("a Claude that wooloo did not start runs in its terminal" + later))
+        XCTAssertEqual(judge(unlaunched(front: nil), status: .gone, chosen: nil), .leaveAlone("what runs in its terminal could not be read" + later))
+        XCTAssertEqual(judge(unlaunched(), status: .unreadable, chosen: nil), .leaveAlone("its hub t1 could not be read"))
+        XCTAssertEqual(judge(unlaunched(labels: ["crew.core": ""]), status: .gone, chosen: nil), .leaveAlone("it is not a Claude role that wooloo started"))
+    }
+
     // MARK: Strays
 
     func testAMachineThatIsNoLongerDeclaredIsNamedOnceAndOnlyForThisHub() {
