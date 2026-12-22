@@ -27,6 +27,8 @@ struct CrewRevokeEnds: Codable, Equatable, Sendable {
         }
     }
 
+    /// The project as it was named when this was made. The crew's id follows the links of that path, which can be changed by typing in the hub.
+    let root: String?
     /// The id of the core whose addresses these are, and the crew's: a confirmation is good for no other.
     let core: String
     let crew: String
@@ -43,7 +45,8 @@ struct CrewRevokeEnds: Codable, Equatable, Sendable {
     let manifest: String?
 
     /// `terminals` are all that core has, finished ones too. With no `hubRole` a hub is only known by its mark.
-    init(terminals: [CrewPlanTerminal], crew: String, hubRole: String?, core: String, hosts: CrewHosts? = nil, manifest: String? = nil) {
+    init(terminals: [CrewPlanTerminal], crew: String, hubRole: String?, core: String, root: String? = nil, hosts: CrewHosts? = nil, manifest: String? = nil) {
+        self.root = root
         self.hosts = hosts.map(Hosts.init)
         self.manifest = manifest
         self.core = core

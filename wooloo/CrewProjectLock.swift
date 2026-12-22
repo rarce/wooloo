@@ -85,7 +85,13 @@ final class CrewProjectLock {
 /// nothing: a Revoke goes on without it, and looks again with the project's lock in hand.
 enum CrewRevokeLock {
     static let fileName = "wooloo-crew-revoke.lock"
-    static let stopped = "A Revoke is running, so the start stopped."
+
+    /// Why a start stopped. Right after its own Revoke, which has let the lock go, only another program can hold it; otherwise nothing tells which.
+    static func stopped(in commonDirectory: String, afterRevoke: Bool) -> String {
+        let path = (commonDirectory as NSString).appendingPathComponent(fileName)
+        return afterRevoke ? "Another program holds \(path), so the start stopped. Close that program first."
+            : "A Revoke is running, or another program holds \(path), so the start stopped."
+    }
 
     /// Nil when it cannot be made or something else keeps it. A start that looks at it holds it for a moment, hence the short wait.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")

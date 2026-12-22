@@ -34,8 +34,11 @@ enum CrewLauncher {
         var restartSend: TimeInterval = CrewMessaging.draftBudget
         var restartCancel: TimeInterval = CrewMessaging.cancelGrace
         var exitWait: TimeInterval = CrewRestart.exitWait
-        /// How long a Revoke waits for another command before it ends the hub without the project's lock.
+        /// How long a Revoke waits for another command before it looks, without the project's lock, for what else gives access.
         var revokeWait: TimeInterval = 5
+        /// How long it waits for what core says of a confirmed hub before it ends it by its address alone, and for core's answer to the end.
+        var revokeLook: TimeInterval = 1
+        var revokeKill: TimeInterval = 3
         /// How long a start that failed waits for a machine to say whether its role is up, which must not hold back what failed.
         var machineRead: TimeInterval = 2
     }
@@ -164,6 +167,7 @@ enum CrewLauncher {
         let run = Run(manifest: manifest, root: root, crew: crew, place: place,
                       space: CrewPlanner.woolooSpace(own, wanted: space), connection: connection, hc: hc, session: session, tools: tools,
                       commonDirectory: commonDirectory, cancellation: cancellation)
+        run.followsRevoke = afterRevoke != nil
         if let remoteInput {
             let roles = manifest.roles.map { CrewRemotePlan.Role(name: $0.name, worktree: $0.worktree) }
             let hub = CrewRemotePlan.hubRole(hosts: hosts, writer: manifest.board.writer, roles: roles)
