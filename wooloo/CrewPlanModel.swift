@@ -124,6 +124,15 @@ struct CrewPlanTerminal: Decodable, Equatable, Sendable {
 
     func label(_ key: String) -> String? { labels[key] }
 
+    /// What choosing the crew's hub reads of it.
+    var star: CrewStarHealth.Terminal { .init(address: address, state: state, labels: labels) }
+
+    /// What it says of the hub, when it is the hub's (`CrewStarHealth.hub`). One that could not be read says nothing.
+    var hubRead: CrewStarHealth.Read {
+        unread ? .failed : .record(.init(state: state, pid: pid, frontPid: foreground?.pid, argv: foreground?.argv,
+                                         name: foreground?.name, app: statusApp))
+    }
+
     /// The shell itself is in the foreground: nothing runs in it.
     var shellInFront: Bool {
         if let front = foreground?.pid, let pid { return front == pid }
@@ -293,6 +302,9 @@ struct CrewPlan: Equatable, Sendable {
     var consents: [CrewHostsConsent.Request] = []
     /// The machines the hosts file no longer names that can still reach the hub (`CrewRemoteHub.strays`).
     var strays: [String] = []
+    /// The warnings that are true only until the start does what the plan says (a hub at a shell that it resumes): the preview says them,
+    /// the start's own reply does not.
+    var untilStarted: Set<String> = []
 
     static func == (lhs: CrewPlan, rhs: CrewPlan) -> Bool {
         lhs.steps == rhs.steps && lhs.consents == rhs.consents && lhs.strays == rhs.strays && lhs.verdicts.count == rhs.verdicts.count

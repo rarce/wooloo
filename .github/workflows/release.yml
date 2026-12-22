@@ -1,9 +1,10 @@
 name: Release
 
-# Pushing a tag vX.Y.Z, matching MARKETING_VERSION, on a commit of main whose CI passed builds
-# wooloo and publishes the GitHub release with the archive and the signed Sparkle feed. Installed
-# copies read the feed from the latest release (SUFeedURL in wooloo/Info.plist), so every release
-# must carry appcast.xml.
+# Pushing a tag vX.Y.Z, matching MARKETING_VERSION, on a commit of main runs the full verification on
+# that commit and builds wooloo beside it. Only when both passed does it publish the GitHub release
+# with the archive and the signed Sparkle feed. Pull requests and main run only the quick check
+# (ci.yml), which is never evidence for a release. Installed copies read the feed from the latest
+# release (SUFeedURL in wooloo/Info.plist), so every release must carry appcast.xml.
 #
 # The build job runs Swift packages and build scripts with a read-only token and no signing key,
 # and signs ad hoc. Only the publish job, which builds nothing, can write releases and read the
@@ -21,13 +22,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build
-    runs-on: macos-26
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      actions: read
+  check:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
         with:
@@ -46,9 +44,8 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match MARKETING_VERSION ($marketing)"
             exit 1
           fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
 
-      # Installed copies update to this build within a day, so it must be what main tested.
+      # Installed copies update to this build within a day, so it must be on main.
       - name: Check the commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -58,9 +55,26 @@ jobs:
             echo "::error::$GITHUB_REF_NAME is not on main"
             exit 1
           fi
-          # A PR's required check can pass without macOS for docs-only changes.
-          # Require actual tests from a successful main push of this exact commit.
-          python3 scripts/ci_policy.py release
+
+  # Part of the tag's own run, so what passes is this exact commit, and no other run can stand in for it.
+  verify:
+    name: Full verification
+    needs: check
+    uses: ./.github/workflows/full.yml
+
+  # Beside the verification, to save its time: this job has no keys and publishes nothing.
+  build:
+    name: Build
+    needs: check
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Set the version
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
 
       - name: Select Xcode 26
         run: |
@@ -130,7 +144,8 @@ jobs:
 
   publish:
     name: Sign and publish
-    needs: build
+    # Both must have succeeded: without an `if`, a failed or skipped one skips this job.
+    needs: [verify, build]
     runs-on: macos-26
     timeout-minutes: 15
     permissions:

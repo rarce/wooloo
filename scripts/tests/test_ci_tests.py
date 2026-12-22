@@ -1,0 +1,96 @@
+import contextlib
+import io
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import ci_tests as tests
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class SelectionTests(unittest.TestCase):
+    strict, slow = ["A", "B"], ["A/testSlow", "C/testSlow"]
+
+    def runs(self, job, name):
+        """Whether xcodebuild would run Class/test with the job's arguments."""
+        owner = name.split("/")[0]
+        given = {"only": set(), "skip": set()}
+        for argument in tests.arguments(job, self.strict, self.slow):
+            kind, target = argument[1:].split("-testing:woolooTests/")
+            given[kind].add(target)
+        return (not given["only"] or bool({name, owner} & given["only"])) and not {name, owner} & given["skip"]
+
+    def test_a_quick_test_runs_in_exactly_one_job_and_a_slow_one_in_none(self):
+        for name in ("A/testQuick", "B/testQuick", "C/testQuick", "New/testNew", "TerminalRenderingTests/testOther"):
+            with self.subTest(name=name):
+                self.assertEqual([self.runs("plain", name), self.runs("strict", name)].count(True), 1)
+        self.assertTrue(self.runs("plain", "New/testNew"), "what the list does not name runs in the plain job")
+        for name in self.slow:
+            with self.subTest(name=name):
+                self.assertFalse(self.runs("plain", name) or self.runs("strict", name))
+
+    def test_the_full_run_leaves_out_only_the_pixel_snapshots(self):
+        for name in ("A/testQuick", "A/testSlow", "C/testSlow", "New/testNew"):
+            self.assertTrue(self.runs("full", name))
+        self.assertEqual(tests.arguments("full", self.strict, self.slow), [
+            "-skip-testing:woolooTests/ViewSnapshotTests",
+            "-skip-testing:woolooTests/TerminalRenderingTests/testSnapshotsMatch"])
+
+    def test_no_job_runs_the_pixel_snapshots(self):
+        for job in ("plain", "strict", "full"):
+            for name in ("ViewSnapshotTests/testAny", "TerminalRenderingTests/testSnapshotsMatch"):
+                self.assertFalse(self.runs(job, name))
+
+
+class ListTests(unittest.TestCase):
+    def test_the_checked_in_list_names_only_tests_that_exist(self):
+        strict, slow = tests.parse(tests.LIST.read_text(encoding="utf-8"))
+        sources = [path.read_text(encoding="utf-8") for path in (ROOT / "woolooTests").glob("**/*.swift")]
+        self.assertEqual(tests.missing(strict, slow, sources), [],
+                         "renamed or removed: rename or delete their lines in scripts/ci-quick-tests.txt")
+
+    def test_a_name_that_is_gone_is_reported(self):
+        sources = ["final class A: XCTestCase { func testOne() {} }", "extension A { func testTwo() async throws {} }"]
+        self.assertEqual(tests.missing(["A", "Gone"], ["A/testOne", "A/testTwo", "A/testThree", "B/testOne"], sources),
+                         ["Gone", "A/testThree", "B/testOne"])
+
+    def test_a_line_it_does_not_understand_or_no_strict_class_is_an_error(self):
+        self.assertEqual(tests.parse("# note\nstrict A\n\nslow B/testX 2.0 # why\n"), (["A"], ["B/testX"]))
+        for text in ("", "slow B/testX 2", "strict A\nslow B 2", "strict A\nslow B/testX", "strict A B",
+                     "strict A\nskip B", "strict A\nstrict A", "strict A\nslow A/helper 3"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                tests.parse(text)
+
+    def test_the_list_is_written_from_the_mean_of_the_logs(self):
+        log = "\n".join([
+            "2026-12-22T00:22:32Z Test case 'A.testSlow()' passed on 'My Mac - wooloo (1)' ({} seconds)",
+            "Test case 'A.testQuick()' passed on 'My Mac - wooloo (1)' (0.500 seconds)",
+            "Test case 'B.testQuick()' failed on 'My Mac - wooloo (2)' (0.400 seconds)",
+            "Test case 'B.testOff()' skipped on 'My Mac - wooloo (2)' (0.001 seconds)"])
+        mean = tests.times([log.replace("{}", "1.000"), log.replace("{}", "3.000")])
+        self.assertEqual(mean, {"A/testSlow": 2, "A/testQuick": 0.5, "B/testQuick": 0.4})
+        strict, slow = tests.choose(mean, 1.5, 0.5)
+        self.assertEqual((strict, slow), (["B"], {"A/testSlow": 2}), "a class goes to the strict job whole")
+        self.assertEqual(tests.parse(tests.render(1.5, strict, slow)), (["B"], ["A/testSlow"]))
+
+
+class ScriptTests(unittest.TestCase):
+    def test_an_unknown_job_never_reaches_xcodebuild(self):
+        for job in ([], ["other"]):
+            result = subprocess.run(["bash", str(ROOT / "scripts/ci-xcodebuild-test.sh"), *job],
+                                    capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("Usage", result.stderr)
+
+    def test_an_unreadable_log_leaves_the_list_alone(self):
+        before = tests.LIST.read_bytes()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(tests.main(["update", "--cut", "1.5", "/dev/null"]), 1)
+        self.assertEqual(tests.LIST.read_bytes(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

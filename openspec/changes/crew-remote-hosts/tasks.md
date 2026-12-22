@@ -91,9 +91,9 @@
   - [x] 4.1a The fake core leaves the terminals of a machine that does not answer out of `terminal.list`, as core 0.1.23 does; `CrewMachines.presence`
     (H1): a placed role that is not listed is created or resumed only when its own machine answers that it has no live terminal of the crew (asked by `crew.project`, not by `crew.tab`), in the plan and in the start.
     "Running" is per role and not per machine, in `CrewLauncher`, `planBundle` and the early return of `CrewRemoteFacts.input`; another role of the crew on the machine leaves the placed one alone.
-  - [ ] 4.1b `CrewStarHealth` (H2, H3), pure and compiled by the helper: the role's link to the hub, moved out of `CrewRemoteHub.judge` with no new
+  - [x] 4.1b `CrewStarHealth` (H2, H3), pure and compiled by the helper: the role's link to the hub, moved out of `CrewRemoteHub.judge` with no new
     condition for a replacement, and the hub's five states (`ended`, `unknown`, `shell`, `agent`, `other`). `Identity`, `Status`, `claimed`, the label names, `claudeArguments` and the choice of the current hub move with it; so that 4.1d and 4.1e can go side by side, it also has the names of the two new labels and `origin` (H5), which nothing uses until then.
-  - [ ] 4.1c The plan (H4): a hub at a shell is resumed in its terminal and the roles on machines stay; a hub with another program gets a warning only, and no role is started on a machine meanwhile; a hub or a
+  - [x] 4.1c The plan (H4): a hub at a shell is resumed in its terminal and the roles on machines stay; a hub with another program gets a warning only, and no role is started on a machine meanwhile; a hub or a
     role with no `pid` or `foreground` is left alone. Needs #520 in main, with a test that a hub resumed after a core restart can send.
   - [ ] 4.1d Sessions (H5, H6): the launching session and the machine's core id are noted before the run, as a precondition, and the run carries the launching core's id, which decides whose role it is (`crew.hub.server`, from the connection's `hello`; without it the run is not sent), and the session, for the texts (`crew.hub.session`); a machine with another core id is
     `unknown`, with its own sentence; a live role of unknown origin is left alone unless its hub is on this core; a role started from another session is

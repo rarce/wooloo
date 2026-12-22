@@ -1,0 +1,107 @@
+name: Full verification
+
+# Everything a release needs to have passed: all the tests, the strict build with its audit, the plain
+# build and the wooloo-crew checks. release.yml runs it on the tagged commit. Anyone who can push can also
+# start it on any branch that has this file, to try a commit before tagging or a pull request that touches
+# what only the slow tests see:
+#
+#   gh workflow run full.yml --ref <branch>
+#
+# Such a run is a rehearsal. It is not the required check, "Build and test", and a release repeats it.
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Strict build, audit and all tests
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Prepare the runner
+        uses: ./.github/actions/prepare-macos
+
+      - name: Test the Python tooling
+        run: python3 -m unittest discover -s scripts/tests -v
+
+      - name: Test
+        run: bash scripts/ci-xcodebuild-test.sh full
+
+      # The audit needs fresh compilation evidence for every migrated app source.
+      - name: Audit migrated concurrency boundaries
+        if: always() && !cancelled()
+        run: python3 scripts/concurrency_audit.py build/test.log
+
+      - name: Check what wooloo-crew links
+        run: scripts/check-crew-tool.sh links build/DerivedData/Build/Products/Debug/wooloo.app
+
+      # Also the source of scripts/ci-quick-tests.txt: scripts/ci_tests.py update reads the tests' times from it.
+      - name: Upload compiler log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: wooloo-full-test-log
+          path: build/test.log
+          if-no-files-found: warn
+
+      - name: Upload test results
+        # Also when the job times out, so a hang leaves its results behind.
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v6
+        with:
+          name: wooloo-full-test-results
+          path: build/wooloo.xcresult
+
+  plain:
+    name: Plain build and wooloo-crew coverage
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Prepare the runner
+        id: prepare
+        uses: ./.github/actions/prepare-macos
+
+      # Compiles the app and the tests the way the plain command in CLAUDE.md does: strict concurrency accepts
+      # code this rejects.
+      - name: Build without strict concurrency
+        run: |
+          xcodebuild build-for-testing \
+            -project wooloo.xcodeproj -scheme wooloo -configuration Debug \
+            -destination 'platform=macOS' -derivedDataPath build/DerivedData \
+            -disableAutomaticPackageResolution -skipPackageUpdates -showBuildTimingSummary \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
+
+      - name: Check wooloo-crew leaves no coverage files
+        # Also when the build failed, so both answers come from one run.
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: scripts/check-crew-tool.sh coverage
+
+  result:
+    # A skipped job is not a passed one: this fails unless every part succeeded.
+    name: Full verification
+    needs: [tests, plain]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Check every part
+        env:
+          TESTS_RESULT: ${{ needs.tests.result }}
+          PLAIN_RESULT: ${{ needs.plain.result }}
+        run: python3 scripts/ci_policy.py full

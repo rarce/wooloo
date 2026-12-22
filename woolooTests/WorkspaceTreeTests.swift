@@ -15,6 +15,10 @@ final class WorkspaceTreeTests: XCTestCase {
             .map { ($0.node.path, $0.node.displayName, $0.depth, $0.node.isDirectory) }
     }
 
+    func testDeliberateFailureOfTheMeasurement() {
+        XCTAssertEqual([1, 2].map { $0 * 2 }, [2, 5], "deliberate, to see how a failure reads")
+    }
+
     func testFoldersComeFirstAndNamesSortNaturally() {
         let top = rows()
         XCTAssertEqual(top.map(\.name), ["docs", "src / app", "b.txt", "file2.txt", "file10.txt", "README.md"])

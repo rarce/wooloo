@@ -1,0 +1,35 @@
+#!/bin/bash
+# Builds and tests wooloo for CI, writing build/test.log and build/wooloo.xcresult.
+#   plain   the quick check's plain build, whole-module, with every quick test its strict job does not run
+#   strict  the quick check's strict build, with the classes scripts/ci-quick-tests.txt gives it
+#   full    the strict build with every test
+set -euo pipefail
+
+job="${1:-}"
+case "$job" in
+    # Compiling each module whole, still unoptimized, takes about half the time on a clean runner, with the same
+    # diagnostics. That is the time most of the tests fit in.
+    plain) workers=3 settings=(COMPILER_INDEX_STORE_ENABLE=NO SWIFT_COMPILATION_MODE=wholemodule SWIFT_OPTIMIZATION_LEVEL=-Onone) ;;
+    # Not whole-module: the audit reads a compile record for each file, and only the default mode writes them.
+    strict) workers=3 settings=(COMPILER_INDEX_STORE_ENABLE=NO SWIFT_STRICT_CONCURRENCY=complete) ;;
+    # What a release rests on: built as people build it, with no shortcut.
+    full) workers=2 settings=(SWIFT_STRICT_CONCURRENCY=complete) ;;
+    *) echo "Usage: $0 plain|strict|full" >&2; exit 2 ;;
+esac
+# Assigned first: a failure inside a process substitution would go unnoticed and run every test.
+selection=$(python3 scripts/ci_tests.py arguments "$job")
+tests=()
+while IFS= read -r argument; do tests+=("$argument"); done <<<"$selection"
+
+mkdir -p build
+xcodebuild test \
+    -project wooloo.xcodeproj -scheme wooloo -configuration Debug \
+    -destination 'platform=macOS' -derivedDataPath build/DerivedData \
+    -disableAutomaticPackageResolution -skipPackageUpdates -showBuildTimingSummary \
+    "${tests[@]}" \
+    -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
+    -parallel-testing-enabled YES -parallel-testing-worker-count "$workers" \
+    -resultBundlePath build/wooloo.xcresult \
+    "${settings[@]}" \
+    CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
+    2>&1 | tee build/test.log

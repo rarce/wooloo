@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Choose which unit tests each macOS job of the quick check runs.
+"""Choose which unit tests each macOS job runs.
 
 scripts/ci-quick-tests.txt names the slow tests, which only the full verification runs, and the classes the
-strict job takes. The plain job runs everything the file does not name, so a new or renamed test always runs.
+strict job of the quick check takes. Its plain job runs everything the file does not name, so a new or renamed
+test always runs.
 """
 import argparse
 from collections import defaultdict
@@ -44,6 +45,8 @@ def parse(text):
 
 
 def arguments(job, strict, slow):
+    if job == "full":
+        return [f"-skip-testing:{TARGET}/{name}" for name in SNAPSHOTS]
     skip = [f"-skip-testing:{TARGET}/{name}" for name in (*SNAPSHOTS, *slow)]
     if job == "strict":
         return [f"-only-testing:{TARGET}/{name}" for name in strict] + skip
@@ -100,15 +103,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("arguments", help="print one job's xcodebuild arguments").add_argument(
-        "job", choices=("plain", "strict"))
+        "job", choices=("plain", "strict", "full"))
     update = commands.add_parser("update", help="rewrite the list from the logs of full runs")
     update.add_argument("logs", type=Path, nargs="+")
     update.add_argument("--cut", type=float, required=True, help="seconds from which a test is slow")
-    update.add_argument("--share", type=float, default=1 / 3, help="part of the time given to the strict job")
+    update.add_argument("--share", type=float, default=0.12, help="part of the time given to the strict job")
     args = parser.parse_args(argv)
     try:
         if args.command == "arguments":
-            print("\n".join(arguments(args.job, *parse(LIST.read_text(encoding="utf-8")))))
+            # The full run must not depend on the list, whatever it says.
+            lists = ([], []) if args.job == "full" else parse(LIST.read_text(encoding="utf-8"))
+            print("\n".join(arguments(args.job, *lists)))
             return 0
         mean = times(path.read_text(encoding="utf-8", errors="replace") for path in args.logs)
         if not mean:

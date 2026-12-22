@@ -60,6 +60,8 @@ enum CrewRemotePlan {
         case absent
         /// Its state could not be read.
         case unknown
+        /// Its terminal runs, with this program in front instead of Claude.
+        case busy(String)
     }
 
     /// What asking a machine came to.
@@ -107,6 +109,8 @@ enum CrewRemotePlan {
         case machineCoreOld(String)
         case hubNotRunning(String)
         case hubUnknown(String)
+        /// Another program than Claude is in front of the hub's terminal.
+        case hubBusy(String, program: String)
         /// The core's list does not show the role on the machine, and the machine did not say whether it runs there.
         case terminalsUnreadable
         /// The machine has a live terminal of the crew that the core's list does not show.
@@ -146,6 +150,8 @@ enum CrewRemotePlan {
                 "the hub \(hub) is not running, and nothing in this plan starts it, so \(role) would have nothing to call back to"
             case .hubUnknown(let hub):
                 "could not tell whether the hub \(hub) is running"
+            case .hubBusy(let hub, let program):
+                "the hub \(hub) has \(program) in front, not Claude, so \(role) would have no one to call back to"
             case .terminalsUnreadable:
                 "\(role): the terminals of \(machine) could not be read, so nothing says whether it runs there; its role is left as it is"
             case .terminalUnlisted:
@@ -180,6 +186,16 @@ enum CrewRemotePlan {
     /// runs here, else the first role that does (`docs/crew-remote-hosts.md` §4).
     static func hubRole(hosts: CrewHosts, writer: String, roles: [Role]) -> String? {
         hosts.hubRole(writer: writer, roles: roles.map(\.name))
+    }
+
+    /// Why no role may be started on a machine for the state of the hub it would call back to.
+    static func hubProblem(_ state: Hub, hub: String) -> Problem? {
+        switch state {
+        case .live, .startsWithThePlan: nil
+        case .absent: .hubNotRunning(hub)
+        case .unknown: .hubUnknown(hub)
+        case .busy(let program): .hubBusy(hub, program: program)
+        }
     }
 
     /// Why the role placed on `machine`, which the core's list does not show there, may not be started: nil only when the machine
@@ -237,11 +253,7 @@ enum CrewRemotePlan {
             case nil: problems.append(.hubCoreUnknown)
             case let version?: if !CoreProtocol.version(version, isAtLeast: minimumCore) { problems.append(.hubCoreOld(version)) }
             }
-            switch facts.hub {
-            case .live, .startsWithThePlan: break
-            case .absent: problems.append(.hubNotRunning(hub))
-            case .unknown: problems.append(.hubUnknown(hub))
-            }
+            if let problem = hubProblem(facts.hub, hub: hub) { problems.append(problem) }
 
             // A root wooloo cannot put in a command is not probed (see `CrewRemoteFacts`) and has nothing to check.
             if !CrewHostsPath.shellSafe(placement.root) { problems.append(.unsafeRoot) }
