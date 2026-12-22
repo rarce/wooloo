@@ -88,6 +88,16 @@ final class CrewHostsStoreTests: XCTestCase {
         XCTAssertEqual(try lockFiles().count, 2)
         try CrewHostsStore.update(commonDirectory: directory) { $0.removing(role: "dev-2") }
         XCTAssertEqual(try lockFiles(), ["wooloo-crew-send-qa.lock"])
+        // A message that a Revoke still has to tell of keeps the file for ten minutes.
+        let now = UInt64(Date().timeIntervalSince1970)
+        for (at, kept) in [(now, true), (now - 601, false)] {
+            try CrewHostsStore.update(commonDirectory: directory) { try $0.placing(role: "dev-2", on: "third-box", root: "/srv/a") }
+            let left = try CrewSendLock(commonDirectory: directory, role: "dev-2", wait: 0)
+            try left.write([.init(id: "00000001", machine: "third-box", terminal: "third-box/t1", at: at)])
+            left.release()
+            try CrewHostsStore.update(commonDirectory: directory) { $0.removing(role: "dev-2") }
+            XCTAssertEqual(try lockFiles().contains("wooloo-crew-send-dev-2.lock"), kept)
+        }
         let send = try CrewSendLock(commonDirectory: directory, role: "qa", wait: 0)
         defer { send.release() }
         let started = Date()

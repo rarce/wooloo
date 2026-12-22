@@ -135,9 +135,12 @@ enum CrewRemoteMessaging {
     }
 
     /// The same, for a recipient that has a terminal on this Mac: the message goes through.
-    static func hostsUnreadable(role: String, address: String) -> String {
-        "\(unreadable): \(role) may run on one too. The message goes to its terminal on this Mac (\(address)). \(askThePerson)"
+    static func hostsUnreadable(sender: String, role: String, address: String) -> String {
+        "\(unreadable): \(role), or \(sender) itself, may run on one too. The message goes to its terminal on this Mac (\(address)). \(askThePerson)"
     }
+
+    /// What the recipient is told then, in the header of the message: its sender may be an old terminal of a role that runs elsewhere.
+    static func unreadableClause(sender: String) -> String { ", which may also run on another machine: \(CrewHosts.file) cannot be read" }
 
     private static let unreadable = "\(CrewHosts.file) cannot be read, so wooloo doesn't know which roles run on other machines"
     private static let askThePerson = "Ask the person to fix the file; don't move it aside"

@@ -68,6 +68,13 @@ final class CrewSendRecord {
         try save(kept)
     }
 
+    /// Counts a reservation from `now`: a message whose outcome took long to know, or is not known, must not be repeated for as long as any other.
+    func renew(_ sent: Sent, at now: UInt64) throws {
+        var kept = recent(at: now)
+        kept.removeAll { $0 == sent }
+        try save(kept + [Sent(from: sent.from, to: sent.to, body: sent.body, at: max(now, sent.at))])
+    }
+
     /// Lets the record go before the object does: a send to a machine does not keep it while the machine is asked.
     func release() { try? file.close() }
 

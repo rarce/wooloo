@@ -151,6 +151,9 @@ final class CrewSendLock {
         return (try? JSONDecoder().decode([Note].self, from: (try? file.readToEnd()) ?? Data())) ?? []
     }
 
+    /// The ones still worth telling.
+    func openNotes(at now: Date) -> [Note] { notes.filter { $0.at + Self.noteSeconds > UInt64(max(0, now.timeIntervalSince1970)) } }
+
     func write(_ notes: [Note]) throws {
         guard lock.descriptor >= 0 else { return }
         let file = FileHandle(fileDescriptor: lock.descriptor, closeOnDealloc: false)
@@ -194,7 +197,6 @@ struct CrewSendLocks {
         let files = ((try? FileManager.default.contentsOfDirectory(atPath: commonDirectory)) ?? []).compactMap(CrewSendLock.role(ofFile:))
         let names = Set(hosts.machines.values.map(\.role).filter { CrewSendLock.fileName(role: $0) != nil } + files)
         let deadline = ProcessInfo.processInfo.systemUptime + wait
-        let seconds = UInt64(max(0, now.timeIntervalSince1970))
         do {
             for role in names.sorted(by: { $0.utf8.lexicographicallyPrecedes($1.utf8) }) where !held.contains(where: { $0.lock.isLock(of: role) }) {
                 let place = hosts.machine(of: role).map { "\(role) on \($0)" } ?? role
@@ -208,7 +210,7 @@ struct CrewSendLocks {
                         lock = try take(max(0, deadline - ProcessInfo.processInfo.systemUptime))
                     }
                     held.append((role, lock))
-                    for note in lock.notes where note.at + CrewSendLock.noteSeconds > seconds {
+                    for note in lock.openNotes(at: now) {
                         let time = DateFormatter()
                         time.locale = Locale(identifier: "en_US_POSIX")
                         time.timeZone = timeZone

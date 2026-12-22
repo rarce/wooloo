@@ -1095,6 +1095,20 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         XCTAssertTrue(roleIsFree)
     }
 
+    func testARepeatBehindALongUncertainSendIsRefused() throws {
+        // 70 s pass for the first one, which core never resolves.
+        let clock = Box<UInt64>(1_800_000_000)
+        _ = run(["peer", "fx-qa"])
+        core.update { $0.holdsSends = true; $0.cancellation = .cancelsTheSend }
+        let first = start(["send", "fx-dev", devToken], body: "First.") { $0.sendTimeout = 0.6; $0.sendGrace = 0.5; $0.now = { clock.value } }
+        while notes.isEmpty { Thread.sleep(forTimeInterval: 0.02) }
+        let second = start(["send", "fx-dev", devToken], body: "First.") { $0.now = { clock.value } }
+        clock.value += 70
+        XCTAssertEqual(refusedStatus(first()), "uncertain")
+        XCTAssertEqual(refusedStatus(second()), "rateLimited")
+        XCTAssertEqual(reservations.map(\.at), [1_800_000_070])
+    }
+
     func testTheSendLocksNameIsOnlyThatOfARole() throws {
         for name in ["", "..", "a/b", "../x", "a b", "-x", "a\n", "ñ", String(repeating: "a", count: 65)] {
             XCTAssertNil(CrewSendLock.fileName(role: name), name)
@@ -1247,6 +1261,8 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         XCTAssertEqual(refusedStatus(run(["peer", "fx-qa"])), "ambiguous")
         core.update { $0.facts["t5"]?["labels"] = 5 }
         XCTAssertEqual(refusedStatus(run(["peer", "fx-qa"])), "unreachable", "a row of this Mac that cannot be read may be a claim")
+        core.update { $0.facts["t5"]?["state"] = "finished" }
+        XCTAssertEqual(run(["peer", "fx-qa"]).status, 0, "one that has ended is none")
     }
 
     // MARK: 4.1e A role that its machine's line does not show
@@ -1364,9 +1380,11 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
             XCTAssertEqual(core.sent.count, 0)
             for output in [run(["peer", "fx-qa"]), send("fx-qa", token: "cccccccccccccccc:\(qaSession)")] {
                 XCTAssertEqual(output.status, 0, detail(output))
-                XCTAssertEqual(try fields(output)["warning"] as? String, "\(why): fx-qa may run on one too. The message goes to its terminal on this Mac (t3). \(ask)")
+                XCTAssertEqual(try fields(output)["warning"] as? String, "\(why): fx-qa, or fx-lead itself, may run on one too. The message goes to its terminal on this Mac (t3). \(ask)")
             }
             XCTAssertEqual(core.sent["t3"]?.count, 1)
+            XCTAssertTrue(core.sent["t3"]?.first?.hasPrefix("[crew message 0badf00d from fx-lead (claude), which may also run on another machine: "
+                + "wooloo-crew-hosts.json cannot be read, delivered by wooloo-crew send") == true, core.sent["t3"]?.first ?? "")
             XCTAssertEqual(core.callsTo("terminal.list").count, 0, "a machine that hangs is not waited for")
         }
     }
