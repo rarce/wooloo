@@ -445,8 +445,8 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   **A crew with no placed role makes exactly the same calls and gets the same replies as today**, byte for byte: no `machine.list`, no `machine.exec`, no read of a hub and no `warning` key.
 - **T1. When an edit asks about roles on machines (4.2).** The condition is the one a local role has: the roster or the board writer changed, or that role's
   prompt did. Any other edit reads no machine. The hosts file is read under the save's lock with `CrewHostsStore.load`: **missing, or with no placement: the check is
-  exactly today's**, `/` addresses ignored, no call added. *Unreadable*: refused, *"wooloo-crew-hosts.json cannot be read, so roles on other machines cannot be checked; move
-  it aside or fix it"* (elsewhere it counts as absent, but this check refuses on what it cannot inspect, as it does for a session's records).
+  exactly today's**, `/` addresses ignored, no call added. *Unreadable*: refused, *"wooloo-crew-hosts.json cannot be read, so the roles on other machines cannot be checked. Fix it before changing instructions, peers or board writer."*
+  Moving it aside is not offered: every role would then start on this Mac.
 - **T2. What each placed role does to such an edit**, in this order, after the local terminals and before the other sessions' records and the board:
 
   | Found | Edit |
@@ -469,8 +469,9 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
 
   The first refusal wins, in the manifest's order of roles. The records of other sessions keep being read for **local** roles only (H0: they cannot show a role on a machine), so the
   "records show the mirror" condition of the task and of the doc's §9 is dropped. A terminal on a machine the file does not declare does not block, as §9 says.
-- **T3. Shape.** The rule is pure, `CrewManifestTransition.remoteRefusal(old:new:placed:session:)` over values read by the caller; `check` takes a closure that defaults to
-  none, called only when T1 says so, and `CrewNative` gives it the connection of the save. Bounded: 3 s for the list, 10 s for each affected machine.
+- **T3. Shape.** The two rules are pure: `CrewManifestTransition.running` (a terminal that the list shows) and `judge` (a placement that no terminal shows), which asks for the machine's answer only when it matters. `check` takes what the hosts file says and a `Remote`, which by
+  default knows of no machine; it is called only when T1 says so, and `CrewNative` gives it the connection of the save. Bounded: 3 s for the list, 10 s for each affected machine, with the project's lock held, so the crew's messages wait for such an edit.
+  A placement of a role that the manifest does not have blocks nothing.
 - **T4. Tests.** *Pure* (Linux scratch and CI), `CrewStarHealthTests`: every row of H3, with a stale `claude-code` status over a shell, and Claude in front with a null `status` (after `fg`); the three links; every case of `origin` (H5); and `judge` with the same results as
   before; each warning text. `CrewMachinesTests`: every row of H1 (only a listed row of another role is `absent`; that row and an unlisted one, `unlisted`), `anotherMachine` with another id and with none, with a banner before the JSON, a truncated answer and a row with a `/`. `CrewHostsTests`: `core` round trip, a file without it unchanged byte for byte.
   *On the fake core*, which must first behave as the real one: `unreachableMachines` leaves the terminals out of the list, a new `slowMachines` does so while `machine.list` says `connected`, and today's

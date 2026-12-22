@@ -101,7 +101,7 @@
   - [x] 4.1e `wooloo-crew` (H7): the `warning` of `peer`, `send` and `whois`, the refusal for a role that another core launched, and what is said when the machine is down or cannot be read;
     a local terminal of a placed role is not a ready recipient, nor a sender, until its machine answers `absent`.
 
-- [ ] 4.2 (design.md "Phase 4" T1-T4; needs 4.1a and 4.1d) `CrewManifestTransition` (`validate_transition`): a live role on a declared machine blocks a roster, board-writer or
+- [x] 4.2 (design.md "Phase 4" T1-T4; needs 4.1a and 4.1d) `CrewManifestTransition` (`validate_transition`): a live role on a declared machine blocks a roster, board-writer or
   prompt change like a local one; one whose machine cannot be asked refuses the edit with "The crew places <role> on <machine>, which cannot be checked"; one started from
   another session, and not released, with "<role> was started from session <s>; edit from there or stop it first" (other sessions' records never show a role on a machine, so they
   are not a condition); a hosts file that cannot be read refuses too; a placement with no session asks its machine when it is connected, and refuses when the machine has a terminal of the crew that the list does not show as another role's (`unlisted`, with T2's sentence), or saves with a warning when the machine cannot be asked; a live role of another core refuses with its own sentence. A crew with no placed role gets exactly the old result, with no call added.

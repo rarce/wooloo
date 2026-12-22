@@ -174,9 +174,11 @@ extension CoreSessionBackend {
             let saved = try await CrewManifestStore.save(
                 draft, in: directory, revision: revision, session: session,
                 terminals: { try connection.call("terminal.list", [:], as: CoreListResult.self).terminals },
-                board: CrewNative.boardCheck)
-            return .native(root: saved.root, manifest: saved.manifest, exists: true, revision: saved.revision,
-                           sibling: saved.sibling)
+                remote: { .asking(connection) }, board: CrewNative.boardCheck)
+            var reply = CrewReply.native(root: saved.root, manifest: saved.manifest, exists: true, revision: saved.revision,
+                                         sibling: saved.sibling)
+            reply.warnings = saved.warnings
+            return reply
         case .plan:
             let connection = try connectedCrewSession()
             let appSpace = appSpaceID(of: space)
