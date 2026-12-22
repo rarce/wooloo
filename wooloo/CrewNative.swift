@@ -173,7 +173,7 @@ extension CoreSessionBackend {
             guard let draft else { throw WorkspaceFileError.message("Missing role definitions") }
             let saved = try await CrewManifestStore.save(
                 draft, in: directory, revision: revision, session: session,
-                terminals: { try connection.call("terminal.list", [:], as: CoreListResult.self).terminals },
+                terminals: { try connection.call("terminal.list", [:], as: CoreTerminalRows<CoreTerminal>.self).terminals },
                 remote: { .asking(connection) }, board: CrewNative.boardCheck)
             var reply = CrewReply.native(root: saved.root, manifest: saved.manifest, exists: true, revision: saved.revision,
                                          sibling: saved.sibling)

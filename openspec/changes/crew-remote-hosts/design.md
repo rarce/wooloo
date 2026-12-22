@@ -485,21 +485,27 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   *Left as it is:* a local send that a person's draft holds, up to 60 s, makes the crew's other local sends wait.
 - **T1. When an edit asks about roles on machines (4.2).** The condition is the one a local role has: the roster or the board writer changed, or that role's
   prompt did. Any other edit reads no machine. The hosts file is read under the save's lock with `CrewHostsStore.load`: **missing, or with no placement: the check is
-  exactly today's**, `/` addresses ignored, no call added. *Unreadable*: refused, *"wooloo-crew-hosts.json cannot be read, so the roles on other machines cannot be checked. Fix it before changing instructions, peers or board writer."*
+  today's**, no call added; a live terminal on a machine that says it is a role that the edit tells something to gives a warning (T2), from the list that the save reads anyway. A row of a machine that cannot be decoded is dropped
+  (`CoreTerminalRows`, shared with `wooloo-crew`); one of this Mac stays an error. *Unreadable*: refused, *"wooloo-crew-hosts.json cannot be read, so the roles on other machines cannot be checked. Fix it before changing instructions, peers or board writer."*
   Moving it aside is not offered: every role would then start on this Mac.
 - **T2. What each placed role does to such an edit**, in this order, after the local terminals and before the other sessions' records and the board:
 
   | Found | Edit |
   |---|---|
-  | a live terminal of the crew on a **declared** machine in the list, whose `crew.tab` is a role of the old manifest and whose `crew.hub.server` is another core's (H5) | refused: *"Another herdr-core started fx-dev on build-box (its session is called a; it may be on another Mac). Stop it on build-box before changing its instructions, peers or board writer."* |
-  | any other live terminal of the crew on a declared machine in the list, whose `crew.tab` is a role of the old manifest | refused: *"Close the terminal for fx-dev on build-box in session S before changing its instructions, peers or board writer."*; S is the session of its label, else the placement's (H5); with neither, "in session S" is left out |
+  | a live terminal of the crew in the list, on the machine where the hosts file **places that very role**, whose `crew.hub.server` is another core's (H5) | refused: *"Another herdr-core started fx-dev on build-box (its session is called a; it may be on another Mac). Stop it on build-box before changing its instructions, peers or board writer."* |
+  | the same, of this core or with no such label | refused: *"Close the terminal for fx-dev on build-box in session S before changing its instructions, peers or board writer."*; S is the session of its label, else the placement's (H5); with neither, "in session S" is left out |
   | no `session` in the placement, and its machine is not connected or does not answer | allowed, with a warning (below) |
   | no `session`, and the machine answers (it is asked when it is connected) | `unlisted`: refused as in the `unlisted` row below (one of the three cases that follow); `absent`: allowed |
   | `session` is not the selected one, and not released (H6) | refused: *"fx-dev was started from session a; edit from there or stop it first"* |
   | `session` is the selected one, and H1 says `anotherMachine` | refused: *"fx-dev was started on another machine that was called build-box, which cannot be checked; if it no longer runs there, take the role off the machine and place it again"* |
   | the same, any other `unknown` | refused: *"The crew places fx-dev on build-box, which cannot be checked"* |
   | the same, `unlisted` | refused: *"build-box has a terminal of this crew that this core did not list. Close it on build-box before changing the instructions, peers or board writer of fx-dev."*; the rows of `hc ls` have no labels, so nothing says which role it is or who started it |
-  | `absent` | allowed |
+  | `absent` | allowed; with a warning if the list shows a live terminal of the crew there, under another role's name (below) |
+  | any other live terminal of the crew on a machine in the list, whose `crew.tab` is a role of the old manifest that the edit tells something to: on a machine the file does not name, or where it places another role | allowed, with a warning (below) |
+
+  *A name is the machine's word.* A machine writes its own terminals' labels, so one that is not the role this Mac placed there never refuses: a machine could otherwise block the edits of a role of this Mac, and every change of the roster, with one `hc label`. It is not silent either: the save says
+  *"build-box has a terminal that says it is fx-qa. If fx-qa runs there, it keeps its old instructions."* The same sentence covers a role that was taken off a machine, or moved to another, while it ran. When a machine hides its own role behind another name, the edit of that role goes through with
+  *"build-box has a terminal that says it is fx-qa. If fx-dev runs there, …"*; a name that is no role of the crew is not repeated: *"has a terminal of this crew that is none of its roles"*. What a machine can still block is the edits that tell something to **its own** role, by saying that it runs.
 
   *Why the row with no session and no answer is safe to allow.* Every launch notes its session before the run (H6), so a placement with none was not launched from this checkout since it was made. A role can still be live there in three cases: it was taken off the machine and
   placed again while it ran; another core with the same crew id launched it (H5); or a build before this phase launched it in a start that then failed. In all of them the save writes files of this Mac only: nothing is typed, stopped or started. The role goes on with the instructions it had,
@@ -508,9 +514,10 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   the editor shows them in the message line it already has (`CrewSpaceView.run`); that line is the only UI of this phase.
 
   The first refusal wins, in the manifest's order of roles. The records of other sessions keep being read for **local** roles only (H0: they cannot show a role on a machine), so the
-  "records show the mirror" condition of the task and of the doc's §9 is dropped. A terminal on a machine the file does not declare does not block, as §9 says.
-- **T3. Shape.** The two rules are pure: `CrewManifestTransition.running` (a terminal that the list shows) and `judge` (a placement that no terminal shows), which asks for the machine's answer only when it matters. `check` takes what the hosts file says and a `Remote`, which by
-  default knows of no machine; it is called only when T1 says so, and `CrewNative` gives it the connection of the save. Bounded: 3 s for the list, 10 s for each affected machine, with the project's lock held, so the crew's messages wait for such an edit.
+  "records show the mirror" condition of the task and of the doc's §9 is dropped. A terminal on a machine the file does not declare does not block, as §9 says; it warns.
+- **T3. Shape.** The two rules are pure: `CrewManifestTransition.running` (a terminal that the list shows) and `judge` (a placement that no terminal shows, and what its machine said, which is asked only when it matters: `asksItsMachine`). `check` takes what the hosts file says and a `Remote`, which by
+  default knows of no machine; it is called only when T1 says so, and `CrewNative` gives it the connection of the save. Bounded: 3 s for the list and **10 s in all for the machines, asked at the same time**, with the project's lock held, so the crew's messages wait for such an edit. A machine that has not answered by then
+  is one that cannot be checked (`exec` alone would wait 10 s more than the line has: 23.5 s were measured with one machine that had just hung).
   A placement of a role that the manifest does not have blocks nothing.
 - **T4. Tests.** *Pure* (Linux scratch and CI), `CrewStarHealthTests`: every row of H3, with a stale `claude-code` status over a shell, and Claude in front with a null `status` (after `fg`); the three links; every case of `origin` (H5); and `judge` with the same results as
   before; each warning text. `CrewMachinesTests`: every row of H1 (only a listed row of another role is `absent`; that row and an unlisted one, `unlisted`), `anotherMachine` with another id and with none, with a banner before the JSON, a truncated answer and a row with a `/`. `CrewHostsTests`: `core` round trip, a file without it unchanged byte for byte.

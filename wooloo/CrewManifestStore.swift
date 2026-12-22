@@ -94,7 +94,8 @@ enum CrewManifestStore {
                              cancellation: ProcessCancellation? = nil,
                              afterManifest: () -> Void = {}) throws -> Saved {
         let root = try CrewManifest.mainRootBlocking(of: directory)
-        let lock = try CrewProjectLock(root: root, wait: lockWait, cancellation: cancellation)
+        let commonDirectory = try CrewRoot.commonDirectory(of: root, git: CrewManifest.workspaceGit)
+        let lock = try CrewProjectLock(commonDirectory: commonDirectory, wait: lockWait, isCancelled: { cancellation?.isCancelled == true })
         defer { lock.release() }
         let current = try read(root: root)
         guard current.revision == revision else { throw CrewSaveError.changed }
@@ -105,7 +106,7 @@ enum CrewManifestStore {
                                                          new: rendering.manifest)
         var warnings: [String] = []
         if let old = rendering.previous {
-            let hosts = CrewHostsStore.load(path: CrewBoardPath.join(try CrewRoot.commonDirectory(of: root, git: CrewManifest.workspaceGit), CrewHosts.file))
+            let hosts = CrewHostsStore.load(path: CrewBoardPath.join(commonDirectory, CrewHosts.file))
             warnings = try CrewManifestTransition.check(from: old, to: rendering.manifest, terminals: try terminals(), session: session,
                                                         stateDirectory: stateDirectory, hosts: hosts, remote: remote(), board: board)
         }

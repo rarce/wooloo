@@ -39,8 +39,8 @@ enum CrewManifestTransition {
     /// `stateDirectory`, so that checking them never starts their core. Anything that cannot be
     /// inspected refuses the edit.
     ///
-    /// The roles that `hosts` places on machines count as the local ones do, and `remote` asks about them; with none, nothing more is read or
-    /// asked. Returns what the person should know of an edit that goes through.
+    /// The roles that `hosts` places on machines count as the local ones do, and `remote` asks about them; with none, nothing is asked. Any other
+    /// terminal on a machine only gives a warning. Returns what the person should know of an edit that goes through.
     @discardableResult
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func check(from old: CrewManifest, to new: CrewManifest, terminals: [CoreTerminal], session: String,
@@ -87,21 +87,43 @@ enum CrewManifestTransition {
     struct Remote {
         /// The permanent id of the core of `session`.
         let core: String
-        /// What a machine says of the role of a placement that the list does not show there. It can take 10 s.
-        let presence: (_ placement: CrewHosts.Placement, _ machine: String, _ crew: String, _ listed: [CrewMachines.Listed]) -> CrewMachines.Presence
+        /// What each machine says, by its name, of the role of a placement that the list does not show there: all are asked at once.
+        let presence: (_ placed: [(machine: String, placement: CrewHosts.Placement)], _ crew: String, _ listed: [CrewMachines.Listed])
+            -> [String: CrewMachines.Presence]
 
         /// Nobody to ask: nothing is known of any machine.
-        static var unasked: Remote { Remote(core: "") { _, _, _, _ in .unknown(.machinesUnreadable) } }
+        static var unasked: Remote { Remote(core: "") { _, _, _ in [:] } }
 
-        /// Asks over `connection`: `machine.list` once at most.
+        /// How long the machines have, in all: the project's lock is held meanwhile.
+        static let limit: TimeInterval = 10
+
+        /// Asks over `connection`: `machine.list` once, then every machine at the same time.
         @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
-        static func asking(_ connection: CoreConnection) -> Remote {
-            var machines: [CrewMachines.Machine]??
-            return Remote(core: connection.hello?.core.id ?? "") { placement, machine, crew, listed in
-                let known = machines ?? (try? CrewMachines.list(on: connection))
-                machines = .some(known)
-                return CrewMachines.presence(of: placement, crew: crew, on: machine, machines: known, listed: listed, connection: connection)
+        static func asking(_ connection: CoreConnection, limit: TimeInterval = Remote.limit) -> Remote {
+            Remote(core: connection.hello?.core.id ?? "") { placed, crew, listed in
+                let deadline = ProcessInfo.processInfo.systemUptime + limit
+                let machines = try? CrewMachines.list(on: connection, timeout: limit)
+                let answers = Answers(), group = DispatchGroup()
+                for (machine, placement) in placed {
+                    group.enter()
+                    // A thread for each, as `BlockingWork` has: a machine that hangs must not hold another's answer.
+                    Thread {
+                        let left = max(0.1, deadline - ProcessInfo.processInfo.systemUptime)
+                        answers.set(machine, CrewMachines.presence(of: placement, crew: crew, on: machine, machines: machines, listed: listed,
+                                                                   limit: left, connection: connection))
+                        group.leave()
+                    }.start()
+                }
+                group.wait()
+                return answers.all
             }
+        }
+
+        private final class Answers: @unchecked Sendable {
+            private let lock = NSLock()
+            private var held: [String: CrewMachines.Presence] = [:]
+            func set(_ machine: String, _ presence: CrewMachines.Presence) { lock.withLock { held[machine] = presence } }
+            var all: [String: CrewMachines.Presence] { lock.withLock { held } }
         }
     }
 
@@ -119,42 +141,66 @@ enum CrewManifestTransition {
                                       order: (String) -> Int?, isTold: (String) -> Bool) throws -> [String] {
         let hosts: CrewHosts
         switch loaded {
-        case .missing: return []
+        case .missing: hosts = CrewHosts()
         case .unreadable:
             // Moving it aside is not offered: every role would then start on this Mac.
             throw CrewSaveError.refused("\(CrewHosts.file) cannot be read, so the roles on other machines cannot be checked. "
                 + "Fix it before changing instructions, peers or board writer.")
         case .hosts(let held): hosts = held
         }
-        guard !hosts.isEmpty else { return [] }
-        /// A role on a machine: a live terminal that the list shows, or a placement.
-        var found: [(order: Int, role: String, machine: String, terminal: CoreTerminal?)] = []
-        for terminal in terminals where terminal.state == "live" && terminal.crewID == crew {
-            guard let slash = terminal.address.firstIndex(of: "/"), let role = terminal.labels["crew.tab"], let place = order(role) else { continue }
-            let machine = String(terminal.address[..<slash])
-            if hosts.placement(on: machine) != nil { found.append((place, role, machine, terminal)) }
+        /// Live terminals of the crew on machines, as the list shows them. The label is the machine's word: it counts against the edit only for the
+        /// role that this Mac placed there, or a machine could block the edits of a role that is not its own.
+        let live = terminals.compactMap { terminal -> (role: String, machine: String, terminal: CoreTerminal)? in
+            guard terminal.state == "live", terminal.crewID == crew, let slash = terminal.address.firstIndex(of: "/") else { return nil }
+            return (terminal.labels["crew.tab"] ?? "", String(terminal.address[..<slash]), terminal)
         }
-        for (machine, placement) in hosts.sorted {
-            guard let place = order(placement.role), !found.contains(where: { $0.role == placement.role && $0.machine == machine }) else { continue }
-            found.append((place, placement.role, machine, nil))
+        let placed = hosts.sorted.compactMap { machine, placement in order(placement.role).map { (order: $0, machine: machine, placement: placement) } }
+            .filter { isTold($0.placement.role) }.sorted { ($0.order, $0.machine) < ($1.order, $1.machine) }
+        /// What refuses the edit whatever a machine answers, and the ones that are asked: those before it.
+        var certain: String?
+        var asked: [(machine: String, placement: CrewHosts.Placement)] = []
+        for (_, machine, placement) in placed {
+            if let running = live.first(where: {
+                $0.machine == machine && CrewRemoteMessaging.isRecipient(address: $0.terminal.address, role: $0.role, hosts: hosts)
+            }) {
+                certain = Self.running(placement.role, on: machine, labels: running.terminal.labels, placement: placement, core: remote.core, session: session)
+            } else if asksItsMachine(placement, session: session) {
+                asked.append((machine, placement))
+                continue
+            } else {
+                certain = startedElsewhere(placement)
+            }
+            break
         }
         let listed = terminals.map { CrewMachines.Listed(address: $0.address, isLive: $0.state == "live", tab: $0.labels["crew.tab"]) }
+        let presences = asked.isEmpty ? [:] : remote.presence(asked, crew, listed)
         var warnings: [String] = []
-        let inOrder = found.enumerated().sorted { ($0.element.order, $0.offset) < ($1.element.order, $1.offset) }.map(\.element)
-        for (_, role, machine, terminal) in inOrder where isTold(role) {
-            // What a placement names counts only for the role that it places.
-            let placement = hosts.placement(on: machine).flatMap { $0.role == role ? $0 : nil }
-            if let terminal {
-                throw CrewSaveError.refused(running(role, on: machine, labels: terminal.labels, placement: placement, core: remote.core, session: session))
-            }
-            guard let placement else { continue }
-            switch judge(placement, on: machine, session: session, presence: { remote.presence(placement, machine, crew, listed) }) {
-            case .allowed: break
+        for (machine, placement) in asked {
+            switch judge(placement, on: machine, session: session, presence: presences[machine] ?? .unknown(.machinesUnreadable)) {
+            case .allowed:
+                // The machine shows no terminal but those under another role's name, which is its word too.
+                if let other = live.first(where: { $0.machine == machine }) {
+                    warnings.append(relabelled(machine, says: order(other.role) == nil ? nil : other.role, role: placement.role))
+                }
             case .warned(let why): warnings.append(why)
             case .refused(let why): throw CrewSaveError.refused(why)
             }
         }
+        if let certain { throw CrewSaveError.refused(certain) }
+        // A role taken off a machine where it still runs, or one that a machine says it is: one on the machine where it is placed was refused above.
+        let strays = live.compactMap { row in order(row.role).map { (order: $0, machine: row.machine, role: row.role) } }
+            .filter { isTold($0.role) }
+        for stray in strays.sorted(by: { ($0.order, $0.machine) < ($1.order, $1.machine) }) {
+            let warning = relabelled(stray.machine, says: stray.role, role: stray.role)
+            if !warnings.contains(warning) { warnings.append(warning) }
+        }
         return warnings
+    }
+
+    /// `says` is the role that the terminal is labelled as, nil when the crew has none of that name.
+    static func relabelled(_ machine: String, says: String?, role: String) -> String {
+        "\(machine) has a terminal " + (says.map { "that says it is \($0)" } ?? "of this crew that is none of its roles")
+            + ". If \(role) runs there, it keeps its old instructions."
     }
 
     /// Why a role with a live terminal on `machine` keeps the edit out, with who started it as far as is known.
@@ -169,28 +215,31 @@ enum CrewManifestTransition {
         return "Close the terminal for \(role) on \(machine)\(named.map { " in session \($0)" } ?? "") \(what)"
     }
 
-    /// What the placement of a role that no terminal of the list shows on `machine` does to the edit. `presence` asks the machine, and is called only
-    /// when its answer matters.
-    static func judge(_ placement: CrewHosts.Placement, on machine: String, session: String, presence: () -> CrewMachines.Presence) -> Verdict {
+    /// Whether the answer of its machine matters for a placed role that no terminal of the list shows. It does not for one that another session started
+    /// on a machine whose core's id was not noted: nothing would tell that the machine is the same one.
+    static func asksItsMachine(_ placement: CrewHosts.Placement, session: String) -> Bool {
+        placement.session == nil || placement.session == session || placement.core != nil
+    }
+
+    private static func startedElsewhere(_ placement: CrewHosts.Placement) -> String {
+        "\(placement.role) was started from session \(placement.session ?? ""); edit from there or stop it first"
+    }
+
+    /// What the placement of a role that no terminal of the list shows on `machine` does to the edit, by what the machine says.
+    static func judge(_ placement: CrewHosts.Placement, on machine: String, session: String, presence: CrewMachines.Presence) -> Verdict {
         let role = placement.role
-        let unlisted = "\(machine) has a terminal of this crew that this core did not list. Close it on \(machine) before changing the "
-            + "instructions, peers or board writer of \(role)."
-        guard let started = placement.session else {
-            // Not launched from this checkout since it was placed: what may run there keeps what it was told, and nothing is started beside it.
-            switch presence() {
-            case .absent: return .allowed
-            case .unlisted: return .refused(unlisted)
-            case .unknown: return .warned("\(machine) could not be checked: if \(role) runs there, it keeps its old instructions until it is brought up again")
-            }
+        // Released by the machine it was launched on, told by its core's id (`asksItsMachine`): a name may be another machine's in this session.
+        if let started = placement.session, started != session {
+            return presence == .absent ? .allowed : .refused(startedElsewhere(placement))
         }
-        guard started == session else {
-            // Released by the machine it was launched on, told by its core's id: a name may be another machine's in this session.
-            if placement.core != nil, presence() == .absent { return .allowed }
-            return .refused("\(role) was started from session \(started); edit from there or stop it first")
-        }
-        switch presence() {
+        switch presence {
         case .absent: return .allowed
-        case .unlisted: return .refused(unlisted)
+        case .unlisted:
+            return .refused("\(machine) has a terminal of this crew that this core did not list. Close it on \(machine) before changing the "
+                + "instructions, peers or board writer of \(role).")
+        case .unknown where placement.session == nil:
+            // Not launched from this checkout since it was placed: what may run there keeps what it was told, and nothing is started beside it.
+            return .warned("\(machine) could not be checked: if \(role) runs there, it keeps its old instructions until it is brought up again")
         case .unknown(.anotherMachine):
             return .refused("\(role) was started on another machine that was called \(machine), which cannot be checked; if it no longer runs there, "
                 + "take the role off the machine and place it again")
