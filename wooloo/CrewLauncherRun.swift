@@ -674,7 +674,7 @@ extension CrewLauncher {
             guard let shell = facts.pid,
                   let answer = try? CrewMachines.exec(on: connection, machine: CrewRemoteMessaging.machine(of: pane),
                                                       line: CrewMachines.inputLine(shell: shell), timeout: 5) else { return false }
-            return CrewMachines.programReads(answer, shell: shell) ?? false
+            return CrewMachines.programReads(answer) ?? false
         }
 
         private func type(_ line: String, name: String, pane: String) throws {

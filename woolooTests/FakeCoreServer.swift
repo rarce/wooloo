@@ -162,8 +162,7 @@ final class FakeCore: @unchecked Sendable {
             guard let pid = fact["pid"] as? Int, line == CrewMachines.inputLine(shell: Int64(pid)),
                   machine.map({ address.hasPrefix($0 + "/") }) ?? !address.contains("/") else { continue }
             read(address)
-            let mode = programs[address] == nil ? "-icanon" : "icanon"
-            return (0, "speed 38400 baud;\nisig \(mode) -echo\nprocesses\n \(pid) \(pid) Ss+\n \(pid + 1) \(pid) S+\n", "")
+            return (0, "speed 38400 baud;\nisig \(programs[address] == nil ? "-" : "")icanon -echo\nreaders\n\(pid + 1)\n", "")
         }
         return nil
     }

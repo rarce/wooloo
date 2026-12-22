@@ -98,18 +98,62 @@ final class CrewMachinesTests: XCTestCase {
     // MARK: What reads a terminal
 
     func testAProgramInTheShellsGroupReadsTheTerminalOnlyInLineMode() {
-        func reads(_ mode: String, _ rows: String, code: Int = 0) -> Bool? {
-            CrewMachines.programReads(.init(code: code, stdout: "speed 38400 baud; rows 40;\nisig \(mode) iexten -echo\nprocesses\n\(rows)\n", stderr: "",
-                                            truncated: false, timedOut: false), shell: 41)
+        func reads(_ mode: String, _ readers: String, code: Int = 0) -> Bool? {
+            CrewMachines.programReads(.init(code: code, stdout: "speed 38400 baud; rows 40;\nisig \(mode) iexten -echo\nreaders\n\(readers)", stderr: "",
+                                            truncated: false, timedOut: false))
         }
-        let shell = "    1     1 Ss\n   41    41 Ss+"
-        XCTAssertEqual(reads("icanon", shell + "\n   57    41 S+"), true, "the passphrase that bash's profile asks for")
-        XCTAssertEqual(reads("-icanon", shell + "\n   57    41 S+"), false, "left in the background, and the shell is at its prompt")
-        XCTAssertEqual(reads("icanon", shell), false, "a shell with no line editor of its own")
-        XCTAssertEqual(reads("icanon", shell + "\n   57    41 Z+"), false, "ended")
-        XCTAssertEqual(reads("icanon", shell + "\n   57    57 S"), false, "in a group of its own")
-        XCTAssertNil(reads("icanon", shell, code: 1))
-        XCTAssertNil(reads("", shell))
-        XCTAssertNil(CrewMachines.programReads(.init(code: 0, stdout: "", stderr: "", truncated: false, timedOut: false), shell: 41))
+        XCTAssertEqual(reads("icanon", "57\n"), true, "the passphrase that bash's profile asks for")
+        XCTAssertEqual(reads("-icanon", "57\n"), false, "the shell is at its prompt")
+        XCTAssertEqual(reads("icanon", ""), false, "a shell with no line editor, alone")
+        XCTAssertNil(reads("icanon", "57\n", code: 1))
+        XCTAssertNil(reads("", ""))
+        XCTAssertNil(CrewMachines.programReads(.init(code: 0, stdout: "", stderr: "", truncated: false, timedOut: false)))
+    }
+
+    /// The line itself, run on this system's `ps`, `stty` and `lsof` against a real terminal. `script` runs a shell without job control there.
+    func testTheLineTellsWhatReadsARealTerminal() throws {
+        // Each program notes its shell's pid, and only then becomes what it is: the line is not run before it is there.
+        let member = "sh -c 'echo $PPID > \"$1\"; exec $2' - \"$F\""
+        XCTAssertEqual(try programReads("stty icanon; \(member) cat; :"), true, "a program in front")
+        XCTAssertEqual(try programReads("stty -icanon; \(member) cat; :"), false, "the terminal is not in line mode")
+        XCTAssertEqual(try programReads("stty icanon; \(member) 'sleep 60' & read -r x"), false, "left in the background: its input is not the terminal")
+    }
+
+    /// What the line says of a terminal where `/bin/bash` runs `script`.
+    private func programReads(_ script: String) throws -> Bool? {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("wooloo-terminal-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let terminal = Process(), input = Pipe()
+        terminal.executableURL = URL(fileURLWithPath: "/usr/bin/script")
+        #if os(macOS)
+        terminal.arguments = ["-q", "/dev/null", "/bin/bash", "--noprofile", "--norc", "-c", script]
+        #else
+        terminal.arguments = ["-q", "-c", "exec /bin/bash --noprofile --norc -c \"$S\"", "/dev/null"]
+        #endif
+        terminal.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "F": file.path, "S": script, "SHELL": "/bin/bash"]
+        terminal.standardInput = input
+        terminal.standardOutput = FileHandle.nullDevice
+        terminal.standardError = FileHandle.nullDevice
+        try terminal.run()
+        var shell: Int64?
+        defer {
+            if let shell { kill(-pid_t(shell), SIGKILL) }
+            terminal.terminate()
+            terminal.waitUntilExit()
+        }
+        let deadline = Date().addingTimeInterval(10)
+        while shell == nil, Date() < deadline {
+            shell = (try? String(contentsOf: file, encoding: .utf8)).flatMap { $0.hasSuffix("\n") ? Int64($0.dropLast()) : nil }
+            if shell == nil { Thread.sleep(forTimeInterval: 0.05) }
+        }
+        let asked = Process(), output = Pipe()
+        asked.executableURL = URL(fileURLWithPath: "/bin/sh")
+        asked.arguments = ["-c", CrewMachines.inputLine(shell: try XCTUnwrap(shell, "the terminal's shell did not start"))]
+        asked.standardOutput = output
+        try asked.run()
+        let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        asked.waitUntilExit()
+        let answer = CrewMachines.Exec(code: Int(asked.terminationStatus), stdout: said, stderr: "", truncated: false, timedOut: false)
+        return try XCTUnwrap(CrewMachines.programReads(answer), "not told: \(said)")
     }
 }
