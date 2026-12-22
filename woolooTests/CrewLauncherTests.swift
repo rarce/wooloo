@@ -2603,6 +2603,35 @@ extension CrewLauncherTests {
                       "Nothing was written on the machine")
     }
 
+    /// What the person allowed is one machine: not another one where the role goes later, nor another one that has the name by then.
+    func testAnAcceptedMachineIsNoOtherOne() throws {
+        let h = try remoteHarness(machine: ["name": "build-box", "state": "connected", "version": "0.1.23", "id": "box-1"])
+        _ = try startRemote(h, h.plan())
+        XCTAssertEqual(h.runs().count, 2)
+        func again() throws -> CrewReply {
+            try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, session: "crew-test", on: h.connection, host: h.tools.host,
+                                      hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
+        }
+        for (what, name, id) in [("a second machine", "studio", "studio-1"), ("the name of the first", "build-box", "box-2"), ("the first", "build-box", "box-1")] {
+            h.core.update { core in
+                core.terminals.removeAll { $0.address.contains("/") }
+                core.machines = [["name": name, "state": "connected", "version": "0.1.23", "id": id]]
+            }
+            try CrewHosts().placing(role: "fx-dev", on: name, root: "/home/ci/wooloo").encode()
+                .write(toFile: h.common + "/" + CrewHosts.file, atomically: true, encoding: .utf8)
+            let plan = try again()
+            guard id != "box-1" else {
+                XCTAssertNil(plan.consents, what)
+                continue
+            }
+            XCTAssertEqual(plan.consents?.map(\.machine), [name], what)
+            XCTAssertThrowsError(try startRemote(h, plan, accepting: false), what) {
+                XCTAssertTrue($0.localizedDescription.contains("Running a role on \(name) needs your confirmation"), $0.localizedDescription)
+            }
+            XCTAssertEqual(h.runs().count, 2, what)
+        }
+    }
+
     func testARoleOnAMachineIsLaunchedThereWithTheHubAsItsCaller() throws {
         let h = try remoteHarness()
         let plan = try h.plan()

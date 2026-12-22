@@ -39,6 +39,7 @@ extension CrewPlanner {
             }
             create.append(role.name)
             if let hub, let request = CrewHostsConsent.required(at: .starting, machine: verdict.machine, hub: hub,
+                                                                core: remote.facts.machines?.first { $0.name == verdict.machine }?.id,
                                                                 accepted: remote.accepted),
                !plan.consents.contains(request) {
                 plan.consents.append(request)
@@ -313,7 +314,7 @@ extension CrewPlanner {
 
     /// The text of the consents a plan asks for, in the token (so the words read are the words started).
     static func consentDigest(_ consents: [CrewHostsConsent.Request]) -> String? {
-        consents.isEmpty ? nil : CrewManifestStore.revision(of: consents.map { "\($0.machine)\n\($0.hub)\n\($0.text)" }.joined(separator: "\n--\n"))
+        consents.isEmpty ? nil : CrewManifestStore.revision(of: consents.map { "\($0.machine)\n\($0.core ?? "")\n\($0.hub)\n\($0.text)" }.joined(separator: "\n--\n"))
     }
 }
 

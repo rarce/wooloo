@@ -96,7 +96,7 @@ final class CrewPlacementModelTests: XCTestCase {
     private let place = CrewPlacementChange.Place(machine: "studio", root: "/srv/app")
 
     private func model(_ hosts: CrewHosts, _ box: Box, _ outcome: @escaping @MainActor () throws -> CrewPlacementChange.Outcome) async -> (CrewPlacementModel, CrewPlacementModel.Work) {
-        let facts = CrewPlacementFacts(hosts: .hosts(hosts), machines: [.init(name: "studio", state: "connected")], writer: "lead", roles: ["lead", "dev"])
+        let facts = CrewPlacementFacts(hosts: .hosts(hosts), machines: [.init(name: "studio", state: "connected")], writer: "lead", roles: ["lead", "dev", "qa"])
         let work = CrewPlacementModel.Work(load: { facts }, save: { box.saves.append(($0, $1, $2, $3)); return try outcome() })
         let model = CrewPlacementModel()
         model.announce = { _ in }
@@ -114,8 +114,11 @@ final class CrewPlacementModelTests: XCTestCase {
         XCTAssertEqual(model.pending, [])
         XCTAssertNil(model.choice(of: "dev").machine)
         model.choose(.init(machine: "studio", folder: "/srv/app"), for: "dev")
+        model.choose(.init(machine: "studio", folder: "/srv/qa"), for: "qa")
+        XCTAssertEqual(model.choice(of: "dev").folder, "/srv/app", "going to another role and back loses nothing")
         await model.load(work)
-        XCTAssertEqual(model.pending, ["dev"], "reading again keeps it")
+        XCTAssertEqual(model.pending, ["dev", "qa"], "reading again keeps them")
+        model.putBack("qa")
         await model.save("dev", to: place, work)
         XCTAssertEqual(model.pending, [])
         XCTAssertEqual(model.choice(of: "dev"), .init(machine: "studio", folder: "/srv/app"))

@@ -17,6 +17,10 @@ local state in Git's common directory and never in a versioned file, with at mos
 - **WHEN** a person chose another place for a role and did not save it
 - **THEN** the sheet says so and does not start the crew until it is saved or cancelled.
 
+#### Scenario: The access is for one machine
+- **WHEN** a role would start on another machine than the one whose access the person accepted, also when that machine has the name of the first
+- **THEN** nothing starts there until they accept the access of that machine.
+
 #### Scenario: Role started from another session
 - **WHEN** an edit would change the roster, board writer or a prompt of a crew with a remote role that was started from a session other than the selected one
 - **THEN** the edit is refused with "<role> was started from session <s>; edit from there or stop it first", unless the same machine (by its core's id, not by its name) is connected in the selected session and answers that the role is not running.

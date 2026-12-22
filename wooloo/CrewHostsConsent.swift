@@ -23,10 +23,12 @@ enum CrewHostsConsent {
         let machine: String
         let hub: String
         let text: String
+        /// The permanent id of the machine's core: the access is for that machine, and its name may be another one's later.
+        var core: String? = nil
     }
 
-    static func request(machine: String, hub: String) -> Request {
-        Request(machine: machine, hub: hub, text: text(machine: machine, hub: hub))
+    static func request(machine: String, hub: String, core: String? = nil) -> Request {
+        Request(machine: machine, hub: hub, text: text(machine: machine, hub: hub), core: core)
     }
 
     /// Where in the flow a confirmation may be needed.
@@ -43,24 +45,26 @@ enum CrewHostsConsent {
         let hub: String
         /// The text that was on the screen when they accepted: another scope needs another answer.
         let text: String
+        /// Nil in an answer that was recorded before the id was: it counts for no machine whose id is known, which is asked about once more.
+        var core: String? = nil
     }
 
     /// Whether a start or an assignment must stop and ask. **Always** when assigning (a person is in front
     /// of the control); at the first start of a role that runs on a machine, unless they have accepted this
-    /// exact scope for this machine and this hub: a change of the hub, of the machine or of what the text
+    /// exact scope for this machine and this hub: a change of the hub, of the machine (also when another has its name) or of what the text
     /// says asks again. Starting a role that runs locally never asks.
-    static func required(at moment: Moment, machine: String?, hub: String, accepted: [Accepted]) -> Request? {
+    static func required(at moment: Moment, machine: String?, hub: String, core: String? = nil, accepted: [Accepted]) -> Request? {
         guard let machine else { return nil }
-        let request = request(machine: machine, hub: hub)
+        let request = request(machine: machine, hub: hub, core: core)
         switch moment {
         case .assigning: return request
         case .starting:
-            return accepted.contains(Accepted(machine: machine, hub: hub, text: request.text)) ? nil : request
+            return accepted.contains(Accepted(machine: machine, hub: hub, text: request.text, core: core)) ? nil : request
         }
     }
 
     /// The answer to record once the person accepts `request`.
     static func accepting(_ request: Request) -> Accepted {
-        Accepted(machine: request.machine, hub: request.hub, text: request.text)
+        Accepted(machine: request.machine, hub: request.hub, text: request.text, core: request.core)
     }
 }

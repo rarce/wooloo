@@ -56,6 +56,19 @@ final class CrewHostsAcceptanceTests: XCTestCase {
         XCTAssertEqual(CrewHostsAcceptance.none.accepted(crew), [])
     }
 
+    /// A record of before the id was kept is read, and counts for no machine whose id is known.
+    func testTheMachinesIdIsKept() throws {
+        let store = CrewHostsAcceptance.files(in: directory), request = CrewHostsConsent.request(machine: "build-box", hub: "lead", core: "box-1")
+        try store.record(crew, [answer("build-box")])
+        func asks(_ core: String) -> Bool {
+            CrewHostsConsent.required(at: .starting, machine: "build-box", hub: "lead", core: core, accepted: store.accepted(crew)) != nil
+        }
+        XCTAssertTrue(asks("box-1"))
+        try store.record(crew, [CrewHostsConsent.accepting(request)])
+        XCTAssertFalse(asks("box-1"))
+        XCTAssertTrue(asks("box-2"), "another machine that has the name now")
+    }
+
     func testTheAcceptedWordsDecideWhetherAStartAsksAgain() throws {
         let store = CrewHostsAcceptance.files(in: directory)
         try store.record(crew, [answer("build-box")])

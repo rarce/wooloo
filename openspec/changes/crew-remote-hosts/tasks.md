@@ -158,7 +158,7 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
   replace the `/` filters marked "declared machine" in §9's table (`CrewPlanLive`, `CrewPlanner:72`,
   `CrewMessaging:301/341`, `CrewSpaceView`, `cachedLiveCrewTerminals`) by the declared-machine rule, and leave
   the ones marked "stays local".
-- [x] 5.3 (PRs 2, 4 and 5; design.md "The picker": the setup assistant has none, the sheet that follows it does) Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
+- [x] 5.3 (PRs 2, 4 and 5; design.md "The picker". **The setup assistant has no picker, on purpose:** a role can only be placed once it is in the crew's file, which the assistant is there to write, and the Manage Crew sheet that follows it has the Machine page) Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
   machines, saving to the local state with the consent text. **Before it takes a role off a machine or moves it, it asks the
   old machine**: a role that still runs there refuses, and one that cannot be checked refuses or warns by the rules of T2
   (design.md). That save does not change the roster, so T1 would not ask; without this, a role that still runs there is
