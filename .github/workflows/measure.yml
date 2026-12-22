@@ -12,9 +12,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [plain, strict]
+        mode: [one, two]
     runs-on: macos-26
-    timeout-minutes: 75
+    timeout-minutes: 90
     env:
       MODE: ${{ matrix.mode }}
     steps:
@@ -34,16 +34,5 @@ jobs:
         with:
           path: build/herdr
           key: herdr-${{ hashFiles('scripts/bundle-herdr.sh') }}
-      - name: Build
-        run: |
-          strict=(); [ "$MODE" = strict ] && strict=(SWIFT_STRICT_CONCURRENCY=complete)
-          set -eo pipefail
-          mkdir -p build
-          xcodebuild build-for-testing \
-            -project wooloo.xcodeproj -scheme wooloo -configuration Debug \
-            -destination 'platform=macOS' -derivedDataPath build/DerivedData \
-            -disableAutomaticPackageResolution -skipPackageUpdates -showBuildTimingSummary \
-            COMPILER_INDEX_STORE_ENABLE=NO ${strict[@]+"${strict[@]}"} \
-            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
-      - name: Test runs
-        run: bash scripts/measure-tests.sh "$MODE"
+      - name: Builds
+        run: bash scripts/measure-builds.sh "$MODE"
