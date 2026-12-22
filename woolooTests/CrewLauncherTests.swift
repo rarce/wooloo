@@ -58,7 +58,7 @@ final class CrewLauncherTests: XCTestCase {
         func runs() -> [FakeCore.Call] { core.callsTo("terminal.run") }
 
         func plan(fresh: Bool = false, freshRoles: Set<String> = [], appSpace: String? = nil) throws -> CrewReply {
-            try CrewPlanner.planReply(root: root, appSpace: appSpace, fresh: fresh, freshRoles: freshRoles,
+            try CrewPlanner.planReply(root: root, appSpace: appSpace, fresh: fresh, freshRoles: freshRoles, session: "crew-test",
                                       on: connection, host: tools.host)
         }
 
@@ -2402,7 +2402,7 @@ extension CrewLauncherTests {
         XCTAssertEqual(lines.filter { $0 == CrewMachines.probeLine(root: "/home/ci/wooloo") }.count, 2)
         XCTAssertEqual(lines.filter { $0.contains("hc --json get") }.count, 1)
         XCTAssertEqual(execs, 2 + 2 + 1 + writes.count, "and nothing else")
-        let again = try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, on: h.connection, host: h.tools.host,
+        let again = try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, session: "crew-test", on: h.connection, host: h.tools.host,
                                               hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
         XCTAssertNil(again.consents)
         XCTAssertEqual(again.actions.map(\.action), ["running", "running"], "A role that runs on a machine is a running role")
@@ -2511,7 +2511,7 @@ extension CrewLauncherTests {
 
     /// The plan the Crew sheet shows once a launch was accepted: the accepted consents are not asked again.
     private func planAgain(_ h: Harness) throws -> CrewReply {
-        try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, on: h.connection, host: h.tools.host,
+        try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, session: "crew-test", on: h.connection, host: h.tools.host,
                                   hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
     }
 
@@ -2689,11 +2689,246 @@ extension CrewLauncherTests {
         XCTAssertFalse(try XCTUnwrap(read(plain.root + "/.herdr/prompts/fx-lead.txt")).contains("Roles on other machines"))
     }
 
+    // MARK: Which core and session launched a role (#440 phase 4, H5 and H6)
+
+    private func placement(_ h: Harness) -> CrewHosts.Placement? {
+        CrewHostsStore.read(path: h.common + "/" + CrewHosts.file).placement(on: "build-box")
+    }
+
+    private func relabel(_ h: Harness, _ address: String, _ labels: [String: String]) {
+        h.core.update { core in
+            if let index = core.terminals.firstIndex(where: { $0.address == address }) { core.relabel(index, labels) }
+        }
+    }
+
+    private func remoteRuns(_ h: Harness) -> Int { h.runs().filter { $0.params["on"] != nil }.count }
+
+    /// The labels that say a role is this one's, taken off: one that was launched before they were written.
+    private static let unsaid = ["crew.hub.server": "", "crew.hub.session": ""]
+
+    func testALaunchIsNotedBeforeTheRunAndTheRunSaysWhichCoreAndSessionSentIt() throws {
+        let h = try remoteHarness()
+        let file = h.common + "/" + CrewHosts.file
+        let noted = Locked<CrewHosts?>(nil)
+        h.core.update { $0.onCall = { method, params in
+            if method == "terminal.run", params["on"] != nil { noted.withValue { $0 = CrewHostsStore.read(path: file) } }
+        } }
+        _ = try startRemote(h, try h.plan())
+        XCTAssertEqual(noted.withValue { $0 }?.placement(on: "build-box"),
+                       .init(role: "fx-dev", root: "/home/ci/wooloo", session: "crew-test", core: "core-of-build-box"))
+        let labels = try XCTUnwrap(h.runs().last?.params["labels"] as? [String: String])
+        XCTAssertEqual(labels["crew.hub.server"], h.core.coreID)
+        XCTAssertEqual(labels["crew.hub.session"], "crew-test")
+        let local = try XCTUnwrap(h.runs().first?.params["labels"] as? [String: String])
+        XCTAssertFalse(local.keys.contains { $0.hasPrefix("crew.hub") })
+    }
+
+    func testALaunchThatCannotBeNotedSendsNoRunAndMarksNoHub() throws {
+        let h = try remoteHarness()
+        let file = h.common + "/" + CrewHosts.file
+        let plan = try h.plan()
+        // The file breaks once the start has read it, as the lead's terminal is made.
+        h.core.update { $0.onCall = { method, params in
+            if method == "terminal.run", params["on"] == nil { try? "broken".write(toFile: file, atomically: true, encoding: .utf8) }
+        } }
+        XCTAssertThrowsError(try startRemote(h, plan)) {
+            XCTAssertTrue($0.localizedDescription.contains("could not note which session starts it (wooloo-crew-hosts.json cannot be read"), $0.localizedDescription)
+        }
+        XCTAssertEqual(remoteRuns(h), 0)
+        XCTAssertNil(h.labels("fx-lead")?["crew.remote"])
+    }
+
+    func testAStartThatFailsAfterTheRunLeavesTheNote() throws {
+        let h = try remoteHarness()
+        h.core.update { $0.reportedCwd["build-box"] = "/home/ci" }
+        XCTAssertThrowsError(try startRemote(h, try h.plan()))
+        XCTAssertEqual(remoteRuns(h), 1)
+        XCTAssertEqual(placement(h)?.session, "crew-test")
+        XCTAssertEqual(placement(h)?.core, "core-of-build-box")
+    }
+
+    func testACoreWithNoIdStartsNoRoleOnAMachine() throws {
+        let made = try remoteHarness()
+        made.core.update { $0.coreID = "" }
+        let connection = CoreConnection(transport: made.core.connect())
+        try connection.open()
+        defer { connection.close() }
+        let h = Harness(root: made.root, connection: connection, core: made.core, cli: made.cli, runtime: made.runtime, tools: made.tools, gitCalls: made.gitCalls)
+        let plan = try h.plan()
+        XCTAssertEqual(plan.actions.map(\.action), ["create", "skip"])
+        XCTAssertEqual(plan.warnings, ["the hub's herdr-core gave no id, so nothing would say that fx-dev is its role on build-box"])
+        _ = try startRemote(h, plan)
+        XCTAssertEqual(remoteRuns(h), 0)
+        XCTAssertNil(h.labels("fx-lead")?["crew.remote"])
+    }
+
+    /// Another session (or another Mac with the checkout at the same path) launched the role, which is idle, and its `t1` is not this core's:
+    /// the lead ended here and is started again, and nothing happens to the role.
+    func testAnIdleRoleOfAnotherSessionIsNeitherDroppedNorStarted() throws {
+        let cases: [(labels: [String: String], placed: String?, said: String)] = [
+            (["crew.hub.server": "another-core", "crew.hub.session": "crew-test"], "crew-test", "fx-dev was started by another herdr-core (its session is called crew-test; "),
+            (["crew.hub.server": "", "crew.hub.session": "a"], "crew-test", "fx-dev was started from session a; "),
+            (Self.unsaid, "a", "fx-dev was started from session a; "),
+        ]
+        for (labels, placed, said) in cases {
+            let h = try remoteStarted()
+            let role = try XCTUnwrap(h.address("fx-dev"))
+            h.screen("fx-dev", Self.emptyPrompt)
+            relabel(h, role, labels)
+            try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/wooloo", session: placed).encode()
+                .write(toFile: h.common + "/" + CrewHosts.file, atomically: true, encoding: .utf8)
+            _ = try h.connection.call("terminal.kill", ["terminal": "t1"], as: CrewLauncher.Accepted.self)
+            let plan = try planAgain(h)
+            XCTAssertEqual(plan.actions.map(\.action), ["resume", "skip"], said)
+            XCTAssertTrue(plan.warnings.contains { $0.hasPrefix(said) }, "\(plan.warnings)")
+            XCTAssertNil(plan.consents)
+            _ = try startRemote(h, plan)
+            XCTAssertEqual(h.terminals().first { $0.address == role }?.state, "live", said)
+            XCTAssertEqual(remoteRuns(h), 1, said)
+            XCTAssertEqual(h.sent("fx-dev").count, 1, "nothing is typed there")
+            // With a hub that runs, nothing changes either.
+            XCTAssertEqual(try planAgain(h).actions.map(\.action), ["running", "skip"], said)
+        }
+    }
+
+    func testARoleThatNamesNoSessionIsReplacedOnlyWhileTheRecordOfItsHubIsHere() throws {
+        for kept in [true, false] {
+            let h = try remoteStarted()
+            let role = try XCTUnwrap(h.address("fx-dev"))
+            h.screen("fx-dev", Self.emptyPrompt)
+            relabel(h, role, Self.unsaid)
+            try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/wooloo").encode()
+                .write(toFile: h.common + "/" + CrewHosts.file, atomically: true, encoding: .utf8)
+            _ = try h.connection.call("terminal.kill", ["terminal": "t1"], as: CrewLauncher.Accepted.self)
+            if !kept { _ = try h.connection.call("terminal.rm", ["terminal": "t1"], as: CrewLauncher.Accepted.self) }
+            let plan = try planAgain(h)
+            XCTAssertEqual(plan.actions.map(\.action), ["resume", kept ? "resume" : "skip"], "\(plan.warnings)")
+            let reply = try startRemote(h, plan)
+            XCTAssertEqual(h.terminals().contains { $0.address == role }, !kept, "\(reply.warnings)")
+            XCTAssertEqual(remoteRuns(h), kept ? 2 : 1)
+            XCTAssertEqual(placement(h)?.session, kept ? "crew-test" : nil)
+        }
+    }
+
+    func testARoleThatAnotherCoreTookBetweenThePlanAndItsDropIsGivenUp() throws {
+        let h = try remoteStarted()
+        let role = try XCTUnwrap(h.address("fx-dev"))
+        h.screen("fx-dev", Self.emptyPrompt)
+        _ = try h.connection.call("terminal.kill", ["terminal": "t1"], as: CrewLauncher.Accepted.self)
+        let plan = try planAgain(h)
+        h.core.update { core in
+            core.onCall = { method, params in
+                guard method == "terminal.run", params["on"] == nil, let index = core.terminals.firstIndex(where: { $0.address == role }) else { return }
+                core.relabel(index, ["crew.hub.server": "another-core"])
+            }
+        }
+        let reply = try startRemote(h, plan)
+        XCTAssertTrue(reply.warnings.contains { $0.hasPrefix("fx-dev: left alone: it changed since the plan was read") }, "\(reply.warnings)")
+        XCTAssertEqual(h.terminals().first { $0.address == role }?.state, "live")
+        XCTAssertEqual(remoteRuns(h), 1)
+    }
+
+    /// Another Mac's roles on the machine: beside another role of that core nothing is started, and its terminals do not decide where this crew's go.
+    func testNothingIsStartedBesideARoleOfAnotherCoreNorIsItCountedAsThisCrews() throws {
+        for (tab, order) in [("fx-old", 0), ("fx-dev", 0), ("fx-dev", 1)] {
+            let h = tab == "fx-old" ? try remoteHarness() : try remoteStarted()
+            let theirs = CoreTerminal(address: "build-box/t9", labels: [
+                "crew.project": CrewPlanner.crewID(root: h.root), "herdr.space": "their-space", "herdr.tab": "theirs", "crew.tab": tab, "crew.kind": "claude",
+                "crew.agent": tab, "wooloo.space": "their-app-space", "crew.hub": "t1", "crew.hub.server": "another-core"])
+            h.core.update { core in
+                if order == 0 { core.terminals.insert(theirs, at: 0) } else { core.terminals.append(theirs) }
+                core.facts["build-box/t9"] = ["pid": 1, "foreground": ["pid": 8, "argv": ["claude"], "cwd": "/home/ci/wooloo"], "created_ms": 1]
+            }
+            let before = remoteRuns(h)
+            let plan = try h.plan()
+            XCTAssertEqual(plan.actions.map(\.action), [tab == "fx-old" ? "create" : "running", "skip"])
+            let said = tab == "fx-old" ? "fx-dev: build-box still runs fx-old, another role of this crew; stop it first"
+                : "fx-dev was started by another herdr-core (it may be on another Mac), so its role is left as it is. "
+                    + "Bring it up from the wooloo that started it, or stop it on build-box"
+            XCTAssertEqual(plan.warnings, [said])
+            _ = try startRemote(h, plan)
+            XCTAssertEqual(remoteRuns(h), before)
+            XCTAssertEqual(h.labels("fx-lead")?["wooloo.space"], "space-1")
+            XCTAssertNotEqual(h.labels("fx-lead")?["herdr.space"], "their-space")
+        }
+    }
+
+    func testAMachineWithAnotherCoreStartsAndReplacesNothingUntilTheRoleIsPlacedAgain() throws {
+        for id: Any in ["another-core", NSNull()] {
+            for listed in [true, false] {
+                let h = try remoteStarted()
+                let role = try XCTUnwrap(h.address("fx-dev"))
+                h.screen("fx-dev", Self.emptyPrompt)
+                h.core.update { core in
+                    core.machines = [["name": "build-box", "state": "connected", "version": "0.1.23", "id": id]]
+                    if !listed { core.terminals.removeAll { $0.address == role } }
+                }
+                _ = try h.connection.call("terminal.kill", ["terminal": "t1"], as: CrewLauncher.Accepted.self)
+                let plan = try planAgain(h)
+                XCTAssertEqual(plan.actions.map(\.action), ["resume", "skip"])
+                XCTAssertTrue(plan.warnings.contains { $0.hasPrefix("fx-dev was started on another machine that was called build-box; ") }, "\(plan.warnings)")
+                _ = try startRemote(h, plan)
+                XCTAssertEqual(remoteRuns(h), 1)
+                guard !listed, id is String else { continue }
+                try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/wooloo").encode()
+                    .write(toFile: h.common + "/" + CrewHosts.file, atomically: true, encoding: .utf8)
+                _ = try startRemote(h, try planAgain(h))
+                XCTAssertEqual(remoteRuns(h), 2)
+                XCTAssertEqual(placement(h)?.core, "another-core")
+            }
+        }
+    }
+
+    func testAPlacementOfAnotherSessionStartsHereOnceItsMachineSaysThatItIsStopped() throws {
+        for (core, starts) in [("core-of-build-box", true), ("another-core", false), (nil, false)] as [(String?, Bool)] {
+            let h = try remoteHarness()
+            try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/wooloo", session: "a", core: core).encode()
+                .write(toFile: h.common + "/" + CrewHosts.file, atomically: true, encoding: .utf8)
+            let plan = try h.plan()
+            XCTAssertEqual(plan.actions.map(\.action), ["create", starts ? "create" : "skip"])
+            if core == nil { XCTAssertEqual(h.core.callsTo("machine.exec").count, 0, "no answer could release it") }
+            _ = try startRemote(h, plan)
+            XCTAssertEqual(remoteRuns(h), starts ? 1 : 0)
+            XCTAssertEqual(placement(h)?.session, starts ? "crew-test" : "a")
+        }
+    }
+
+    func testARevokeLeavesTheRoleOfAnotherCoreAndDoesNotSayThatItReplacesIt() throws {
+        let h = try remoteStarted()
+        let role = try XCTUnwrap(h.address("fx-dev"))
+        h.screen("fx-dev", Self.emptyPrompt)
+        relabel(h, role, ["crew.hub.server": "another-core"])
+        let revocation = try revocation(h)
+        XCTAssertEqual(revocation.hubs, ["t1"])
+        XCTAssertEqual(revocation.replaceIfIdle, [])
+        let reply = try revoke(h, confirmed: revocation.fingerprint)
+        XCTAssertTrue(reply.warnings.contains { $0.hasPrefix("fx-dev was started by another herdr-core") }, "\(reply.warnings)")
+        XCTAssertNil(h.terminals().first { $0.address == "t1" })
+        XCTAssertEqual(h.terminals().first { $0.address == role }?.state, "live")
+        XCTAssertEqual(remoteRuns(h), 1)
+    }
+
+    /// A Revoke removes the record that tells whose the role is, so what the person confirmed is noted before.
+    func testARevokeReplacesARoleThatNamesNoSessionAndWhoseHubIsHere() throws {
+        let h = try remoteStarted()
+        let role = try XCTUnwrap(h.address("fx-dev"))
+        h.screen("fx-dev", Self.emptyPrompt)
+        relabel(h, role, Self.unsaid)
+        try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/wooloo").encode()
+            .write(toFile: h.common + "/" + CrewHosts.file, atomically: true, encoding: .utf8)
+        let revocation = try revocation(h)
+        XCTAssertEqual(revocation.replaceIfIdle.map(\.address), [role])
+        _ = try revoke(h, confirmed: revocation.fingerprint)
+        XCTAssertNil(h.terminals().first { $0.address == role })
+        XCTAssertEqual(remoteRuns(h), 2)
+        XCTAssertEqual(placement(h)?.core, "core-of-build-box")
+    }
+
     // MARK: Revoke
 
     private func revocation(_ h: Harness) throws -> CrewLauncher.Revocation {
         let acceptance = CrewHostsAcceptance.files(in: CrewHostsAcceptance.directory(in: h.runtime))
-        return try XCTUnwrap(CrewLauncher.revocation(root: h.root, appSpace: nil, on: h.connection, host: h.tools.host,
+        return try XCTUnwrap(CrewLauncher.revocation(root: h.root, appSpace: nil, session: "crew-test", on: h.connection, host: h.tools.host,
                                                      hostsAcceptance: acceptance)).revocation
     }
 
@@ -2801,7 +3036,7 @@ extension CrewLauncherTests {
                 "crew.project": crew, "crew.tab": "fx-lead", "crew.remote": "1", "herdr.tab": "\(crew)-other", "herdr.space": crew]))
         }
         // The plan of the crew as it is refuses two terminals of a role; the Revoke is what cuts access, so it does not.
-        let found = try XCTUnwrap(CrewLauncher.revocation(root: h.root, appSpace: nil, on: h.connection, host: h.tools.host,
+        let found = try XCTUnwrap(CrewLauncher.revocation(root: h.root, appSpace: nil, session: "crew-test", on: h.connection, host: h.tools.host,
                                                           hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime))))
         XCTAssertEqual(found.revocation.hubs, ["t1", "t7"])
         _ = try CrewLauncher.revoke(root: h.root, space: "space-1", appSpace: nil, confirmed: found.revocation.fingerprint,
@@ -2847,10 +3082,10 @@ extension CrewLauncherTests {
         let first = try h.plan()
         _ = try startRemote(h, first)
         h.core.update { $0.listOmitsFacts = true }
-        let reachable = try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, on: h.connection, host: h.tools.host,
+        let reachable = try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, session: "crew-test", on: h.connection, host: h.tools.host,
                                                   hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
         h.core.update { $0.lostMachines = ["build-box"] }
-        let down = try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, on: h.connection, host: h.tools.host,
+        let down = try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, session: "crew-test", on: h.connection, host: h.tools.host,
                                              hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
         XCTAssertEqual(down.actions.map(\.role), ["fx-lead", "fx-dev"])
         XCTAssertEqual(down.actions.map(\.action), ["running", "skip"])

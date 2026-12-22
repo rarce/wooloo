@@ -811,13 +811,14 @@ extension CrewLauncher.Run {
     /// none, and then nothing below does anything.
     struct Remote {
         var hosts = CrewHosts()
+        /// The id of this core, and that of each machine's, as this start's plan read them.
+        var server = ""
+        var cores: [String: String] = [:]
         /// What each machine said its root really is (`pwd -P`), for a root written through a link.
         var resolved: [String: String] = [:]
         /// The role the remote roles call back, and its terminal when it was there before this start.
         var hub: String?
         var hubAddress: String?
-        /// The machines this start launched a role on.
-        var launched: [String] = []
         /// The hub terminals this start has marked (`CrewRemoteHub.markLabel`), and the nonce the hub was made with.
         var marked: Set<String> = []
         var hubCores: [String: String?] = [:]
@@ -857,7 +858,7 @@ extension CrewLauncher.Run {
             return giveUp("it could not be read again (\(Self.describe(error)))")
         }
         guard now.labels["crew.session"] == replacement.session, now.labels["crew.tab"] == role,
-              CrewRemoteHub.claimed(by: now.labels)?.address == replacement.hub.address else {
+              CrewRemoteHub.claimed(by: now.labels) == replacement.hub, isOurs(now) else {
             return giveUp("it changed since the plan was read")
         }
         if now.state == "live" {
@@ -894,6 +895,15 @@ extension CrewLauncher.Run {
         }
     }
 
+    /// Whether the terminal still says what the plan replaced it for: this core or session launched it, or nothing does (its hub was then found
+    /// here, by the nonce that the caller compared).
+    private func isOurs(_ terminal: CrewPlanTerminal) -> Bool {
+        switch CrewPlanner.origin(of: terminal, hosts: remote.hosts, here: .init(core: remote.server, session: session)) {
+        case .here, .unsaid: true
+        case .anotherCore, .anotherSession: false
+        }
+    }
+
     /// The labels every role's terminal is made with, local or not.
     private func terminalLabels(in workspace: String, label: String, instance: String) -> [String: String] {
         // The id the tab holds until its agent starts is not a conversation: nothing has started under it,
@@ -913,11 +923,26 @@ extension CrewLauncher.Run {
         guard let hub = remote.hub, let hubAddress = panes[hub] ?? remote.hubAddress else {
             throw CrewLauncher.Failure("could not create tab \"\(label)\" on \(machine): the hub has no terminal to call back")
         }
-        // The mark first: a machine is given access by this run, so the hub is known to have granted it even if the run fails
+        guard !remote.server.isEmpty, let machineCore = remote.cores[machine] else {
+            throw CrewLauncher.Failure("could not create tab \"\(label)\" on \(machine): \(remote.server.isEmpty ? "the hub's core" : "its core") "
+                + "gave no id, so nothing was started there")
+        }
+        // Who launches it and where, before anything runs: a start that fails after the run leaves a live role, which must not be taken for
+        // another session's, nor for one that never ran. Without the note no run is sent. The start holds the project's lock.
+        do {
+            try CrewHostsStore.update(commonDirectory: commonDirectory, holdingTheLock: true) {
+                try $0.launched(on: machine, by: session, core: machineCore)
+            }
+        } catch {
+            throw CrewLauncher.Failure("could not create tab \"\(label)\" on \(machine): could not note which session starts it "
+                + "(\(Self.describe(error))), so nothing was started there")
+        }
+        // The mark next: a machine is given access by this run, so the hub is known to have granted it even if the run fails
         // half way, and without the mark no run is sent.
         let core = try markHub(hubAddress, before: label, on: machine)
         let instance = tools.hex(8)
         let terminal = CrewRemoteLaunch.Terminal(machine: machine, hub: hubAddress, root: cwd, instance: instance, hubCore: core,
+                                                 server: remote.server, session: session,
                                                  labels: terminalLabels(in: workspace, label: label, instance: instance))
         let address: String
         do {
@@ -928,7 +953,6 @@ extension CrewLauncher.Run {
         guard address.hasPrefix(machine + "/") else {
             throw CrewLauncher.Failure("could not create tab \"\(label)\" on \(machine): core started it as \(address), not on that machine")
         }
-        remote.launched.append(machine)
         // The hub as this machine's core names it goes in the prompt: read now, validated, from the role's own terminal.
         remote.hubNames[label] = try readHubName(of: address, role: label, on: machine)
         return address

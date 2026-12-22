@@ -35,25 +35,25 @@ extension CrewPlanner {
 
     /// The native `plan` of the crew at `root`, the main checkout: its manifest, the terminals of the
     /// core `connection` talks to and the project's files, as a reply with the preview token. Nothing
-    /// is written. `space` is the wooloo Space the crew is claimed for; a plan does not read it.
+    /// is written. `session` is the one `connection` talks to. `space` is the wooloo Space the crew is claimed for; a plan does not read it.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func planReply(root: String, space: String, appSpace: String?, fresh: Bool = false,
-                          freshRoles: Set<String> = [], on connection: CoreConnection) throws -> CrewReply {
-        try planReply(root: root, appSpace: appSpace, fresh: fresh, freshRoles: freshRoles, on: connection, host: .live,
+                          freshRoles: Set<String> = [], session: String, on connection: CoreConnection) throws -> CrewReply {
+        try planReply(root: root, appSpace: appSpace, fresh: fresh, freshRoles: freshRoles, session: session, on: connection, host: .live,
                       hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: HerdrRuntimePaths.supportRoot)))
     }
 
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
-    static func planReply(root: String, appSpace: String?, fresh: Bool, freshRoles: Set<String> = [],
+    static func planReply(root: String, appSpace: String?, fresh: Bool, freshRoles: Set<String> = [], session: String,
                           on connection: CoreConnection, host: CrewBoardHost,
                           hostsAcceptance: CrewHostsAcceptance = .none) throws -> CrewReply {
-        let bundle = try planBundle(root: root, appSpace: appSpace, fresh: fresh, freshRoles: freshRoles, on: connection, host: host,
+        let bundle = try planBundle(root: root, appSpace: appSpace, fresh: fresh, freshRoles: freshRoles, session: session, on: connection, host: host,
                                     hostsAcceptance: hostsAcceptance)
         let plan = bundle.preview
         // Machines the hosts file no longer names that can still reach the hub: Revoke is offered with what it would do.
         var revoke: CrewReply.Revoke?
         if !plan.plan.strays.isEmpty,
-           let found = try CrewLauncher.revocation(root: root, appSpace: appSpace, on: connection, host: host,
+           let found = try CrewLauncher.revocation(root: root, appSpace: appSpace, session: session, on: connection, host: host,
                                                    hostsAcceptance: hostsAcceptance) {
             revoke = CrewReply.Revoke(machines: plan.plan.strays, fingerprint: found.revocation.fingerprint)
         }

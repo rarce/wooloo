@@ -85,7 +85,7 @@ final class CrewRemotePresenceTests: XCTestCase {
     }
 
     private func plan(_ h: Harness) throws -> CrewReply {
-        try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, on: h.connection, host: h.tools.host,
+        try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, session: "crew-test", on: h.connection, host: h.tools.host,
                                   hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
     }
 

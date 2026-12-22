@@ -51,7 +51,7 @@ final class CrewHostsNoChangeTests: XCTestCase {
         let tools: CrewLauncher.Tools
 
         func plan() throws -> CrewReply {
-            try CrewPlanner.planReply(root: project.root, appSpace: nil, fresh: false, freshRoles: [], on: connection, host: tools.host)
+            try CrewPlanner.planReply(root: project.root, appSpace: nil, fresh: false, freshRoles: [], session: "crew-test", on: connection, host: tools.host)
         }
 
         /// Starts as the Crew sheet does: with the token of `plan` and the fingerprint of its Claude options, which the person

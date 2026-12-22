@@ -100,12 +100,18 @@ final class CrewHostsTests: XCTestCase {
         }
     }
 
-    func testTheLaunchingSessionIsRecordedAfterTheLaunch() throws {
+    func testTheLaunchingSessionAndTheMachinesCoreAreNotedTogether() throws {
         let placed = try CrewHosts().placing(role: "dev", on: "box", root: "/x")
-        let launched = try placed.launched(on: "box", by: "crew-session")
-        XCTAssertEqual(launched.placement(on: "box")?.session, "crew-session")
-        XCTAssertThrowsError(try placed.launched(on: "nowhere", by: "s"))
-        XCTAssertThrowsError(try placed.launched(on: "box", by: "bad name"))
+        let launched = try placed.launched(on: "box", by: "crew-session", core: "46d00aaf")
+        XCTAssertEqual(launched.placement(on: "box"), .init(role: "dev", root: "/x", session: "crew-session", core: "46d00aaf"))
+        XCTAssertThrowsError(try placed.launched(on: "nowhere", by: "s", core: nil))
+        XCTAssertThrowsError(try placed.launched(on: "box", by: "bad name", core: nil))
+        XCTAssertThrowsError(try placed.launched(on: "box", by: "s", core: "a b")) { XCTAssertEqual($0 as? CrewHosts.Failure, .coreID("a b")) }
+        // Another root keeps what the launch noted; taking the role off and placing it again forgets it.
+        XCTAssertEqual(try launched.placing(role: "dev", on: "box", root: "/y").placement(on: "box"),
+                       .init(role: "dev", root: "/y", session: "crew-session", core: "46d00aaf"))
+        XCTAssertEqual(try launched.removing(role: "dev").placing(role: "dev", on: "box", root: "/x").placement(on: "box"),
+                       .init(role: "dev", root: "/x", session: nil))
     }
 
     func testRemovingAMachineOrARoleLeavesTheOthers() throws {
@@ -134,6 +140,18 @@ final class CrewHostsTests: XCTestCase {
 
         """)
         XCTAssertEqual(CrewHosts.decode(Array(text.utf8)), held)
+    }
+
+    func testTheIdOfTheMachinesCoreIsOneMoreKeyAndAFileWithoutItIsWrittenAsItWas() throws {
+        let held = try hosts().launched(on: "build-box", by: "wooloo", core: "46d00aaf")
+        let text = held.encode()
+        XCTAssertTrue(text.contains(#""build-box": {"role": "dev-2", "root": "/home/ci/wooloo", "session": "wooloo", "core": "46d00aaf"}"#), text)
+        XCTAssertEqual(CrewHosts.decode(Array(text.utf8)), held)
+        let before = "{\n  \"format\": 1,\n  \"machines\": {\n    \"box\": {\"role\": \"dev\", \"root\": \"/x\", \"session\": \"s\"}\n  }\n}\n"
+        XCTAssertEqual(CrewHosts.decode(Array(before.utf8))?.encode(), before)
+        for core in ["4", "\"\"", "\"a b\"", "null"] {
+            XCTAssertNil(CrewHosts.decode(Array("{\"format\":1,\"machines\":{\"box\":{\"role\":\"dev\",\"root\":\"/x\",\"core\":\(core)}}}".utf8)), core)
+        }
     }
 
     func testTheTextDoesNotDependOnTheOrderOfPlacing() throws {

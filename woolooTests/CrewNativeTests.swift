@@ -559,7 +559,7 @@ final class CrewNativeTests: XCTestCase {
     }
 
     private func unexpected() -> CrewNativeRuns {
-        CrewNativeRuns(plan: { _, _, _, _, _ in
+        CrewNativeRuns(plan: { _, _, _, _, _, _ in
             XCTFail("No plan was asked for")
             throw CoreProtocolError.closed
         }, start: { _, _, _ in
