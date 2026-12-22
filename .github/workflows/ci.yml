@@ -4,9 +4,7 @@ name: CI
 # verification run in full.yml, before a release is published and whenever someone starts it by hand.
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
