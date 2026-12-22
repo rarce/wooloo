@@ -114,10 +114,15 @@ enum CrewMachines {
     /// The line that asks what core's `foreground` cannot tell of the terminal whose shell is `shell`: its mode, and the other processes
     /// of the shell's group. One `-o` for each column: the `ps` of a Mac takes what follows a `=` as the column's title, commas included.
     /// Their input is not asked about: one that prompts through `/dev/tty` (`ssh`, `sudo`) may have it anywhere.
+    ///
+    /// "readers" comes before a list that was read whole, with the shell itself in it. When it was not, the line says "unread" and still tells the
+    /// mode: a pipeline would hide the failure, and nothing listed would mean that no program reads there.
     static func inputLine(shell: Int64) -> String {
-        posix("t=$(ps -o tty= -p \(shell) | tr -d ' ') && [ -n \"$t\" ] && stty -a < \"/dev/$t\" && echo readers && "
-            + "ps -ax -o pid= -o pgid= -o stat= -o comm= | while read -r p g s c; do "
-            + "[ \"$g\" = \(shell) ] && [ \"$p\" != \(shell) ] || continue; case $s in Z*) continue;; esac; printf '%s %s\\n' \"$p\" \"$c\"; done")
+        posix("t=$(ps -o tty= -p \(shell) | tr -d ' ') && [ -n \"$t\" ] && stty -a < \"/dev/$t\" && "
+            + "if l=$(ps -ax -o pid= -o pgid= -o stat= -o comm=) && printf '%s\\n' \"$l\" | grep -q '^ *\(shell) '; then echo readers; "
+            + "printf '%s\\n' \"$l\" | while read -r p g s c; do "
+            + "[ \"$g\" = \(shell) ] && [ \"$p\" != \(shell) ] || continue; case $s in Z*) continue;; esac; printf '%s %s\\n' \"$p\" \"$c\"; done; "
+            + "else echo unread; fi")
     }
 
     /// The same question about the jobs of the shell, whatever their group: what someone runs there, in the background or suspended too. A process
@@ -136,8 +141,7 @@ enum CrewMachines {
     /// Why the terminal of a shell in front, whose command line is `argv`, is not to be ended, from its answer to `occupantsLine`: nil when the
     /// shell is at its prompt with nothing else there. No answer is a doubt, and so a reason.
     static func inUse(_ answer: Exec?, argv: [String]?) -> String? {
-        guard let answer, let mode = mode(answer) else { return "what its shell is doing could not be read" }
-        let others = processes(answer)
+        guard let answer, let mode = mode(answer), let others = processes(answer) else { return "what its shell is doing could not be read" }
         if let first = others.first {
             return named([first]) + (others.count == 1 ? " runs" : " and \(others.count - 1) more run") + " in its terminal"
         }
@@ -167,9 +171,8 @@ enum CrewMachines {
 
     /// Nil when it was not told.
     static func mode(_ answer: Exec) -> Mode? {
-        let parts = answer.stdout.components(separatedBy: "\nreaders\n")
-        guard answer.succeeded, parts.count == 2 else { return nil }
-        let mode = parts[0].split { " ;\n\t".contains($0) }
+        guard answer.succeeded, let told = parts(answer)?.mode else { return nil }
+        let mode = told.split { " ;\n\t".contains($0) }
         if mode.contains("icanon") { return .line }
         guard mode.contains("-icanon") else { return nil }
         return mode.contains("echo") ? .key : .prompt
@@ -190,15 +193,26 @@ enum CrewMachines {
 
     /// The programs other than the shell that may read that terminal while core says that the shell is in front. Bash and fish run what is in their
     /// startup files in their own process group, and core names a group by its leader. The terminal is then in line mode (`icanon`), which they
-    /// turn off at their prompt; one whose line editing is off, with a background program that the files left, looks the same. Nil when it was not told.
+    /// turn off at their prompt; one whose line editing is off, with a background program that the files left, looks the same. Nil when it was not told:
+    /// the mode, or in line mode what else is there (`hidesReaders`).
     static func readers(_ answer: Exec) -> [Reader]? {
         guard let mode = mode(answer) else { return nil }
         return mode == .line ? processes(answer) : []
     }
 
-    /// The processes that `inputLine` or `occupantsLine` listed, of an answer whose mode was told.
-    private static func processes(_ answer: Exec) -> [Reader] {
-        answer.stdout.components(separatedBy: "\nreaders\n")[1].split(separator: "\n").map { row in
+    /// The terminal is in line mode and the processes could not be listed: a program may be reading it, and nothing says which.
+    static func hidesReaders(_ answer: Exec) -> Bool { mode(answer) == .line && processes(answer) == nil }
+
+    /// What `inputLine` or `occupantsLine` printed: what `stty` says, and the list, nil when it could not be read.
+    private static func parts(_ answer: Exec) -> (mode: String, list: String?)? {
+        let parts = answer.stdout.components(separatedBy: "\nreaders\n"), unread = "\nunread\n"
+        if parts.count == 2 { return (parts[0], parts[1]) }
+        return parts.count == 1 && answer.stdout.hasSuffix(unread) ? (String(answer.stdout.dropLast(unread.count)), nil) : nil
+    }
+
+    /// The processes that were listed, nil when they could not be.
+    private static func processes(_ answer: Exec) -> [Reader]? {
+        parts(answer)?.list?.split(separator: "\n").map { row in
             let columns = row.split(separator: " ", maxSplits: 1)
             let name = columns.count == 2 ? columns[1].split(separator: "/").last.map(String.init) : nil
             return Reader(pid: String(columns[0]), name: name ?? "a program")
