@@ -34,6 +34,8 @@ enum CrewLauncher {
         var restartSend: TimeInterval = CrewMessaging.draftBudget
         var restartCancel: TimeInterval = CrewMessaging.cancelGrace
         var exitWait: TimeInterval = CrewRestart.exitWait
+        /// How long a start that failed waits for a machine to say whether its role is up, which must not hold back what failed.
+        var machineRead: TimeInterval = 2
     }
 
     /// What the machine provides, replaceable in tests.
@@ -167,7 +169,14 @@ enum CrewLauncher {
                     if case .answered(let probe) = probed { return probe.physicalRoot } else { return nil }
                 },
                 hub: hub,
-                hubAddress: own.first { $0.label("crew.tab") == hub && !$0.address.contains("/") }?.address)
+                hubAddress: own.first { $0.label("crew.tab") == hub && !$0.address.contains("/") }?.address,
+                known: own.map(\.address).filter { $0.contains("/") },
+                untold: Set(hosts.machines.compactMap { machine, placement in
+                    // A machine whose terminals the core lists has answered, and what another session launched is not this crew's to tell of.
+                    guard remoteInput.facts.presence[machine] != .absent, placement.session ?? session == session,
+                          !terminals.contains(where: { $0.state == "live" && CrewPlanner.machine(of: $0.address) == machine }) else { return nil }
+                    return placement.role
+                }))
         }
         try run.preflight(preview.plan)
         // The prompts tell the roles which `wooloo-crew` to run: the copy kept by digest, which
