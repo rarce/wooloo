@@ -50,9 +50,9 @@ final class CrewRosterStarTests: XCTestCase {
             XCTAssertEqual(place?.isWarning, place?.line != nil)
             return place?.line
         }
-        XCTAssertEqual(try line([lead("t5", core: "cccc"), dev()]), "Can’t reach lead until you start the crew again: its hub t1 is gone")
-        XCTAssertEqual(try line([lead(state: "finished"), dev()]), "Can’t reach lead until you start the crew again: its hub t1 is gone")
-        XCTAssertEqual(try line([lead(core: "cccc"), dev()]), "Can’t reach lead until you start the crew again: its hub's address t1 now belongs to another terminal")
+        XCTAssertEqual(try line([lead("t5", core: "cccc"), dev()]), "lead has a new terminal since: start the crew again so that dev can reach it")
+        XCTAssertEqual(try line([lead(state: "finished"), dev()]), "lead’s terminal was ended: start the crew again so that dev can reach it")
+        XCTAssertEqual(try line([lead(core: "cccc"), dev()]), "lead has a new terminal since: start the crew again so that dev can reach it")
         XCTAssertEqual(try line([lead(front: 10, argv: ["zsh"]), dev()]), "lead isn’t running Claude (a shell is in front), so it gets no answer")
         XCTAssertEqual(try line([lead(), dev(server: "core-2")]), "Started by another herdr-core, which may be on another Mac")
         XCTAssertEqual(try line([lead(), dev(hub: "a/b")]), "Could not check whether it reaches lead")

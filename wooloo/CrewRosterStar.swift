@@ -1,7 +1,7 @@
 import Foundation
 
 /// Where the roles of a crew run, as the Crew tab says it (`openspec/changes/crew-remote-hosts/design.md`, phase 5, "The roster"): the machine of
-/// each role that has one, why it may not reach the hub or be seen, and a copy of a role on a machine where the crew does not place it. It is made
+/// each role that has one, why it may not reach the lead or be seen, and a copy of a role on a machine where the crew does not place it. It is made
 /// of what core's list and the hosts file say: no machine is asked, and it changes nothing. Pure.
 struct CrewRosterStar: Equatable, Sendable {
     /// A role that the crew places on a machine.
@@ -24,7 +24,7 @@ struct CrewRosterStar: Equatable, Sendable {
         /// The command of a terminal of this Mac that ends it.
         let endCommand: String
 
-        var line: String { "\(machine) has a terminal that says it is this role too (\(address)). If its agent still runs, two are working as one." }
+        var line: String { "\(machine) has a terminal that says it is this role too. If its agent still runs, two are working as one." }
     }
 
     var places: [String: Place] = [:]
@@ -52,6 +52,7 @@ struct CrewRosterStar: Equatable, Sendable {
         }
         guard !hosts.isEmpty else { return star }
         let known = machines(), hubRole = hosts.hubRole(writer: writer ?? "", roles: roles)
+        let chosen = CrewStarHealth.chosenHub(in: terminals.map(\.star), crew: crew, hubRole: hubRole)
         for role in roles {
             guard let machine = hosts.machine(of: role), let placement = hosts.placement(on: machine) else { continue }
             var place = Place(machine: machine)
@@ -59,8 +60,8 @@ struct CrewRosterStar: Equatable, Sendable {
             if let there = own.first(where: { CrewPlanner.placedRole(of: $0, hosts: hosts) == role }) {
                 place.address = there.address
                 place.openCommand = CrewMachines.command("attach \(there.address)", session: here.session)
-                place.line = caution(about: there, placement: placement, hosts: hosts, crew: crew, hubRole: hubRole, terminals: terminals, here: here)
-                    .map { words($0, hub: hubRole ?? "the lead") }
+                place.line = caution(about: there, placement: placement, hosts: hosts, chosen: chosen, terminals: terminals, here: here)
+                    .map { words($0, role: role, hub: hubRole ?? "the lead", hasHub: chosen != nil) }
                 place.isWarning = place.line != nil
             } else {
                 (place.line, place.isWarning) = unseen(on: machine, placement: placement, in: known)
@@ -93,7 +94,7 @@ struct CrewRosterStar: Equatable, Sendable {
     }
 
     /// The rule of `wooloo-crew` (`CrewRemoteMessaging.caution`), with what the list says of the hub.
-    private static func caution(about terminal: CrewPlanTerminal, placement: CrewHosts.Placement, hosts: CrewHosts, crew: String, hubRole: String?,
+    private static func caution(about terminal: CrewPlanTerminal, placement: CrewHosts.Placement, hosts: CrewHosts, chosen: CrewStarHealth.Identity?,
                                 terminals: [CrewPlanTerminal], here: CrewRemotePlan.Here) -> CrewRemoteMessaging.Caution? {
         let origin = CrewPlanner.origin(of: terminal, hosts: hosts, here: here), claimed = CrewRemoteMessaging.claimedHub(by: terminal.labels)
         let hub = claimed.map { claimed -> CrewRemoteMessaging.HubReading in
@@ -103,14 +104,14 @@ struct CrewRosterStar: Equatable, Sendable {
             return .init(status: found.state == "live" ? .live(core: core) : .finished(core: core), front: front == .unknown ? .agent : front,
                          role: found.label("crew.tab"))
         }
-        return CrewRemoteMessaging.caution(origin: origin, placedSession: placement.session, claimed: claimed, hub: hub,
-                                           chosen: CrewStarHealth.chosenHub(in: terminals.map(\.star), crew: crew, hubRole: hubRole))
+        return CrewRemoteMessaging.caution(origin: origin, placedSession: placement.session, claimed: claimed, hub: hub, chosen: chosen)
     }
 
-    private static func words(_ caution: CrewRemoteMessaging.Caution, hub: String) -> String {
+    /// `hub` is the role a person knows it by. The terminals' ids, which `wooloo-crew` says to a role, tell a person nothing here.
+    private static func words(_ caution: CrewRemoteMessaging.Caution, role: String, hub: String, hasHub: Bool) -> String {
         switch caution {
-        case .cannotReach(let why): "Can’t reach \(hub) until you start the crew again: \(why)"
-        case .anotherSession(let session): "Started from \(session.map { "session \($0)" } ?? "another session"), so it answers to that session’s hub"
+        case .cannotReach: "\(hasHub ? "\(hub) has a new terminal since" : "\(hub)’s terminal was ended"): start the crew again so that \(role) can reach it"
+        case .anotherSession(let session): "Started from \(session.map { "session \($0)" } ?? "another session"), so it answers to \(hub) in that session"
         case .anotherCore: "Started by another herdr-core, which may be on another Mac"
         case .hubNotClaude(_, _, let front): "\(hub) isn’t running Claude (\(front) is in front), so it gets no answer"
         case .unknown: "Could not check whether it reaches \(hub)"

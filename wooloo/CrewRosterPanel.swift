@@ -454,7 +454,9 @@ struct CrewRosterPanel: View {
             Label(copy.line, systemImage: "exclamationmark.triangle")
                 .foregroundStyle(theme.warningText)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Copy the Command That Ends It") { copyToClipboard(copy.endCommand) }
+            Button { copyToClipboard(copy.endCommand) } label: {
+                Text("Copy the Command That Ends the One on \(copy.machine)").multilineTextAlignment(.leading)
+            }
                 .buttonStyle(.link)
                 .help("Copies: \(copy.endCommand). Run it in a terminal of this Mac.")
                 .accessibilityLabel("Copy the command that ends the terminal of \(role) on \(copy.machine)")
