@@ -207,8 +207,8 @@ live in **per-checkout local state in Git's common directory**, `wooloo-crew-hos
 
 - Written under the project lock (`CrewProjectLock`), atomically, with the same size limit and the same rule:
   a missing file means a crew with no remote roles. **One that is there and cannot be read stops a plan and a start**, since a role of a machine would
-  start here too; a Revoke still ends the hub, and starts nothing. A role that still runs on a machine where the file does not place it is left
-  alone, and not started a second time.
+  start here too; a Revoke still ends the hub, and starts nothing. A machine writes the labels of its terminals, so one counts only
+  for the role that the file places there. Another that claims a role warns, and holds it back only if it names the conversation that the plan would resume (never the hub).
 - **One remote role per machine in v1.** The plan and the editor refuse a second role on the same machine
   (§6 explains why: the machine is the only principal core attests). **A role also runs on one machine only**:
   a role is one session (one conversation, one terminal, one `crew.core` nonce), so the file refuses the same role

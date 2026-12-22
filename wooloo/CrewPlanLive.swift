@@ -16,7 +16,8 @@ extension CrewPlanTerminal {
     static func read(on connection: CoreConnection, crew: String, machines: Set<String> = []) throws -> [CrewPlanTerminal] {
         var terminals: [CrewPlanTerminal] = []
         for listed in try list(on: connection) {
-            if CrewPlanner.crewTerminals([listed], crew: crew, machines: machines).isEmpty {
+            let machine = CrewPlanner.machine(of: listed.address)
+            guard listed.state == "live", CrewPlanner.crewOf(listed, is: crew), machine.map(machines.contains) ?? true else {
                 // The names in use come from the program in front of each live terminal here: a list
                 // that leaves it out is completed with the terminal's own record.
                 guard listed.state == "live", !listed.address.contains("/"), listed.foreground?.argv == nil else {

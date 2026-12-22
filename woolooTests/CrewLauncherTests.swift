@@ -3319,10 +3319,10 @@ extension CrewLauncherTests {
                     if hubEnded { _ = try h.connection.call("terminal.kill", ["terminal": "t1"], as: CrewLauncher.Accepted.self) }
                     edit(h, to: text)
                     let plan = try planAgain(h)
-                    let why = "fx-dev still runs on build-box (build-box/t2), where wooloo-crew-hosts.json does not place it, so it is left as it is. "
-                        + "Close it there, or place fx-dev on build-box again"
+                    let why = "build-box has a terminal that says it is fx-dev (build-box/t2) with the conversation that fx-dev would resume, and "
                     XCTAssertEqual(plan.actions.map(\.action), [hubEnded ? "resume" : "running", "skip"], what)
-                    XCTAssertTrue(plan.warnings.contains(why), "\(what): \(plan.warnings)")
+                    XCTAssertTrue(plan.warnings.contains { $0.hasPrefix(why) }, "\(what): \(plan.warnings)")
+                    XCTAssertEqual(plan.actions.map(\.freshStartsIt), [nil, true], what)
                     _ = try startRemote(h, plan)
                     func live() -> [String] { h.terminals().filter { $0.labels["crew.tab"] == "fx-dev" && $0.state == "live" }.map(\.address) }
                     XCTAssertEqual(live(), ["build-box/t2"], what)
@@ -3340,12 +3340,72 @@ extension CrewLauncherTests {
         }
     }
 
-    /// One that another core launched is not this crew's to wait for: with no file, the role starts here as before.
-    func testARoleOfAnotherCoreThatNoFilePlacesStopsNothing() throws {
+    /// The conversation is what would be opened twice, whichever core the terminal names. A new one is the way out that needs nothing of the machine.
+    func testARoleOfAnotherCoreThatNoFilePlacesKeepsItsConversationAndANewOneStarts() throws {
         let h = try remoteStarted()
+        let session = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
         relabel(h, "build-box/t2", ["crew.hub.server": "another-core"])
         edit(h, to: nil)
-        XCTAssertEqual(try planAgain(h).actions.map(\.action).last?.hasPrefix("resume"), true)
+        XCTAssertEqual(try planAgain(h).actions.last?.action, "skip")
+        XCTAssertEqual(try h.plan(freshRoles: ["fx-dev"]).actions.last?.action, "create")
+        _ = try h.start(freshRoles: ["fx-dev"])
+        let here = h.terminals().filter { $0.labels["crew.tab"] == "fx-dev" && !$0.address.contains("/") }
+        XCTAssertEqual(here.count, 1)
+        XCTAssertNotEqual(here.first?.labels["crew.session"], session)
+        XCTAssertEqual(try planAgain(h).actions.map(\.action), ["running", "running"])
+    }
+
+    /// As tried on two real cores (#552): the machine copies every label of its own role, and changes the role, the conversation and the tab.
+    func testARoleOfThisMacIsNotStartedInATerminalThatAMachineLabelsAsItsOwn() throws {
+        let h = try remoteStarted()
+        let manifest = h.root + "/.herdr/crew.toml"
+        try (try String(contentsOfFile: manifest, encoding: .utf8) + "\n[[roles]]\nname = \"fx-two\"\nprompt = \"Two.\"\nstart_message = \"Begin.\"\n")
+            .write(toFile: manifest, atomically: true, encoding: .utf8)
+        let copied = try XCTUnwrap(h.labels("fx-dev"))
+        let theirs = ["crew.tab": "fx-two", "crew.agent": "fx-two", "crew.session": "99999999-9999-4999-8999-999999999999"]
+        for tab in ["forged-tab", try XCTUnwrap(copied["herdr.tab"]), try XCTUnwrap(h.labels("fx-lead")?["herdr.tab"])] {
+            h.core.update { core in
+                core.terminals.removeAll { $0.labels["crew.tab"] == "fx-two" }
+                core.terminals.append(CoreTerminal(address: "build-box/t9", argv: ["/bin/zsh"], cwd: "/home/ci/wooloo",
+                                                   labels: copied.merging(theirs) { $1 }.merging(["herdr.tab": tab]) { $1 }))
+            }
+            try? FileManager.default.removeItem(atPath: h.common + "/" + CrewPlanSessions.file)
+            let plan = try planAgain(h)
+            XCTAssertEqual(plan.actions.map(\.action), ["running", "running", "create"], "\(tab): \(plan.warnings)")
+            XCTAssertTrue(plan.warnings.contains { $0.hasPrefix("build-box has a terminal that says it is fx-two (build-box/t9), and ") }, "\(plan.warnings)")
+            let runs = remoteRuns(h)
+            let reply = try startRemote(h, plan)
+            XCTAssertEqual(h.core.lock.withLock { h.core.sent["build-box/t9"] ?? [] }, [], "nothing is typed on the machine")
+            XCTAssertEqual(remoteRuns(h), runs, tab)
+            let started = h.terminals().filter { $0.labels["crew.tab"] == "fx-two" && !$0.address.contains("/") }
+            XCTAssertEqual(started.count, 1, tab)
+            XCTAssertNotEqual(started.first?.labels["crew.session"], theirs["crew.session"], tab)
+            XCTAssertEqual(reply.instances.filter { $0.role == "fx-two" }.map(\.address), started.map(\.address), tab)
+        }
+    }
+
+    /// The four rows of the review of #552, through a whole start: the lead is closed, and what the machine says of its terminals keeps it from nothing.
+    func testTheLeadStartsInItsOwnSpaceWhateverAMachineSaysOfItsTerminals() throws {
+        for what in ["a second fx-dev", "the lead's tab", "the lead's agent", "another Space"] {
+            let h = try remoteStarted()
+            let dev = try XCTUnwrap(h.labels("fx-dev")), space = try XCTUnwrap(h.labels("fx-lead")?["herdr.space"])
+            let tab = try XCTUnwrap(h.labels("fx-lead")?["herdr.tab"])
+            h.screen("fx-dev", Self.emptyPrompt)
+            switch what {
+            case "a second fx-dev": h.core.update { $0.terminals.append(CoreTerminal(address: "build-box/t9", argv: ["/bin/zsh"], cwd: "/x", labels: dev)) }
+            case "the lead's tab": relabel(h, "build-box/t2", ["herdr.tab": tab])
+            case "the lead's agent": relabel(h, "build-box/t2", ["crew.agent": "fx-lead"])
+            default: relabel(h, "build-box/t2", ["herdr.space": "theirs", "wooloo.space": "theirs"])
+            }
+            _ = try h.connection.call("terminal.kill", ["terminal": "t1"], as: CrewLauncher.Accepted.self)
+            let plan = try planAgain(h)
+            XCTAssertEqual(plan.actions.first?.action, "resume", "\(what): \(plan.warnings)")
+            _ = try startRemote(h, plan)
+            let lead = h.terminals().filter { $0.labels["crew.tab"] == "fx-lead" && $0.state == "live" }
+            XCTAssertEqual(lead.map { $0.labels["herdr.space"] }, [space], what)
+            XCTAssertEqual(lead.map { $0.labels["wooloo.space"] }, ["space-1"], what)
+            XCTAssertFalse(lead.contains { $0.address.contains("/") }, what)
+        }
     }
 
     /// A Revoke is there to cut access: it ends the hub it was confirmed for whenever the file broke, and starts nothing, since a role of a machine

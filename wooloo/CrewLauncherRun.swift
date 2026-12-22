@@ -937,8 +937,8 @@ extension CrewLauncher.Run {
     func rolesOnMachines(listed: [CrewPlanTerminal]) -> (up: [CrewPlanTerminal], unread: [(role: String, machine: String)]) {
         let here = CrewRemotePlan.Here(core: remote.server, session: session)
         func ours(_ terminals: [CrewPlanTerminal], on machine: String) -> [CrewPlanTerminal] {
-            CrewPlanner.crewTerminals(CrewPlanner.fromHere(terminals, hosts: remote.hosts, here: here), crew: crew, machines: [machine])
-                .filter { $0.address.contains("/") }
+            CrewPlanner.crewTerminals(CrewPlanner.fromHere(terminals, hosts: remote.hosts, here: here), crew: crew, hosts: remote.hosts)
+                .filter { CrewPlanner.machine(of: $0.address) == machine }
         }
         var up: [CrewPlanTerminal] = [], unread: [(role: String, machine: String)] = []
         for (machine, placement) in remote.hosts.sorted {

@@ -51,7 +51,7 @@ extension CrewPlanner {
         let here = CrewRemotePlan.Here(core: connection.hello?.core.id ?? "", session: session)
         var remote: CrewRemotePlan.Input?
         var recorded: [String: String] = [:]
-        let preview = try preview(manifest, manifestText: text, terminals: fromHere(terminals, hosts: hosts, here: here), appSpace: appSpace, machines: machines) {
+        let preview = try preview(manifest, manifestText: text, terminals: fromHere(terminals, hosts: hosts, here: here), appSpace: appSpace, hosts: hosts) {
             var environment = try CrewPlanInputs.environment(for: manifest, host: host, fresh: fresh, freshRoles: freshRoles)
             environment.remote = CrewRemoteFacts.input(
                 hosts: hosts, crew: crew, here: here, on: connection, unreachable: unreached, terminals: seen,

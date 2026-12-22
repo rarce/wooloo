@@ -7,7 +7,7 @@ extension CrewPlanner {
     static func reply(_ manifest: CrewManifest, revision: String?, actions: [(role: String, action: String)],
                       steps: [String], warnings: [String], instances: [Preview.Instance], preview: String?,
                       claude: CrewClaudeSummary? = nil, consents: [CrewHostsConsent.Request] = [],
-                      revoke: CrewReply.Revoke? = nil) throws -> CrewReply {
+                      revoke: CrewReply.Revoke? = nil, freshStartsIt: Set<String> = []) throws -> CrewReply {
         let root = manifest.root
         let roles = manifest.roles.map { role -> [String: Any] in
             let (model, effort) = role.modelAndEffort
@@ -19,7 +19,10 @@ extension CrewPlanner {
             "version": 1, "root": root, "crew": crewID(root: root), "exists": true, "supported": true,
             "revision": revision ?? NSNull(), "writer": manifest.board.writer, "topology": "Tabs", "memory": "JSON",
             "workers": [String](), "roles": roles, "steps": steps, "warnings": warnings,
-            "actions": actions.map { ["role": $0.role, "action": $0.action] },
+            "actions": actions.map { action -> [String: Any] in
+                let row: [String: Any] = ["role": action.role, "action": action.action]
+                return freshStartsIt.contains(action.role) ? row.merging(["freshStartsIt": true]) { $1 } : row
+            },
             "instances": instances.map { ["role": $0.role, "address": $0.address, "session": $0.session ?? NSNull()] as [String: Any] },
         ]
         if let preview { value["preview"] = preview }
@@ -59,6 +62,6 @@ extension CrewPlanner {
         }
         return try reply(bundle.manifest, revision: CrewManifestStore.revision(of: bundle.text, root: root), actions: plan.actions,
                          steps: plan.steps, warnings: plan.warnings, instances: plan.instances, preview: plan.token, claude: plan.claude,
-                         consents: plan.consents, revoke: revoke)
+                         consents: plan.consents, revoke: revoke, freshStartsIt: plan.plan.freshStartsIt)
     }
 }

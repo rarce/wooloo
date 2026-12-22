@@ -127,7 +127,7 @@ enum CrewLauncher {
         var claude = CrewClaudeOptions.none
         var remoteInput: CrewRemotePlan.Input?
         let preview = try words {
-            try CrewPlanner.preview(manifest, manifestText: text, terminals: ours, appSpace: appSpace, machines: machines) {
+            try CrewPlanner.preview(manifest, manifestText: text, terminals: ours, appSpace: appSpace, hosts: hosts) {
                 var environment = try CrewPlanInputs.environment(for: manifest, host: tools.host, freshRoles: freshRoles)
                 claude = environment.claude
                 environment.remote = CrewRemoteFacts.input(hosts: hosts, crew: crew, here: here, on: connection, unreachable: unreached,
@@ -150,7 +150,7 @@ enum CrewLauncher {
             }
         }
 
-        let own = CrewPlanner.crewTerminals(ours, crew: crew, machines: machines)
+        let own = CrewPlanner.crewTerminals(ours, crew: crew, hosts: hosts)
         let before = CrewPlanner.state(space: CrewPlanner.placement(own, wanted: appSpace, project: crew), terminals: own)
         // Where the plan's roles go: the crew's Space, else where a new crew belongs.
         let place = before.workspace?.id ?? CrewPlanner.placement([], wanted: appSpace, project: crew)
@@ -198,7 +198,7 @@ enum CrewLauncher {
 
         let observed = try CrewPlanTerminal.read(on: connection, crew: crew, machines: machines)
         let state = CrewPlanner.state(space: run.place, terminals: CrewPlanner.crewTerminals(
-            CrewPlanner.fromHere(observed, hosts: hosts, here: here), crew: crew, machines: machines))
+            CrewPlanner.fromHere(observed, hosts: hosts, here: here), crew: crew, hosts: hosts))
         try words { try CrewPlanner.validateInstances(state) }
         // What runs is kept too, so that closing a tab the helper started later gives a resume.
         run.rememberRunning(CrewPlanner.crewTerminals(observed, crew: crew))
