@@ -578,6 +578,10 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
             try assertWarned("the hub fx-lead (t1) is not running Claude (\(name) is in front): fx-dev's reply will not arrive until Claude runs there again." + read,
                              "the hub fx-lead (t1) is not running Claude (\(name) is in front): what fx-dev sends will not arrive until Claude runs there again.")
         }
+        // Its terminal is there, and core cannot say what is in front of it.
+        core.update { $0.facts["t1"]?["foreground"] = NSNull() }
+        try assertWarned("could not check whether fx-dev can reach the hub, so its reply may not arrive." + read,
+                         "could not check whether fx-dev can reach the hub.")
     }
 
     func testARoleOfAnotherSessionIsSentToAndItsHubIsNotLookedUpHere() throws {
