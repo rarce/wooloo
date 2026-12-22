@@ -24,9 +24,7 @@ final class WorkspaceSearchModelTests: XCTestCase {
 
     /// Waits until no search or replace is running.
     private func settle() async {
-        for _ in 0..<500 where model.isSearching || model.isReplacing {
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await waitUntil("the search and the replace end") { !model.isSearching && !model.isReplacing }
         XCTAssertFalse(model.isSearching || model.isReplacing, "The search did not finish")
     }
 

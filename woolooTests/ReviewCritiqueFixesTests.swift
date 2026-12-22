@@ -30,11 +30,6 @@ final class ReviewCritiqueFixesTests: XCTestCase {
         sandbox.tearDown()
     }
 
-    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
-        for _ in 0..<300 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertTrue(condition(), description)
-    }
-
     private func makeSession(_ location: WorkspaceFileLocation? = nil) -> ReviewSession {
         let session = ReviewSession(location: location ?? repo,
                                     viewedFile: ReviewViewedFile(url: directory.appendingPathComponent("review-viewed.json")),

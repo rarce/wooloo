@@ -159,9 +159,7 @@ final class ContentCommandsTests: XCTestCase {
         herdr.select(workspaceID: other.workspaceID)
         scoped.openRelatedDocument(.file, path: "another.txt", sourceID: source.backupID)
         XCTAssertEqual(documents.documents.count, 2, "The live selection changed before the transition callback")
-        for _ in 0..<500 where documents.documents.contains(where: { $0.isLoading }) {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil("no document is loading") { !documents.documents.contains(where: { $0.isLoading }) }
     }
 
     func testSessionPickerFromRemoteUsesTheLastLocalSession() {
@@ -301,11 +299,6 @@ final class ContentCommandsTests: XCTestCase {
         XCTAssertEqual(focusedAgents, ["w1:p2"], "Only the finished agent, not the waiting one")
     }
 
-    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
-        for _ in 0..<300 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertTrue(condition(), description)
-    }
-
     private func connect() async {
         herdr.start()
         await waitUntil("connected") { herdr.isConnected && herdr.selectedTabID == "w1:t1" }
@@ -398,7 +391,7 @@ final class ContentCommandsTests: XCTestCase {
         let file = TerminalFileReference(path: "a.txt", line: 4)
         var answered = false
         XCTAssertNil(herdr.terminalFileLinks.exists(file, paneID: "w1:p1") { answered = true })
-        for _ in 0..<200 where !answered { try await Task.sleep(nanoseconds: 5_000_000) }
+        await waitUntil("the path is checked") { answered }
         XCTAssertTrue(answered)
         XCTAssertEqual(herdr.terminalFileLinks.known(file, paneID: "w1:p1"), true)
         // A different server directory must not affect the already resolved click.
@@ -642,9 +635,7 @@ final class ContentCommandsTests: XCTestCase {
     func testImageTabsDisableTextEditingAndFindCommands() async throws {
         try ImageFixtures.data().write(to: URL(fileURLWithPath: repo.absolutePath("sample.png")))
         documents.open(.file, path: "sample.png", at: repo)
-        for _ in 0..<300 where documents.documents.contains(where: \.isLoading) {
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await waitUntil("no document is loading") { !documents.documents.contains(where: \.isLoading) }
         XCTAssertNotNil(documents.documents.first?.image)
         let available = commands.availability
         XCTAssertTrue(available.hasReadOnlyDocument)

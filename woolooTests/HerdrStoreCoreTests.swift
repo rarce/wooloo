@@ -27,11 +27,6 @@ final class HerdrStoreCoreTests: XCTestCase {
         HerdrStore.makeCoreBackend = savedFactory
     }
 
-    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
-        for _ in 0..<500 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertTrue(condition(), description)
-    }
-
     /// The images a backend keeps (`imageBox`) go with it: nothing else discards them, so a stopped
     /// store must let its backend go once its event and surface tasks end.
     func testAStoppedCoreStoreReleasesItsBackend() async throws {
@@ -1234,7 +1229,7 @@ final class HerdrStoreCoreTests: XCTestCase {
         server.send(Data("watched".utf8), on: channel)
         let firstRow = { self.store.surface.map { $0.cells.row(0).prefix(7).map(\.symbol).joined() } }
         // Data sent before the presentation routes its channel would be lost, so the surface comes first.
-        for _ in 0..<500 where firstRow() != "watched" { try? await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("the first row is the output sent") { firstRow() == "watched" }
         XCTAssertEqual(firstRow(), "watched")
         server.sendResize(cols: 30, rows: 8, on: channel)
         try await Task.sleep(nanoseconds: 300_000_000)

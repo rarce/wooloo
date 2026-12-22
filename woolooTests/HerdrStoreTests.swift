@@ -201,11 +201,6 @@ final class HerdrStoreTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
-        for _ in 0..<300 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertTrue(condition(), description)
-    }
-
     private func connect() async {
         store.start()
         await waitUntil("connected") { store.isConnected }
@@ -1465,9 +1460,7 @@ final class HerdrStoreTests: XCTestCase {
         // The endpoint appears after the snapshot, so the store's next attempt finds the selection in place.
         let endpoint = try FakeSurfaceEndpoint(path: store.clientSocketPath, afterHello: [])
         defer { endpoint.stop() }
-        for _ in 0..<500 where !Self.requests(in: endpoint).contains(where: { $0.method == "workspace.focus" }) {
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await waitUntil("workspace.focus is asked for") { Self.requests(in: endpoint).contains(where: { $0.method == "workspace.focus" }) }
         let requests = Self.requests(in: endpoint)
         let focus = try XCTUnwrap(requests.first { $0.method == "workspace.focus" })
         XCTAssertEqual(focus.params["workspace_id"] as? String, "w1")
@@ -1598,7 +1591,7 @@ final class HerdrStoreTests: XCTestCase {
         await connect()
         server.emit(["event": String(repeating: "x", count: 1_000_001)])
         await waitUntil("size error") { store.errorMessage == "Herdr event exceeded size limit" }
-        for _ in 0..<500 where !store.isConnected { try? await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("reconnected") { store.isConnected }
         XCTAssertTrue(store.isConnected, "reconnected")
         XCTAssertEqual(server.requests.filter { $0.method == "events.subscribe" }.count, 2)
     }

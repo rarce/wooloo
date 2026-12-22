@@ -691,10 +691,10 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
         XCTAssertEqual(preview.problems, [])
         XCTAssertEqual(store.forPreview(required: []).login, .notChecked, "Still held")
         // The warm-up asked once, for the login only, and is waiting on the semaphore.
-        for _ in 0..<100 where counter.calls.count < 2 { Thread.sleep(forTimeInterval: 0.02) }
+        waitUntilBlocking("the warm-up asks for the login") { counter.calls.count >= 2 }
         XCTAssertEqual(counter.calls.map(\.login), [false, true])
         release.signal()
-        for _ in 0..<100 where store.known?.login == .notChecked { Thread.sleep(forTimeInterval: 0.02) }
+        waitUntilBlocking("the login is known") { store.known?.login != .notChecked }
         let next = store.forPreview(required: [])
         XCTAssertEqual(next.login, .signedOut, "The next preview has it")
         XCTAssertEqual(next.problems, [.signedOut])
@@ -734,11 +734,11 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
         })
         // Looked at again at once, as the first result is old and has a problem: it is /b that is warmed.
         XCTAssertEqual(store.forPreview(required: []).path, "/b")
-        for _ in 0..<100 where counter.calls.filter(\.login).isEmpty { Thread.sleep(forTimeInterval: 0.02) }
+        waitUntilBlocking("the login of /b is asked for") { !counter.calls.filter(\.login).isEmpty }
         // While that check is held, a preview finds /b's problem old and looks again: it is /c now.
         XCTAssertEqual(store.forPreview(required: []).path, "/c")
         held.signal()
-        for _ in 0..<150 where store.known?.login == .notChecked { Thread.sleep(forTimeInterval: 0.02) }
+        waitUntilBlocking("the login is known") { store.known?.login != .notChecked }
         let known = store.known
         XCTAssertEqual(known?.path, "/c", "The late result of /b did not replace what was found since")
         XCTAssertEqual(known?.login, .signedOut, "Its own login was asked for, not /b's")
@@ -752,13 +752,14 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
             return self.report(login: .notChecked)
         })
         _ = store.forPreview(required: [])
-        for _ in 0..<150 where counter.calls.filter(\.login).count < 3 { Thread.sleep(forTimeInterval: 0.02) }
+        waitUntilBlocking("the warm-up tried three times") { counter.calls.filter(\.login).count >= 3 }
         let first = counter.calls.filter(\.login).count
         XCTAssertGreaterThanOrEqual(first, 3, "The warm-up tried and learned nothing")
         // The next previews warm it again, once the first warm-up ended.
-        for _ in 0..<150 where counter.calls.filter(\.login).count == first {
+        waitUntilBlocking("another preview warms it again") {
+            if counter.calls.filter(\.login).count > first { return true }
             _ = store.forPreview(required: [])
-            Thread.sleep(forTimeInterval: 0.02)
+            return false
         }
         XCTAssertGreaterThan(counter.calls.filter(\.login).count, first)
     }

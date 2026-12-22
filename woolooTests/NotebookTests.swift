@@ -473,7 +473,7 @@ final class NotebookRenderingTests: XCTestCase {
             ["output_type": "display_data", "data": ["image/png": "broken", "text/plain": "Recovered saved output"], "metadata": [:]]])])
         var texts: [String] = []
         let web = try await render(source, search: { texts = $0 })
-        for _ in 0..<100 where !texts.contains("Recovered saved output") { try await Task.sleep(for: .milliseconds(30)) }
+        await waitUntil("the rendered text") { texts.contains("Recovered saved output") }
         XCTAssertTrue(texts.contains("Recovered saved output"))
         let model = DocumentFindModel(); model.open(replace: false, query: "saved")
         model.update(text: source, target: .preview, anchor: 0, previewTextNodes: texts)

@@ -74,11 +74,6 @@ final class ReviewNoteDeliveryCoreTests: XCTestCase {
         HerdrStore.makeCoreBackend = savedFactory
     }
 
-    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
-        for _ in 0..<500 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertTrue(condition(), description)
-    }
-
     private func start(focused: Bool = true) async {
         store.requiresSurfaceForInput = true
         store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: focused)
@@ -208,7 +203,7 @@ final class ReviewNoteDeliveryClassicTests: XCTestCase {
 
     private func connect() async {
         store.start()
-        for _ in 0..<300 where !store.isConnected { try? await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("connected") { store.isConnected }
         XCTAssertTrue(store.isConnected)
     }
 
@@ -238,7 +233,7 @@ final class ReviewNoteDeliveryClassicTests: XCTestCase {
     func testSendPasteStillFallsBackToTypedTextWhichIsWhyANoteNeverUsesIt() async {
         await connect()
         store.sendPaste("not a bracketed paste", to: "w1:p1")
-        for _ in 0..<300 where inputs.isEmpty { try? await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("the text is typed") { !inputs.isEmpty }
         XCTAssertEqual(inputs.first?.params["text"] as? String, "not a bracketed paste")
     }
 }

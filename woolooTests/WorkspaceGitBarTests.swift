@@ -130,9 +130,9 @@ final class WorkspaceGitBarModelTests: XCTestCase {
 
     /// Waits until the running operation is done and `reloaded` holds after the reload that follows.
     private func settle(until reloaded: () -> Bool = { true }) async {
-        for _ in 0..<500 where model.running != nil { try? await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("the operation ends") { model.running == nil }
         XCTAssertNil(model.running, "The operation did not finish")
-        for _ in 0..<500 where !reloaded() { try? await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("the reload that follows") { reloaded() }
         try? await Task.sleep(nanoseconds: 50_000_000)
     }
 

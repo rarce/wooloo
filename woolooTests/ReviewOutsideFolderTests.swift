@@ -166,11 +166,6 @@ final class ReviewOutsideFolderTests: XCTestCase {
         ReviewSession(location: space, viewedFile: viewedFile, notesFile: notesFile, inboxes: inboxes, viewedBoard: board)
     }
 
-    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertTrue(condition(), description)
-    }
-
     private var spaceRoot: String { ReviewWorktrees.normalized(space.root) }
 
     // `resolve` and the listing block their thread: the tests call them through these, as `EditorWorktreeTests` does.
@@ -288,14 +283,12 @@ final class ReviewOutsideFolderTests: XCTestCase {
     private func twins(_ store: WorkspaceDocumentStore) async -> (rooted: WorkspaceDocument, plain: WorkspaceDocument) {
         store.open(.file, path: "lib/y.swift", at: top)
         store.open(.file, path: "lib/y.swift", at: top, reviewRoot: spaceRoot)
-        for _ in 0..<500 where store.documents.contains(where: { $0.isLoading }) { try? await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("no document is loading") { !store.documents.contains(where: { $0.isLoading }) }
         return (store.documents.first { $0.reviewRoot != nil }!, store.documents.first { $0.reviewRoot == nil }!)
     }
 
     private func settle(_ store: WorkspaceDocumentStore) async {
-        for _ in 0..<500 where store.documents.contains(where: { $0.isLoading || $0.isSaving }) {
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await waitUntil("no document is loading or saving") { !store.documents.contains(where: { $0.isLoading || $0.isSaving }) }
     }
 
     func testTheSameFileFromTheReviewAndFromElsewhereIsTwoTabs() async throws {
@@ -358,8 +351,8 @@ final class ReviewOutsideFolderTests: XCTestCase {
         await check.value
         await settle(store)
         // A reload the check started lands on its own, not counted by `isLoading`: wait for the twin to be what was saved.
-        for _ in 0..<300 where store.document(plain.id)?.text != "one\ntwo\nthree\nfour\n" || store.document(plain.id)?.diskState != .current {
-            try? await Task.sleep(nanoseconds: 10_000_000)
+        await waitUntil("the twin has what was saved") {
+            store.document(plain.id)?.text == "one\ntwo\nthree\nfour\n" && store.document(plain.id)?.diskState == .current
         }
         let twin = try XCTUnwrap(store.document(plain.id))
         XCTAssertEqual(twin.text, "one\ntwo\nthree\nfour\n")
@@ -387,7 +380,7 @@ final class ReviewOutsideFolderTests: XCTestCase {
     func testATabOpenedFromTheReviewAfterARootlessOneWasEditedReadsTheDisk() async throws {
         let store = WorkspaceDocumentStore()
         store.open(.file, path: "lib/y.swift", at: top)
-        for _ in 0..<500 where store.documents.contains(where: { $0.isLoading }) { try? await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("no document is loading") { !store.documents.contains(where: { $0.isLoading }) }
         store.documents[0].text = "unsaved\n"
         store.open(.file, path: "lib/y.swift", at: top, reviewRoot: spaceRoot)
         await settle(store)

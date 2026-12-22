@@ -417,9 +417,9 @@ final class ReviewUndoWindowTests: XCTestCase {
         XCTAssertFalse(table.table.validateMenuItem(redo))
 
         table.table.undo(nil)
-        for _ in 0..<100 where ran.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        await waitUntil("the step ran") { !ran.isEmpty }
         XCTAssertEqual(ran, [true], "the step ran through the review's manager")
-        for _ in 0..<100 where !manager.canRedo { try await Task.sleep(for: .milliseconds(20)) }
+        await waitUntil("the step can be redone") { manager.canRedo }
         XCTAssertTrue(table.table.validateMenuItem(redo))
         XCTAssertEqual(redo.title, "Redo Stage Hunk")
 

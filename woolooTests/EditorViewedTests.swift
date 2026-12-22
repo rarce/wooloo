@@ -359,11 +359,6 @@ final class EditorViewedModelTests: XCTestCase {
         EditorViewedModel(.init(board: board, file: file, key: { worktree, path in answers.answer(worktree, path) }))
     }
 
-    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
-        for _ in 0..<100 where !condition() { try? await Task.sleep(for: .milliseconds(20)) }
-        XCTAssertTrue(condition(), description)
-    }
-
     func testTheKeyIsAskedOnceForAFileAndAgainWhenItsVersionChanges() async {
         let answers = Answers()
         let model = model(answers)
@@ -500,11 +495,6 @@ final class ReviewSharedMarksTests: XCTestCase {
     }
 
     private func session() -> ReviewSession { ReviewSession(location: repo, viewedFile: file, viewedBoard: board) }
-
-    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertTrue(condition(), description)
-    }
 
     func testAMarkFromTheEditorShowsInAnOpenReviewAndSurvivesItsSave() async throws {
         let review = session()

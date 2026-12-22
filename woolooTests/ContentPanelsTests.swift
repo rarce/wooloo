@@ -557,12 +557,6 @@ final class ContentPanelsTests: XCTestCase {
     }
 
     @MainActor
-    private func waitUntil(_ what: String, _ condition: () -> Bool) async {
-        for _ in 0..<500 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertTrue(condition(), what)
-    }
-
-    @MainActor
     func testAStartRunsOutsideTheSheetAndReportsProgressAndResult() async throws {
         let model = CrewStartModel()
         model.pollInterval = .milliseconds(10)

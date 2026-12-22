@@ -25,11 +25,6 @@ final class ReviewSurfaceTests: XCTestCase {
 
     private func session() -> ReviewSession { ReviewSession(location: repo, viewedFile: viewedFile) }
 
-    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertTrue(condition(), description)
-    }
-
     /// The over-limit read is the typed outcome, so the file is a placeholder from the case and not from its message.
     func testAPatchOverTheReadLimitMarksTheFileTooLarge() async throws {
         try sandbox.write(["a.txt": String(repeating: "0123456789abcdef\n", count: 130_000)], in: "repo")

@@ -136,7 +136,7 @@ final class PreviewScrollMemoryTests: XCTestCase {
 
         let first = try await host(notebook: notebook, memory: memory)
         _ = try await first.evaluateJavaScript("window.scrollTo(0, 3000)")
-        for _ in 0..<100 where memory.notebookTop == nil { try await Task.sleep(for: .milliseconds(20)) }
+        await waitUntil("the scroll is recorded") { memory.notebookTop != nil }
         let top = try XCTUnwrap(memory.notebookTop, "scrolling must record the top cell")
         let scrolled = try await first.evaluateJavaScript("window.scrollY") as? Double
         window?.close()
