@@ -109,6 +109,8 @@ enum CrewRemotePlan {
         case unknownRole
         /// The role placed on a machine is the crew's hub.
         case isTheHub
+        /// The hosts file places every role of the crew, so none is the hub.
+        case noRoleHere
         case machinesUnreadable
         case unknownMachine
         case machineNotConnected(state: String, why: String?)
@@ -147,6 +149,8 @@ enum CrewRemotePlan {
                 "the hosts file places \(role) on \(machine), but the crew has no such role"
             case .isTheHub:
                 "\(role) is the crew's hub, the lead the remote roles call back to; it runs on this Mac, not on \(machine)"
+            case .noRoleHere:
+                "\(CrewHosts.file) places every role of the crew on a machine, and the lead that they call back to has to run on this Mac: take the lead off its machine"
             case .machinesUnreadable:
                 "could not read the machines of this core, so \(machine) cannot be checked"
             case .unknownMachine:
@@ -243,7 +247,7 @@ enum CrewRemotePlan {
     /// core's list shows on their machine (one that is replaced): any other is ready only if its machine says that it is absent.
     static func verdicts(here: Here, hosts: CrewHosts, writer: String, roles: [Role], facts: Facts, listed: Set<String> = []) -> [Verdict] {
         guard !hosts.isEmpty else { return [] }
-        let hub = hubRole(hosts: hosts, writer: writer, roles: roles) ?? ""
+        let hub = hubRole(hosts: hosts, writer: writer, roles: roles)
         let placed = hosts.machines.sorted { $0.key < $1.key }
         var ordered: [(machine: String, placement: CrewHosts.Placement)] = []
         for role in roles {
@@ -257,7 +261,7 @@ enum CrewRemotePlan {
             let role = roles.first { $0.name == placement.role }
             if role == nil { problems.append(.unknownRole) }
             if role?.worktree == true { problems.append(.worktreeRole) }
-            if placement.role == hub { problems.append(.isTheHub) }
+            if hub == nil { problems.append(.noRoleHere) } else if placement.role == hub { problems.append(.isTheHub) }
 
             // The machine itself.
             let known = facts.machines?.first { $0.name == machine }
@@ -281,7 +285,7 @@ enum CrewRemotePlan {
             case nil: problems.append(.hubCoreUnknown)
             case let version?: if !CoreProtocol.version(version, isAtLeast: minimumCore) { problems.append(.hubCoreOld(version)) }
             }
-            if let problem = hubProblem(facts.hub, hub: hub) { problems.append(problem) }
+            if let hub, placement.role != hub, let problem = hubProblem(facts.hub, hub: hub) { problems.append(problem) }
 
             // A root wooloo cannot put in a command is not probed (see `CrewRemoteFacts`) and has nothing to check.
             if !CrewHostsPath.shellSafe(placement.root) { problems.append(.unsafeRoot) }

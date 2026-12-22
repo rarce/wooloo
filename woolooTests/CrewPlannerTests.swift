@@ -977,6 +977,33 @@ final class CrewPlannerTests: XCTestCase {
     private let onlyAClaim = "build-box has a terminal that says it is fx-dev (build-box/t9), and wooloo-crew-hosts.json does not place fx-dev there. "
         + "It does not count as fx-dev: if its agent still runs there, close it, or two agents work as fx-dev"
 
+    /// A file edited by hand can place the lead, or every role, on a machine: the plan says so once, whether the lead runs or not, and changes no step for it.
+    func testAHostsFileThatLeavesNoLeadOnThisMacIsSaid() throws {
+        let (_, crew, text, manifest) = try base()
+        let lead = terminal("t1", tab: "fx-lead", role: "fx-lead", session: self.lead, crew: crew, front: true, name: "fx-lead")
+        let theHub = "fx-lead is the crew's hub, the lead the remote roles call back to; it runs on this Mac, not on other-box"
+        let nobody = "wooloo-crew-hosts.json places every role of the crew on a machine, and the lead that they call back to has to run on this Mac: "
+            + "take the lead off its machine"
+        for (named, said) in [(true, theHub), (false, nobody)] {
+            for running in [true, false] {
+                let terminals = running ? [lead] : []
+                var environment = try remoteEnvironment(terminals: terminals, presence: .absent)
+                var hosts = try XCTUnwrap(environment.remote?.hosts).placing(role: "fx-lead", on: "other-box", root: "/home/ci/wooloo")
+                if named { hosts.hub = "fx-lead" }
+                environment.remote?.hosts = hosts
+                let result = try remotePreview(manifest, text: text, terminals, environment: environment)
+                let what = "named \(named), running \(running): \(result.warnings)"
+                XCTAssertEqual(result.actions.first?.action, running ? "running" : "skip", what)
+                XCTAssertEqual(result.warnings.filter { $0 == said }.count, 1, what)
+                XCTAssertFalse(result.warnings.contains { $0.contains("the hub  is") || $0.contains("so fx-lead would have nothing") }, what)
+                // The reason of the lead's own row, not one that follows from it.
+                if !running { XCTAssertEqual(result.plan.verdicts.first?.verdict.text, "leave alone (\(said))", what) }
+            }
+        }
+        // As it should be: nothing is said.
+        XCTAssertEqual(try remotePreview(manifest, text: text, [lead], environment: try remoteEnvironment(terminals: [lead], presence: .absent)).warnings, [])
+    }
+
     /// A label alone holds nothing back: the conversation that would be opened twice does, whoever the terminal says launched it.
     func testARoleIsHeldBackByATerminalOfAMachineOnlyForTheConversationItWouldResume() throws {
         let (_, crew, text, manifest) = try base()
