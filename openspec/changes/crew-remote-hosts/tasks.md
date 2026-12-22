@@ -83,7 +83,7 @@
   today) is the hub, the role is placed on a machine and is neither the target nor the sender; the frame signs the hub and names the role as its
   claim; the hub's prompt names the command instead of "relay it yourself".
 
-- [ ] 3.5 Once #513 is in main: replace the copy of `PromptDraft`'s box rule in `CrewRemoteDelivery` with `PromptDraft` itself (one definition of the input box).
+- [x] 3.5 (#525) Once #513 is in main: replace the copy of `PromptDraft`'s box rule in `CrewRemoteDelivery` with `PromptDraft` itself (one definition of the input box).
 
 ## 4. Star health
 
@@ -102,20 +102,20 @@
     a local terminal of a placed role is not a ready recipient, nor a sender, until its machine answers `absent`.
 
 - [ ] 4.2 (design.md "Phase 4" T1-T4; needs 4.1a and 4.1d) `CrewManifestTransition` (`validate_transition`): a live role on a declared machine blocks a roster, board-writer or
-  prompt change like a local one; one whose machine cannot be asked refuses the edit with "<role> runs on <machine>, which cannot be checked"; one started from
+  prompt change like a local one; one whose machine cannot be asked refuses the edit with "The crew places <role> on <machine>, which cannot be checked"; one started from
   another session, and not released, with "<role> was started from session <s>; edit from there or stop it first" (other sessions' records never show a role on a machine, so they
   are not a condition); a hosts file that cannot be read refuses too; a placement with no session asks its machine when it is connected, and refuses when the machine has a terminal of the crew that the list does not show as another role's (`unlisted`, with T2's sentence), or saves with a warning when the machine cannot be asked; a live role of another core refuses with its own sentence. A crew with no placed role gets exactly the old result, with no call added.
   Tests: every row of T2, released by core id and not by name, an edit that would not block a local role, and no placed role.
 
-**PRs of this phase** (proposed). 1 first and alone; 3 and 4 share no file of the app and can be done side by side after 2; 5 is last. `presence` takes the placement, so 4 gets the check of the core id from 3 with no change of its own;
-the fake core changes only in 1 and 3 (4 uses what 1 adds).
+**PRs of this phase** (proposed). 1 first and alone; 3 and 4 share no file of the app and can be done side by side after 2; 5 is last. `presence` takes the placement, so 4 gets the check of the core id from 3 with no change of its own,
+but not its sentence: **whichever of 3 and 4 lands second adds the helper's text for `anotherMachine` (H7), with its test**; the fake core changes only in 1 and 3 (4 uses what 1 adds).
 
 | PR | Tasks | Needs | Files (each with its tests) |
 |---|---|---|---|
 | 1 | 4.1a | this spec accepted, #519 in main | `CrewMachines`, `CrewMachinesClient`, `CrewRemoteFacts`, `CrewRemotePlan`, `CrewPlannerRemote`, `CrewPlanner`, and `CrewLauncher`, `CrewLauncherReply`, `CrewLauncherRevoke` for `running` per role; `FakeCoreServer` |
 | 2 | 4.1b, 4.1c | 1, #520 in main | new `CrewStarHealth` (app and helper targets, `project.pbxproj`), `CrewRemoteHub`, `CrewRemoteLaunch` (label names), `CrewRemoteFacts`, `CrewRemotePlan` (`hubBusy`), `CrewPlanner`, `CrewPlannerRemote`, `CrewPlanModel` |
-| 3 | 4.1d | 1, 2 | `CrewHosts`, `CrewMachines` (the machine's `id`), `CrewRemoteLaunch` (the label), `CrewLauncher`, `CrewLauncherRun`, `CrewLauncherReply`, `CrewLauncherRevoke`, `CrewRemoteFacts`, `CrewPlannerRemote`, `CrewNative`; `FakeCoreServer` |
-| 4 | 4.1e, 3.5 | 1, 2, #513 in main (3.5) | `CrewMessaging`, `CrewRemoteMessaging`, `CrewRemoteDelivery`; for 3.5 `PromptDraft` moves out of `CrewRestart` to a file that the helper compiles (`CrewRestart`, `project.pbxproj`) |
+| 3 | 4.1d | 1, 2 | `CrewHosts`, `CrewMachines` (the machine's `id`), `CrewRemoteLaunch` (the label), `CrewLauncher`, `CrewLauncherRun`, `CrewLauncherReply`, `CrewLauncherRevoke`, `CrewRemoteFacts`, `CrewPlannerRemote`, `CrewNative`; `FakeCoreServer`; if 4 is in main, `CrewRemoteMessaging` (the `anotherMachine` sentence) |
+| 4 | 4.1e, 3.5 | 1, 2, #513 in main (3.5) | `CrewMessaging`, `CrewRemoteMessaging`, `CrewRemoteDelivery`; for 3.5 `PromptDraft` moves out of `CrewRestart` to a file that the helper compiles (`CrewRestart`, `project.pbxproj`). If 3 is in main, also the `anotherMachine` sentence |
 | 5 | 4.2 | 1, 3 | `CrewManifestTransition`, `CrewManifestStore` (`Saved.warnings`), `CrewNative`, `CrewSpaceView` (shows them in its message line) |
 
 ## 5. Board and UI
@@ -155,6 +155,11 @@ the fake core changes only in 1 and 3 (4 uses what 1 adds).
 - [ ] 6.2 Live checks 7-12 and 14 of the doc on a Mac in an isolated session (uncertain delivery and the echo test,
   including a draft held past `draft_wait`; checkout as text; `whois`; relay; unplugged line; restricted transport;
   the hub as a shell and the send recipe).
+  Check 7 also has to settle two screens that read as `delivered` today, which is harmless only while `CrewRemoteDelivery.deliveredByReading` is false. Neither may read
+  as `delivered` when it is turned on:
+  - the message's header quoted in output, on a line that starts with `>` (taken for Claude's echo of a submitted message);
+  - a draft that holds the header, then a rule as wide as the box, then a line that starts with `>`: the box is read from the typed rule down, so the message is
+    above it and still in the input, not submitted.
 - [ ] 6.3 **Single-host regression:** run the whole Crew test suite and live check 13 on a crew with no placed
   role; the output strings of `wooloo-crew send`, labels, launch parameters and files on disk are unchanged.
 - [ ] 6.4 Update `docs/crew.md` and `docs/crew-claude-nativo.md`; archive this change.
