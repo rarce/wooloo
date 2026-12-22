@@ -937,8 +937,8 @@ extension CrewLauncher.Run {
     func rolesOnMachines(listed: [CrewPlanTerminal]) -> (up: [CrewPlanTerminal], unread: [(role: String, machine: String)]) {
         let here = CrewRemotePlan.Here(core: remote.server, session: session)
         func ours(_ terminals: [CrewPlanTerminal], on machine: String) -> [CrewPlanTerminal] {
-            CrewPlanner.crewTerminals(CrewPlanner.fromHere(terminals, hosts: remote.hosts, here: here), crew: crew, machines: [machine])
-                .filter { $0.address.contains("/") }
+            CrewPlanner.crewTerminals(CrewPlanner.fromHere(terminals, hosts: remote.hosts, here: here), crew: crew, hosts: remote.hosts)
+                .filter { CrewPlanner.machine(of: $0.address) == machine }
         }
         var up: [CrewPlanTerminal] = [], unread: [(role: String, machine: String)] = []
         for (machine, placement) in remote.hosts.sorted {
@@ -980,7 +980,7 @@ extension CrewLauncher.Run {
         switch CrewHostsStore.load(path: CrewBoardPath.join(commonDirectory, CrewHosts.file)) {
         case .hosts(let hosts): held = hosts
         case .missing: held = CrewHosts()
-        case .unreadable: throw CrewLauncher.Failure("\(CrewHosts.file) cannot be read any more, so the start stopped. Move it aside or fix it, and preview the crew again")
+        case .unreadable: throw CrewLauncher.Failure("\(CrewHosts.file) cannot be read any more, so the start stopped. \(CrewHostsStore.Unreadable.advice)")
         }
         // The hub's role too, whose tab may be made already: the others call it back.
         if let changed = remote.hosts.firstChange(in: held, of: roles + [remote.hub].compactMap { $0 }) {

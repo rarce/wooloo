@@ -146,6 +146,8 @@ struct CrewPlanState: Equatable, Sendable {
     struct Tab: Equatable, Sendable {
         let id: String
         let label: String
+        /// Its terminal is on a machine: `id` is then its address.
+        var onMachine = false
     }
 
     struct Pane: Equatable, Sendable {
@@ -305,6 +307,8 @@ struct CrewPlan: Equatable, Sendable {
     /// The warnings that are true only until the start does what the plan says (a hub at a shell that it resumes): the preview says them,
     /// the start's own reply does not.
     var untilStarted: Set<String> = []
+    /// The roles left alone that a new conversation would start: only what holds the recorded one keeps them (`CrewPlanner.claim`).
+    var freshStartsIt: Set<String> = []
 
     static func == (lhs: CrewPlan, rhs: CrewPlan) -> Bool {
         lhs.steps == rhs.steps && lhs.consents == rhs.consents && lhs.strays == rhs.strays && lhs.verdicts.count == rhs.verdicts.count

@@ -15,6 +15,8 @@ struct CrewReply: Decodable, Sendable {
     struct Action: Decodable, Sendable {
         let role: String
         let action: String
+        /// Whether a role that is left alone would start with a new conversation: absent for every other reason to leave one alone.
+        var freshStartsIt: Bool?
     }
     struct Instance: Decodable, Sendable {
         let role: String
@@ -637,10 +639,11 @@ enum CrewPlanWords {
     /// Whether the plan lets the person choose a new conversation for this role: it resumes the recorded
     /// one, or it starts a new one now because they chose so (in its idle terminal, `new`, or in a new one,
     /// `create`, so that the choice can be taken back). A role that runs has nothing to choose (its tab is
-    /// closed first, as the plan says), and the board is no role.
+    /// closed first, as the plan says), and the board is no role. One that is left alone has the choice only when a new
+    /// conversation is what would start it.
     static func canStartFresh(_ action: CrewReply.Action, roles: [String], chosen: Set<String>) -> Bool {
         guard !isBoard(action, roles: roles) else { return false }
-        return action.action == "resume" || (["new", "create"].contains(action.action) && chosen.contains(action.role))
+        return action.action == "resume" || action.freshStartsIt == true || (["new", "create"].contains(action.action) && chosen.contains(action.role))
     }
 
     /// What the choice does, under the role's row.

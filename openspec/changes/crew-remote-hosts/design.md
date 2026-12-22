@@ -92,7 +92,14 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    still to be placed, or the hub, is not what the plan was made from, or the file cannot be read, the whole start stops, since the plan that was approved is no longer true. The
    check that notes the launch stays just before the run. An edit in the moment between the end of the old terminal and the run of the new one leaves the role down; its
    conversation is recorded before the old terminal ends, so the next start resumes it. A Revoke compares the file with what was confirmed once it has the lock, before it ends the hub, and its refusal says that
-   the machines can still reach the hub. What a stopped start says is up counts this session's roles on machines, each asked for by its address with a short limit; one that cannot be read is named as such. The other parts of 4.1 (machine line down, a hub that is a
+   the machines can still reach the hub. **A hosts file that is there and cannot be read is not "no role on a machine"**: a plan and a start refuse (`CrewHostsStore.readable`), because
+   a role of a machine would start on this Mac under the conversation that runs there. A Revoke still ends the hub that was confirmed (its fingerprint says apart what ends) and starts
+   nothing: the lead's prompt says where the roles run, which is not known. The next Bring Up does the rest. The words advise to fix the file, and to move it aside only
+   if no role runs on another machine: a role on a machine that does not answer is in no list. When the hub is not the board's
+   writer only the file says so, so a Revoke without it ends the terminals with the hub's mark, and the writer's only when none has it; what was confirmed while the file could be read
+   comes first, also for a hub with no mark (`hubsWithoutTheFile`). Its answer names a role whose terminal says no session, since the hub's record that told whose it is goes with it.
+   What a machine's terminals say decides little: "What a machine's row counts for", below. A plan and its start both read the
+   finished terminals on machines, or a role that was moved and closed would leave them unequal for good. What a stopped start says is up counts this session's roles on machines, each asked for by its address with a short limit; one that cannot be read is named as such. The other parts of 4.1 (machine line down, a hub that is a
    shell, the `wooloo-crew send` warning) stay in phase 4.
 3. **Revoke = replace the hub's terminals, then Bring Up.** `CrewLauncher.revoke(...)`: **sweep** (R5) every record on the hub's core that may hold
    the grant of a machine: the live hub (kill, then `rm`) and every finished record with this crew's `crew.project` that carries the hub mark
@@ -544,6 +551,29 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
 claims that the list does show. 4.1a goes first, in its own PR, once this spec is accepted and #519 is in main; the other PRs are in `tasks.md`.
 
 The run carries the launching core's id, which decides whose role it is; the session is for the text (H5). No open question is left.
+
+### What a machine's row counts for (#440, before phase 5)
+
+**The machine writes the labels of its terminals**, so core's list says of them what the machine wants. Tried on two real cores with main at 70345a6: with fx-dev placed on a machine, a
+shell there that copied fx-dev's labels and changed the role, the conversation and the tab was taken for the tab of qa, a role of this Mac that had never started, and Bring Up started
+qa **in it**, with no warning. In the planner, a second terminal labelled fx-dev or the lead's `herdr.tab` refused the whole plan, `crew.agent` = the lead showed a closed lead as running,
+and another Space's labels made the new lead there.
+
+- **It counts for one role only: the one that the hosts file places on that machine**, and only if the terminal says it is that one (`CrewPlanner.placedRole`, over
+  `CrewRemoteMessaging.isRecipient`, the rule of who gets a message). Where the crew's state is built (`crewTerminals`, `state`, `validateInstances`, `placement`, `woolooSpace`) its
+  agent is that role whatever `crew.agent` says, its tab is its own address, and it chooses no Space. More than one live terminal for a placed role, there or here, leaves **that role**
+  alone (`several`); two of this core still refuse the plan. The whole list stays for what only refuses: another role on the machine, strays, origins.
+- **A role that a machine claims and the file does not place there** (`CrewPlanner.claim`) was taken off or moved while it ran, or the machine wrote the label. It is left alone **only if
+  the terminal names the conversation that this plan would resume**, whichever core or session it says launched it. Without that (another id, a lost sessions file, a new conversation) the
+  plan warns and goes on. The harm is two agents that work as one role: resumed on another machine, the conversation has no transcript there, so Claude says that it has none and
+  wooloo starts a new one **under the same id**. They are not two writers of one transcript, unless both run in the same home.
+- **The hub is never held back.** Its id is no secret from a machine with access, and a new conversation would cost the lead's. wooloo never places it on a machine (`isTheHub`); if
+  it was an ordinary role that ran there, the plan warns and starts it here.
+- **The ways out**, in the text: a new conversation for the role, which needs nothing of the machine (the sheet offers it for this reason only, `freshStartsIt`); to close the terminal there,
+  whose conversation stays there; or `hc machine rm`, which takes its terminals off the list and only suspends its access. To place the role there again works too.
+- **Which conversation ids a machine can know.** The hub's: its record has `crew.session`, and reading it is part of the access that was accepted. Those of the role placed there: its own
+  labels and transcript. Any that the hub's screen shows, which the same access reads: `wooloo-crew whois` prints a peer's there, and a conversation that the old helper started is named `<role>-<id>`.
+  Any that a message or a prompt sent to it quotes. So another role can be held back too by a machine that means it, and its way out is the new conversation.
 
 ## Risks / Trade-offs
 

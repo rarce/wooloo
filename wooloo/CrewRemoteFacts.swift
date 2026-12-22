@@ -32,7 +32,8 @@ enum CrewRemoteFacts {
                                          accepted: acceptance.accepted(crew), unreachable: unreachable, terminals: terminals)
         // What the hub's core says of each hub a role on a machine claims: a role is replaced only on an answer.
         let ours = CrewPlanner.fromHere(terminals, hosts: hosts, here: here)
-        var statuses = hubStatuses(of: ours, crew: crew, machines: Set(hosts.machines.keys), on: connection)
+        var statuses = hubStatuses(of: ours.filter { CrewPlanner.placedRole(of: $0, hosts: hosts) != nil }, crew: crew,
+                                   machines: Set(hosts.machines.keys), on: connection)
         // A revocation asks what the plan would be with the hub gone, which is what every role that names it would then see. The nonce it was
         // made with stays: it tells a role that names no session from one of another core.
         for hub in revoking where statuses[hub.address] != nil { statuses[hub.address] = .finished(core: hub.core) }
