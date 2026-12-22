@@ -94,7 +94,8 @@ extension CrewLauncher {
         func remote(_ hosts: CrewHosts) -> Run.Remote? {
             let hub = CrewRemotePlan.hubRole(hosts: hosts, writer: manifest.board.writer, roles: roles)
             guard hub == role else { return nil }
-            // A file edited by hand may place the hub itself, which a plan refuses. It runs here all the same: its prompt is a local one, that names the others.
+            // A file edited by hand may place the hub itself. A plan warns of it, and starts no closed hub there or here; one that runs here is running all
+            // the same. So its restart is a local one, and its prompt names the others.
             let others = hosts.removing(role: role)
             return others.isEmpty ? nil : Run.Remote(hosts: others, hub: hub)
         }
