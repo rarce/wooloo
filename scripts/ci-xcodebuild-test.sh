@@ -40,4 +40,9 @@ xcodebuild test \
 if [ "$status" -ne 0 ] && [ -d build/wooloo.xcresult ]; then
     xcrun xcresulttool get test-results tests --path build/wooloo.xcresult | python3 scripts/ci_tests.py failures || true
 fi
+# A selection that matches nothing is a success for xcodebuild.
+if [ "$status" -eq 0 ] && ! grep -q "^Test [Cc]ase '.*' passed" build/test.log; then
+    echo "::error::xcodebuild succeeded, but no test passed" >&2
+    exit 1
+fi
 exit "$status"

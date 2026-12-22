@@ -7,13 +7,15 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import ci_policy as ci
 
-WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOWS = ROOT / ".github/workflows"
 
 
 class ChangedFilesTests(unittest.TestCase):
@@ -175,6 +177,56 @@ def names(block):
     return re.search(r"^    name: (.+)$", block, re.MULTILINE)[1], re.findall(r"^      - name: (.+)$", block, re.MULTILINE)
 
 
+def steps(block):
+    """The text of each named step of a job."""
+    parts = re.split(r"^      - (?:name: (.+)|.*)$", block, flags=re.MULTILINE)
+    return {name: text for name, text in zip(parts[1::2], parts[2::2]) if name}
+
+
+class ReleaseTagTests(unittest.TestCase):
+    """A run publishes only what its tag still names."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.git("init", "-q", "-b", "main")
+        self.old, self.new = self.commit(), self.commit()
+
+    def git(self, *args):
+        env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+        settings = ("-c", "user.name=CI Test", "-c", "user.email=ci@example.test")
+        return subprocess.run(["git", *settings, *args], cwd=self.directory.name, env=env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def commit(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "Change")
+        return self.git("rev-parse", "HEAD")
+
+    def allows(self, tag, commit, remote="."):
+        return subprocess.run(["bash", str(ROOT / "scripts/check-release-tag.sh"), tag, commit, remote],
+                              cwd=self.directory.name, capture_output=True, text=True).returncode == 0
+
+    def test_only_the_commit_the_tag_names_now_can_be_published(self):
+        for kind, options in (("lightweight", ()), ("annotated", ("-a", "-m", "Release"))):
+            with self.subTest(kind=kind):
+                self.git("tag", "-f", *options, "v1.2.3", self.old)
+                self.assertTrue(self.allows("v1.2.3", self.old))
+                self.git("tag", "-f", *options, "v1.2.3", self.new)
+                self.assertFalse(self.allows("v1.2.3", self.old))
+                self.assertTrue(self.allows("v1.2.3", self.new))
+        # The tag object is not the commit, and a tag with a longer name is not this one.
+        self.assertFalse(self.allows("v1.2.3", self.git("rev-parse", "v1.2.3")))
+        self.git("tag", "x/v1.2.4", self.old)
+        self.git("tag", "v1.2.40", self.old)
+        self.assertFalse(self.allows("v1.2.4", self.old))
+
+    def test_a_missing_tag_commit_or_remote_publishes_nothing(self):
+        self.assertFalse(self.allows("v1.2.3", self.old))
+        self.assertFalse(self.allows("v1.2.3", ""))
+        self.git("tag", "v1.2.3", self.old)
+        self.assertFalse(self.allows("v1.2.3", self.old, remote="./missing"))
+
+
 class WorkflowTests(unittest.TestCase):
     """What the workflows must keep saying for a release to be safe and the required check to mean something."""
 
@@ -190,6 +242,40 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotRegex(block, r"(?m)^    if:", name)
             self.assertNotIn("continue-on-error", block, name)
         self.assertIn("is not on main", release["check"])
+        # Right before publishing, with nothing in between.
+        self.assertIn('\n          scripts/check-release-tag.sh "$GITHUB_REF_NAME" "$GITHUB_SHA"\n          gh release create ',
+                      release["publish"])
+        self.assertEqual(release["publish"].count("gh release create"), 1)
+
+    def test_a_tag_must_match_the_apps_version(self):
+        step = steps(jobs("release.yml")["check"])["Check the version"]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory) / "wooloo.xcodeproj/project.pbxproj"
+            project.parent.mkdir()
+            for versions, tag, passes in ((("1.2.3", "1.2.3"), "v1.2.3", True), (("1.2.3", "1.2.3"), "v1.2.4", False),
+                                          (("1.2.3", "1.2.4"), "v1.2.3", False), (("1.2", "1.2"), "v1.2", False)):
+                with self.subTest(versions=versions, tag=tag):
+                    project.write_text("".join(f"\t\t\t\tMARKETING_VERSION = {version};\n" for version in versions))
+                    run = subprocess.run(["bash", "-e", "-c", script], cwd=directory, capture_output=True,
+                                         env=dict(os.environ, GITHUB_REF_NAME=tag))
+                    self.assertEqual(run.returncode == 0, passes)
+
+    def test_results_come_from_the_jobs_and_a_failed_test_step_fails_its_job(self):
+        quick, full = jobs("ci.yml"), jobs("full.yml")
+        for block, variables in ((quick["result"], {"CHANGES_RESULT": "changes.result",
+                                                    "RUN_TESTS": "changes.outputs.run_tests",
+                                                    "PLAIN_RESULT": "plain.result", "STRICT_RESULT": "strict.result"}),
+                                 (full["result"], {"TESTS_RESULT": "tests.result", "PLAIN_RESULT": "plain.result"})):
+            self.assertEqual(dict(re.findall(r"^          (\w+): (.+)$", block.split("        env:\n", 1)[1], re.MULTILINE)),
+                             {name: "${{ needs.%s }}" % value for name, value in variables.items()})
+        for block, job in ((quick["plain"], "plain"), (quick["strict"], "strict"), (full["tests"], "full")):
+            # Nothing else in the step: a condition or continue-on-error would let it be skipped or ignored.
+            self.assertEqual(steps(block)["Test"].strip(), f"run: bash scripts/ci-xcodebuild-test.sh {job}")
+        for name, block in quick.items():
+            self.assertNotRegex(block, r"(?m)^    continue-on-error", name)
+            ignored = [step for step, text in steps(block).items() if "continue-on-error" in text]
+            self.assertEqual(ignored, ["Compact Swift package cache"] if name == "plain" else [], name)
 
     def test_only_publishing_sees_the_keys_or_can_write(self):
         for name, block in {**jobs("release.yml"), **jobs("full.yml"), **jobs("ci.yml")}.items():

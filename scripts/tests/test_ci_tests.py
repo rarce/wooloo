@@ -1,9 +1,11 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -107,6 +109,21 @@ class ScriptTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 2)
             self.assertIn("Usage", result.stderr)
+
+    def test_a_success_without_a_passed_test_is_a_failure(self):
+        passed = "Test case 'A.testOne()' passed on 'My Mac - wooloo (1)' (0.1 seconds)"
+        for output, status, expected in ((passed, 0, 0), ("** TEST SUCCEEDED **", 0, 1), ("", 0, 1),
+                                         ("Test case 'A.testOne()' failed on 'My Mac'", 0, 1), (passed, 65, 65)):
+            with self.subTest(output=output, status=status), tempfile.TemporaryDirectory() as directory:
+                (Path(directory) / "scripts").symlink_to(ROOT / "scripts")
+                fake = Path(directory) / "bin/xcodebuild"
+                fake.parent.mkdir()
+                fake.write_text(f'#!/bin/bash\necho "{output}"\nexit {status}\n')
+                fake.chmod(0o755)
+                result = subprocess.run(["bash", "scripts/ci-xcodebuild-test.sh", "strict"], cwd=directory, timeout=60,
+                                        env=dict(os.environ, PATH=f"{fake.parent}:{os.environ['PATH']}"),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
 
     def test_an_unreadable_log_leaves_the_list_alone(self):
         before = tests.LIST.read_bytes()
