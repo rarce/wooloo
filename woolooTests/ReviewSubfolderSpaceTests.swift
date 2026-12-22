@@ -245,11 +245,6 @@ final class ReviewSubfolderSpaceTests: XCTestCase {
         return session
     }
 
-    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertTrue(condition(), description)
-    }
-
     func testAViewedMarkOfAFileInASubfolderSpaceIsKeptUntilTheFileChanges() async throws {
         let session = await openSession()
         let entry = try XCTUnwrap(session.state.entry("app/x.swift"))

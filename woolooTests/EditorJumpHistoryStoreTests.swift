@@ -22,7 +22,7 @@ final class EditorJumpHistoryStoreTests: XCTestCase {
     }
 
     private func settle() async {
-        for _ in 0..<500 where store.documents.contains(where: { $0.isLoading }) { try? await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("no document is loading") { !store.documents.contains(where: { $0.isLoading }) }
         XCTAssertFalse(store.documents.contains { $0.isLoading })
     }
 

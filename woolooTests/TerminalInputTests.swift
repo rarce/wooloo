@@ -1057,13 +1057,9 @@ final class TerminalKeyInputTests: XCTestCase {
         view.sendPopupInput = { input, id, _ in XCTAssertTrue(stream.sendPopupInput(input, terminalID: id)) }
         for (index, item) in cases.enumerated() {
             let readyPath = directory.appendingPathComponent("ready-\(index)")
-            for _ in 0..<500 where !FileManager.default.fileExists(atPath: readyPath.path) {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            await waitUntil("the PTY collector is ready: \(index)") { FileManager.default.fileExists(atPath: readyPath.path) }
             XCTAssertTrue(FileManager.default.fileExists(atPath: readyPath.path), "PTY collector not ready: \(index)")
-            for _ in 0..<500 where state.lock.withLock({ state.surface == nil }) {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            await waitUntil("a surface") { state.lock.withLock({ state.surface != nil }) }
             let surface = try XCTUnwrap(state.lock.withLock { state.surface })
             view.show(surface)
             XCTAssertEqual(surface.popup != nil, config["popup"] as? Bool ?? false)
@@ -1088,9 +1084,7 @@ final class TerminalKeyInputTests: XCTestCase {
                 }
             }
             let result = directory.appendingPathComponent("result-\(index).json")
-            for _ in 0..<500 where !FileManager.default.fileExists(atPath: result.path) {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            await waitUntil("the result of \(index)") { FileManager.default.fileExists(atPath: result.path) }
             let resultData = try Data(contentsOf: result)
             let decoded = try XCTUnwrap(JSONSerialization.jsonObject(with: resultData) as? [String: Any])
             XCTAssertEqual(decoded["hex"] as? String, item["expected"] as? String, "\(item["name"] ?? index)")

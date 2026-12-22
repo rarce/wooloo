@@ -1334,12 +1334,12 @@ final class CoreConnectionTests: XCTestCase {
             }, onAgents: nil, onClipboard: nil)
         }
         defer { presentation.cancel() }
-        for _ in 0..<500 where positions.withLock({ $0.isEmpty }) { try await Task.sleep(for: .milliseconds(10)) }
+        await waitUntil("the first surface") { !positions.withLock({ $0.isEmpty }) }
         let stored = try XCTUnwrap(positions.withLock { $0.last })
 
         XCTAssertTrue(presentation.setSplitRatio(tabID: "tb1", path: [], ratio: 0.2))
-        for _ in 0..<500 where errors.withLock({ $0.isEmpty }) || positions.withLock({ $0.last != stored }) {
-            try await Task.sleep(for: .milliseconds(10))
+        await waitUntil("the refusal and the stored split") {
+            !errors.withLock({ $0.isEmpty }) && positions.withLock({ $0.last == stored })
         }
         XCTAssertEqual(errors.withLock { $0 }, [CoreLayoutRefusal.fixedSize.localizedDescription])
         XCTAssertTrue(positions.withLock { $0.contains { $0 != stored } }, "The drag was shown")
@@ -1698,7 +1698,7 @@ final class CoreConnectionTests: XCTestCase {
             catch { XCTFail(error.localizedDescription) }
             finished.signal()
         }
-        for _ in 0..<500 where !core.lock.withLock({ held }) { Thread.sleep(forTimeInterval: 0.01) }
+        waitUntilBlocking("the split is held") { core.lock.withLock({ held }) }
         XCTAssertTrue(core.lock.withLock { held })
         XCTAssertEqual(try backend.snapshot().panes.map(\.paneID), ["t1"])
         for server in core.lock.withLock({ core.connections }) { server.releaseReplies() }

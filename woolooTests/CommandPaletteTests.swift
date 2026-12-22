@@ -359,7 +359,7 @@ final class CommandPaletteTests: XCTestCase {
         window.commandPalette.dismiss()
 
         documents.open(.file, path: "a.txt", at: repo)
-        for _ in 0..<300 where documents.documents.first?.isLoading != false { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("a.txt is read") { documents.documents.first?.isLoading == false }
         commands.perform(.commandPalette)
         window.commandPalette.query = "editor find"
         XCTAssertEqual(window.commandPalette.selectedMatch?.item.action, "editor_find")
@@ -368,9 +368,7 @@ final class CommandPaletteTests: XCTestCase {
         XCTAssertTrue(WoolooCommandItem.named("editor_go_to_line")!.isAvailable(commands.availability))
 
         documents.open(.file, path: "b.md", at: repo)
-        for _ in 0..<300 where documents.document(documents.activeID!)?.isLoading != false {
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await waitUntil("b.md is read") { documents.document(documents.activeID!)?.isLoading == false }
         commands.perform(.commandPalette)
         let actions = Set(window.commandPalette.results.map(\.item.action))
         XCTAssertTrue(actions.contains("editor_find"), "A Markdown preview can be searched")

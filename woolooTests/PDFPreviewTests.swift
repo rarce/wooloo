@@ -40,14 +40,12 @@ final class PDFPreviewTests: XCTestCase {
     }
 
     private func settle(_ store: WorkspaceDocumentStore) async {
-        for _ in 0..<300 where store.documents.contains(where: \.isLoading) {
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await waitUntil("no document is loading") { !store.documents.contains(where: \.isLoading) }
         XCTAssertFalse(store.documents.contains(where: \.isLoading))
     }
 
     private func settleSearch(_ model: PDFPreviewModel) async {
-        for _ in 0..<300 where model.isFinding { try? await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("the search ends") { !model.isFinding }
         XCTAssertFalse(model.isFinding)
     }
 

@@ -113,14 +113,9 @@ final class EditorUnseenChangesStoreTests: XCTestCase {
         sandbox.tearDown()
     }
 
-    private func wait(_ message: String, until condition: () -> Bool) async {
-        for _ in 0..<500 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertTrue(condition(), message)
-    }
-
     private func open(_ path: String) async throws -> WorkspaceDocument {
         store.open(.file, path: path, at: repo)
-        await wait("\(path) is read") { self.store.documents.first { $0.path == path }?.version != nil }
+        await waitUntil("\(path) is read") { self.store.documents.first { $0.path == path }?.version != nil }
         return try XCTUnwrap(store.documents.first { $0.path == path })
     }
 
@@ -132,14 +127,14 @@ final class EditorUnseenChangesStoreTests: XCTestCase {
     private func rewrite(_ text: String, path: String = "a.txt", expecting: String? = nil) async throws {
         try sandbox.write([path: text], in: "repo")
         await store.checkDisk(at: repo.identity).value
-        await wait("\(path) reloaded") { self.store.documents.first { $0.path == path }?.savedText == (expecting ?? text) }
+        await waitUntil("\(path) reloaded") { self.store.documents.first { $0.path == path }?.savedText == (expecting ?? text) }
     }
 
     func testTheFirstReadHasNoBaselineAndACleanReloadStartsOne() async throws {
         let opened = try await open("a.txt")
         XCTAssertNil(opened.unseen, "the first read")
         try await rewrite("one\nTWO\nthree\n")
-        await wait("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
+        await waitUntil("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
         let unseen = try XCTUnwrap(try document().unseen)
         XCTAssertEqual(unseen.baseline, "one\ntwo\nthree\n")
         XCTAssertEqual(unseen.changedAt, now)
@@ -150,10 +145,10 @@ final class EditorUnseenChangesStoreTests: XCTestCase {
     func testReloadsInARowKeepTheFirstBaselineAndRecomputeTheHunks() async throws {
         _ = try await open("a.txt")
         try await rewrite("one\nTWO\nthree\n")
-        await wait("first hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
+        await waitUntil("first hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
         now = now.addingTimeInterval(3)
         try await rewrite("ONE\nTWO\nthree\n")
-        await wait("both lines in one hunk") { (try? self.document())?.unseen?.hunks.first?.count == 2 }
+        await waitUntil("both lines in one hunk") { (try? self.document())?.unseen?.hunks.first?.count == 2 }
         let unseen = try XCTUnwrap(try document().unseen)
         XCTAssertEqual(unseen.baseline, "one\ntwo\nthree\n", "the first baseline")
         XCTAssertEqual(unseen.changedAt, now, "the latest detection")
@@ -162,15 +157,15 @@ final class EditorUnseenChangesStoreTests: XCTestCase {
     func testTheFileGoingBackDropsTheBaseline() async throws {
         _ = try await open("a.txt")
         try await rewrite("one\nTWO\nthree\n")
-        await wait("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
+        await waitUntil("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
         try await rewrite("one\ntwo\nthree\n")
-        await wait("nothing unseen") { (try? self.document())?.unseen == nil }
+        await waitUntil("nothing unseen") { (try? self.document())?.unseen == nil }
     }
 
     func testClearingTheNoticeDropsTheBaselineAndShowingOrTypingDoesNot() async throws {
         let opened = try await open("a.txt")
         try await rewrite("one\nTWO\nthree\n")
-        await wait("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
+        await waitUntil("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
         store.activeID = opened.id
         let index = try XCTUnwrap(store.documents.firstIndex { $0.path == "a.txt" })
         store.documents[index].text += "typed"
@@ -182,7 +177,7 @@ final class EditorUnseenChangesStoreTests: XCTestCase {
     func testUndoingTheReloadKeepsTheBaseline() async throws {
         let opened = try await open("a.txt")
         try await rewrite("one\nTWO\nthree\n")
-        await wait("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
+        await waitUntil("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
         // ⌘Z in the editor puts the old text back in the buffer: it differs from the disk now.
         let index = try XCTUnwrap(store.documents.firstIndex { $0.id == opened.id })
         store.documents[index].text = "one\ntwo\nthree\n"
@@ -192,23 +187,23 @@ final class EditorUnseenChangesStoreTests: XCTestCase {
     func testASaveEndsTheBaseline() async throws {
         let opened = try await open("a.txt")
         try await rewrite("one\nTWO\nthree\n")
-        await wait("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
+        await waitUntil("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
         let index = try XCTUnwrap(store.documents.firstIndex { $0.id == opened.id })
         store.documents[index].text = "mine\n"
         store.save(opened.id)
-        await wait("saved") { (try? self.document())?.isDirty == false }
+        await waitUntil("saved") { (try? self.document())?.isDirty == false }
         XCTAssertNil(try document().unseen)
     }
 
     func testClosingTheTabDropsItAndAReplacedPreviewHasNone() async throws {
         let opened = try await open("a.txt")
         try await rewrite("one\nTWO\nthree\n")
-        await wait("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
+        await waitUntil("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
         store.close(opened.id, force: true)
         XCTAssertNil(store.documents.first { $0.path == "a.txt" })
         store.open(.file, path: "b.txt", at: repo, preview: true)
         store.open(.file, path: "a.txt", at: repo, preview: true)
-        await wait("a.txt reads") { self.store.documents.first { $0.path == "a.txt" }?.version != nil }
+        await waitUntil("a.txt reads") { self.store.documents.first { $0.path == "a.txt" }?.version != nil }
         XCTAssertNil(try document().unseen)
     }
 
@@ -218,18 +213,18 @@ final class EditorUnseenChangesStoreTests: XCTestCase {
         store.documents[index].text = "my edits\n"
         try sandbox.write(["a.txt": "elsewhere\n"], in: "repo")
         store.revert(opened.id)
-        await wait("reloaded") { (try? self.document())?.savedText == "elsewhere\n" }
+        await waitUntil("reloaded") { (try? self.document())?.savedText == "elsewhere\n" }
         XCTAssertEqual(try document().unseen?.baseline, "one\ntwo\nthree\n")
     }
 
     func testViewChangesComparesTheBaselineWithTheDiskAndNotTheBuffer() async throws {
         let opened = try await open("a.txt")
         try await rewrite("one\nTWO\nthree\n")
-        await wait("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
+        await waitUntil("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
         let index = try XCTUnwrap(store.documents.firstIndex { $0.id == opened.id })
         store.documents[index].text = "unsaved edit that is not on disk\n"
         store.compareUnseen(opened.id)
-        await wait("patch") { self.store.diskComparison?.isLoading == false }
+        await waitUntil("patch") { self.store.diskComparison?.isLoading == false }
         let comparison = try XCTUnwrap(store.diskComparison)
         XCTAssertEqual(comparison.mode, .sinceLastSeen)
         XCTAssertEqual(comparison.disk, "one\ntwo\nthree\n", "Before is the baseline")
@@ -245,9 +240,9 @@ final class EditorUnseenChangesStoreTests: XCTestCase {
     func testClosingViewChangesAfterAnotherReloadKeepsTheBaseline() async throws {
         let opened = try await open("a.txt")
         try await rewrite("one\nTWO\nthree\n")
-        await wait("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
+        await waitUntil("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
         store.compareUnseen(opened.id)
-        await wait("patch") { self.store.diskComparison?.isLoading == false }
+        await waitUntil("patch") { self.store.diskComparison?.isLoading == false }
         try await rewrite("ONE\nTWO\nthree\n")
         store.diskComparison = nil
         XCTAssertNotNil(try document().unseen, "the new text was not shown")
@@ -258,7 +253,7 @@ final class EditorUnseenChangesStoreTests: XCTestCase {
         try sandbox.write(["a.txt": crlf], in: "repo")
         _ = try await open("a.txt")
         try await rewrite("one\r\nTWO\r\nthree\r\n")
-        await wait("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
+        await waitUntil("hunks") { (try? self.document())?.unseen?.hunks.isEmpty == false }
         XCTAssertEqual(try document().unseen?.hunks.map(\.line), [1])
         XCTAssertEqual(try document().unseen?.hunks.map(\.count), [1])
     }

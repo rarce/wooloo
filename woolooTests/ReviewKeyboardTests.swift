@@ -179,11 +179,6 @@ final class ReviewNextFlowTests: XCTestCase {
         sandbox.tearDown()
     }
 
-    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
-        for _ in 0..<300 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertTrue(condition(), description)
-    }
-
     /// A session with both patches read and a table showing them.
     private func session() async throws -> ReviewSession {
         let session = ReviewSession(location: repo, viewedFile: ReviewViewedFile(url: directory.appendingPathComponent("review-viewed.json")))
@@ -489,11 +484,6 @@ final class ReviewNoteCommandTests: XCTestCase {
         sandbox.tearDown()
     }
 
-    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
-        for _ in 0..<300 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertTrue(condition(), description)
-    }
-
     /// A session with its patch read, a table showing it, and the keyboard in the table.
     private func session() async throws -> ReviewSession {
         let session = ReviewSession(location: repo, viewedFile: ReviewViewedFile(url: directory.appendingPathComponent("review-viewed.json")),
@@ -597,9 +587,7 @@ final class ReviewFindLoadingTests: XCTestCase {
     func testFindOverThreeBatchesNeverHasMoreThanOneBatchInFlightAndReadsEverything() async throws {
         let session = ReviewSession(location: repo, viewedFile: ReviewViewedFile(url: directory.appendingPathComponent("review-viewed.json")))
         session.open()
-        for _ in 0..<300 where session.isLoading || session.state.files.count < 3 * ReviewSession.patchBatch {
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        await waitUntil("listing") { !session.isLoading && session.state.files.count >= 3 * ReviewSession.patchBatch }
         XCTAssertEqual(session.state.files.count, 3 * ReviewSession.patchBatch)
         session.openFind()
         session.setFindQuery("needle")

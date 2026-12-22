@@ -172,10 +172,6 @@ final class EditorNoteMarksModelTests: XCTestCase {
         ReviewNoteInbox(key: "marks", file: ReviewNotesFile(url: directory.appendingPathComponent("review-notes.json")))
     }
 
-    private func waitUntil(_ condition: @MainActor () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
-    }
-
     func testACRLFFileKeepsItsMarksWhileTheBufferIsEdited() async throws {
         let crlf = (1...10).map { "line \($0)" }.joined(separator: "\r\n") + "\r\n"
         let model = EditorNoteModel()

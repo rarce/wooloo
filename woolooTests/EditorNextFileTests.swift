@@ -201,7 +201,7 @@ final class EditorNextFileTests: XCTestCase {
         let hold = Hold()
         session.readHook = { await hold.hook() }
         session.refresh(manual: true)
-        for _ in 0..<200 where hold.calls < 1 { try await Task.sleep(for: .milliseconds(25)) }
+        await waitUntil("a read is under way") { hold.calls >= 1 }
         XCTAssertEqual(hold.calls, 1, "a read is under way")
 
         var callsAtEnd: Int?
