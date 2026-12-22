@@ -264,6 +264,44 @@ final class CrewMachinesTests: XCTestCase {
                        "left in the background by a shell in line mode: nothing here tells it from a program that asks through /dev/tty")
     }
 
+    /// A job in its own process group, which the question before a launch leaves out, counts before a terminal is ended.
+    func testAJobInTheBackgroundOfARealTerminalMeansThatItIsInUse() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("wooloo-terminal-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let script = "stty icanon; set -m; sh -c 'echo $PPID > \"$1\"; exec sleep 20' - \"$F\" & read -r x"
+        try onATerminal(["/bin/bash", "--noprofile", "--norc", "-c", script], file: file) { shell in
+            XCTAssertEqual(try CrewMachines.readers(self.ask(shell)), [])
+            let used = try XCTUnwrap(CrewMachines.inUse(self.ask(shell, CrewMachines.occupantsLine), argv: ["/bin/sh"]))
+            XCTAssertNotNil(used.range(of: "^`sleep` \\(pid [0-9]+\\) runs in its terminal$", options: .regularExpression), used)
+        }
+    }
+
+    /// The helper of a prompt theme, detached from the shell and still on its terminal, is nobody's work.
+    func testAProcessThatTheFilesDetachedDoesNotKeepATerminalInUse() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("wooloo-terminal-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        // The subshell ends, so the program is no longer below the shell; the pid is noted once it is so.
+        let script = "stty icanon; (sleep 20 &); echo $$ > \"$F\"; read -r x"
+        try onATerminal(["/bin/bash", "--noprofile", "--norc", "-c", script], file: file) { shell in
+            XCTAssertEqual(try CrewMachines.readers(self.ask(shell)).map { $0.map(\.name) }, ["sleep"], "it is on the terminal")
+            XCTAssertNil(CrewMachines.inUse(try self.ask(shell, CrewMachines.occupantsLine), argv: ["/bin/sh"]))
+        }
+    }
+
+    func testAShellIsFreeOnlyAtItsPromptWithNothingElseThere() {
+        func used(_ flags: String, _ others: String = "", argv: [String] = ["-zsh"]) -> String? {
+            CrewMachines.inUse(.init(code: 0, stdout: "speed 38400 baud;\nisig \(flags)\nreaders\n\(others)", stderr: "", truncated: false, timedOut: false), argv: argv)
+        }
+        XCTAssertNil(used("-icanon -echo"))
+        XCTAssertNil(used("icanon echo", argv: ["/bin/sh", "-l"]), "the prompt of a shell that never edits its line")
+        XCTAssertEqual(used("icanon echo"), "its shell is not at its prompt")
+        XCTAssertEqual(used("-icanon echo"), "its shell is asking something and waits for a key")
+        XCTAssertEqual(used("-icanon -echo", "77 /usr/bin/vim\n"), "`vim` (pid 77) runs in its terminal")
+        XCTAssertEqual(used("-icanon -echo", "77 vim\n78 make\n79 cc\n"), "`vim` (pid 77) and 2 more run in its terminal")
+        XCTAssertEqual(used(""), "what its shell is doing could not be read")
+        XCTAssertEqual(CrewMachines.inUse(nil, argv: ["-zsh"]), "what its shell is doing could not be read")
+    }
+
     /// The names that the line gives for a terminal where `/bin/bash` runs `script`.
     private func readers(_ script: String) throws -> [String] {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("wooloo-terminal-\(UUID().uuidString)")
@@ -302,10 +340,10 @@ final class CrewMachinesTests: XCTestCase {
         return try body(try XCTUnwrap(shell, "the terminal's shell did not start"))
     }
 
-    private func ask(_ shell: Int64) throws -> CrewMachines.Exec {
+    private func ask(_ shell: Int64, _ line: (Int64) -> String = CrewMachines.inputLine) throws -> CrewMachines.Exec {
         let asked = Process(), output = Pipe()
         asked.executableURL = URL(fileURLWithPath: "/bin/sh")
-        asked.arguments = ["-c", CrewMachines.inputLine(shell: shell)]
+        asked.arguments = ["-c", line(shell)]
         asked.standardOutput = output
         try asked.run()
         let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)

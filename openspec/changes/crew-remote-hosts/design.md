@@ -80,7 +80,13 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    role if it changed or cannot be read (d); (b) Claude keys a conversation by its directory, so the dropped terminal's `foreground.cwd` (its
    top-level `cwd` for a finished record, compared as text) is compared with the hosts file's root by `CrewHostsPath.compare` and a mismatch leaves the
    role alone with "<role> ran in <old>, the root is now <new>: set it back or stop it"; (c) `crew.kind` must be `claude` and `crew.agent` the role's
-   name, else the role is left alone (Codex resumes differently and is not offered). The other parts of 4.1 (machine line down, a hub that is a
+   name, else the role is left alone (Codex resumes differently and is not offered). **A tab where no agent was launched** (#540: `crew.core`,
+   `crew.kind` = `claude` and `crew.session`, without `crew.agent`; a start that stopped after making it leaves it so) is replaced too, under the same
+   rules on the origin and the hub. It has no conversation, so (a) and (b) do not apply: the step says "start a new conversation", or "resume <id>" with the conversation
+   recorded for the role when there is one, never with the id the tab was made with. It is replaced only while its shell is free: another program
+   in front leaves it alone in the plan, and just before the drop the machine is asked (`CrewMachines.occupantsLine`) whether the shell is at its prompt with no
+   job of its own, in the background or suspended; a question, a job or no answer leaves it alone with the reason. A process that the shell's files
+   detached (the helper of a prompt theme) does not count. The other parts of 4.1 (machine line down, a hub that is a
    shell, the `wooloo-crew send` warning) stay in phase 4.
 3. **Revoke = replace the hub's terminals, then Bring Up.** `CrewLauncher.revoke(...)`: **sweep** (R5) every record on the hub's core that may hold
    the grant of a machine: the live hub (kill, then `rm`) and every finished record with this crew's `crew.project` that carries the hub mark
@@ -90,7 +96,7 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    *Before anything is touched* it needs the hub terminal, the consents of every declared machine already accepted, and the person's confirmation:
    `confirmed` equal to the fingerprint of what cannot be undone and what is resumed — **every live terminal that is a hub** (the hub role's, or carrying the
    mark; all are ended, so none keeps granting access, even when the plan of the crew as it is refuses two terminals of a role) and the records to remove, the strays, the
-   lead's conversation, and each role on a machine with the conversation id it resumes **if it is idle when the Revoke runs**. What a role is doing, and the plan's warnings, are
+   lead's conversation, and each role on a machine with the conversation id it resumes, or that it starts a new one, **if it is idle when the Revoke runs**. What a role is doing, and the plan's warnings, are
    *not* in it (they change between the preview and the call); after the Revoke the plan's drop steps are compared with what was confirmed and a difference is a warning. Without
    the fingerprint, a hub, or an accepted consent it refuses and nothing was touched. **Once confirmed, Revoke always kills and sweeps (R6): a role that is working or has a draft never blocks it,
    it stays on the dead hub with its reason, which the fingerprint includes.** A Bring Up that creates a new hub because the old one ended without a

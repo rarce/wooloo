@@ -406,7 +406,7 @@ final class CrewLauncherTests: XCTestCase {
                 + "--effort high --permission-mode auto",
             "claude --session-id \(session) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt "
                 + "--effort high --permission-mode auto \(Self.firstMessage)"], "a new conversation has the first message of one")
-        XCTAssertEqual(reply.warnings, ["fx-lead: session \(session) had no saved conversation; started a new one in \(try XCTUnwrap(h.address("fx-lead")))"])
+        XCTAssertEqual(reply.warnings, ["fx-lead: session \(session) had no saved conversation in this folder; started a new one in \(try XCTUnwrap(h.address("fx-lead")))"])
         XCTAssertEqual(reply.instances.count, 2)
     }
 
@@ -2124,7 +2124,7 @@ final class CrewLauncherTests: XCTestCase {
             XCTAssertTrue(lines.first?.hasPrefix("claude --resume \(session) ") == true, "\(lines)")
             XCTAssertTrue(lines.last?.hasPrefix("claude --session-id \(session) ") == true, "\(lines)")
             XCTAssertEqual(lines.map { $0.hasSuffix(Self.firstMessage) }, [false, true], "\(lines)")
-            XCTAssertEqual(reply.warnings, ["\(role): session \(session) had no saved conversation; started a new one in \(try XCTUnwrap(h.address(role)))"])
+            XCTAssertEqual(reply.warnings, ["\(role): session \(session) had no saved conversation in this folder; started a new one in \(try XCTUnwrap(h.address(role)))"])
             XCTAssertEqual(try h.plan().actions.map(\.action), ["running", "running"])
         }
     }
@@ -3287,6 +3287,110 @@ extension CrewLauncherTests {
     }
 
     // MARK: Revoke
+
+    // MARK: A tab on a machine where a stopped start launched no agent (#540)
+
+    /// A first start that the shell of the machine, or of the hub, stopped: the tab is on the machine, and no agent was launched in it.
+    private func remoteStopped(byTheHub hub: Bool = false) throws -> Harness {
+        let h = try remoteHarness()
+        let (plan, wait) = (try h.plan(), h.tools.timing.shellWait)
+        h.tools.timing.shellWait = 0.2
+        h.core.update { core in
+            core.keepsFinished = true
+            core.onCall = { [unowned core] method, params in
+                if method == "terminal.run", hub || params["on"] != nil { core.startupPhases = [.asksForKey] }
+            }
+        }
+        XCTAssertThrowsError(try startRemote(h, plan)) { XCTAssertTrue($0.localizedDescription.contains("is asking something"), $0.localizedDescription) }
+        h.tools.timing.shellWait = wait
+        h.core.update { core in core.onCall = nil; core.startupPhases = [] }
+        XCTAssertNotNil(h.labels("fx-dev"))
+        XCTAssertNil(h.labels("fx-dev")?["crew.agent"])
+        return h
+    }
+
+    private func answer(_ h: Harness) { h.core.update { core in for address in ["t1", "build-box/t2"] { core.pressKey("n", in: address) } } }
+
+    private func closeTheHub(_ h: Harness) throws {
+        _ = try h.connection.call("terminal.kill", ["terminal": "t1"], as: CrewLauncher.Accepted.self)
+    }
+
+    private func newLines(_ h: Harness) -> [String] {
+        liveAddress(h, "fx-dev").map { address in h.core.lock.withLock { h.core.sent[address] ?? [] } }?.filter { $0.hasPrefix("claude ") } ?? []
+    }
+
+    func testATabWhereNoAgentWasLaunchedIsReplacedWhenItsHubIsGone() throws {
+        for byTheHub in [false, true] {
+            let h = try remoteStopped(byTheHub: byTheHub)
+            let provisional = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+            try closeTheHub(h)
+            answer(h)
+            let plan = try planAgain(h)
+            XCTAssertEqual(plan.actions.last?.action, "create", "\(plan.warnings)")
+            XCTAssertTrue(plan.steps?.contains { $0.hasPrefix("replace fx-dev on build-box (build-box/t2): ") && $0.hasSuffix("; start a new conversation") } == true,
+                          "\(plan.steps ?? [])")
+            let reply = try startRemote(h, plan)
+            XCTAssertFalse(reply.warnings.contains { $0.contains("fx-dev") }, "\(reply.warnings)")
+            XCTAssertNil(h.terminals().first { $0.address == "build-box/t2" })
+            XCTAssertEqual(remoteRuns(h), 2)
+            let lines = newLines(h)
+            XCTAssertEqual(lines.count, 1, "\(lines)")
+            XCTAssertTrue(lines.first?.hasPrefix("claude --session-id ") == true && lines.first?.hasSuffix(Self.firstMessage) == true, "\(lines)")
+            XCTAssertFalse(lines.joined().contains(provisional))
+        }
+    }
+
+    /// Someone uses its shell, or it still asks: left alone with the reason, and replaced once it is free.
+    func testATabWhereNoAgentWasLaunchedIsLeftAloneWhileItsShellIsInUse() throws {
+        for (why, use) in [("its shell is asking something and waits for a key", { _ in }),
+                           ("`vim` (pid 77) runs in its terminal", { core in core.pressKey("n", in: "build-box/t2"); core.occupants["build-box/t2"] = ["77 vim"] })]
+            as [(String, (FakeCore) -> Void)] {
+            let h = try remoteStopped()
+            try closeTheHub(h)
+            h.core.update(use)
+            let reply = try startRemote(h, try planAgain(h))
+            XCTAssertTrue(reply.warnings.contains("fx-dev: left alone: \(why); Bring Up replaces it when it is safe"), "\(reply.warnings)")
+            XCTAssertEqual(h.terminals().first { $0.address == "build-box/t2" }?.state, "live")
+            XCTAssertEqual(remoteRuns(h), 1)
+            XCTAssertEqual(newLines(h), [])
+
+            h.core.update { core in core.pressKey("n", in: "build-box/t2"); core.occupants = [:] }
+            _ = try startRemote(h, try planAgain(h))
+            XCTAssertEqual(remoteRuns(h), 2)
+            XCTAssertEqual(newLines(h).count, 1)
+        }
+    }
+
+    func testATabOfAnotherCoreWhereNoAgentWasLaunchedIsLeftAlone() throws {
+        let h = try remoteStopped()
+        relabel(h, "build-box/t2", ["crew.hub.server": "another-core"])
+        XCTAssertEqual(try revocation(h).replaceIfIdle, [])
+        try closeTheHub(h)
+        answer(h)
+        let plan = try planAgain(h)
+        XCTAssertEqual(plan.actions.last?.action, "skip")
+        XCTAssertFalse(plan.steps?.contains { $0.hasPrefix("replace ") } == true)
+        let reply = try startRemote(h, plan)
+        XCTAssertTrue(reply.warnings.contains { $0.hasPrefix("fx-dev was started by another herdr-core") }, "\(reply.warnings)")
+        XCTAssertEqual(h.terminals().first { $0.address == "build-box/t2" }?.state, "live")
+        XCTAssertEqual(remoteRuns(h), 1)
+    }
+
+    func testARevokeSaysThatATabWhereNoAgentWasLaunchedGetsANewConversationAndDoesIt() throws {
+        let h = try remoteStopped()
+        let provisional = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        answer(h)
+        let revocation = try revocation(h)
+        XCTAssertEqual(revocation.replaceIfIdle, [.init(role: "fx-dev", machine: "build-box", address: "build-box/t2", session: nil)])
+        XCTAssertTrue(revocation.lines.contains("replace if idle fx-dev on build-box (build-box/t2): start a new conversation"), "\(revocation.lines)")
+        XCTAssertFalse(revocation.lines.joined().contains(provisional))
+        let reply = try revoke(h, confirmed: revocation.fingerprint)
+        XCTAssertFalse(reply.warnings.contains { $0.contains("fx-dev") }, "\(reply.warnings)")
+        XCTAssertNil(h.terminals().first { $0.address == "build-box/t2" })
+        XCTAssertEqual(remoteRuns(h), 2)
+        XCTAssertEqual(newLines(h).count, 1)
+        XCTAssertTrue(newLines(h).first?.hasSuffix(Self.firstMessage) == true, "\(newLines(h))")
+    }
 
     private func revocation(_ h: Harness) throws -> CrewLauncher.Revocation {
         let acceptance = CrewHostsAcceptance.files(in: CrewHostsAcceptance.directory(in: h.runtime))

@@ -483,8 +483,10 @@ extension CrewLauncher {
             case .unread: warnUnread(name, pane)
             case .exited:
                 // `claude --resume` exits when it has no such conversation: the agent died before its first message was
-                // saved, or never ran. Start that conversation instead, with the first message that a new one is given:
-                // `claude --session-id` refuses an id that has a saved conversation, so none gets it twice.
+                // saved, or never ran. Start that conversation instead, with the first message that a new one is given.
+                // Claude looks for the id among the conversations of the folder it runs in, for `--resume` and for the
+                // refusal of a `--session-id` that is taken (2.1.354). So one that was saved from another folder is not
+                // touched, and this one, under the same id, is a second one.
                 try checkDirectories(of: name)
                 // Started anew, it has the prompt of now.
                 try notePrompt(of: name, conversation: conversation)
@@ -497,7 +499,7 @@ extension CrewLauncher {
                 case .unread: warnUnread(name, pane)
                 case .exited: throw Failure(Self.exited(name, pane))
                 }
-                warnings.append("\(name): session \(conversation) had no saved conversation; started a new one in \(pane)"
+                warnings.append("\(name): session \(conversation) had no saved conversation in this folder; started a new one in \(pane)"
                     + (waiting ? ", where it waits for an answer" : ""))
             }
             try recordVersion(name: name, pane: pane)
@@ -921,9 +923,13 @@ extension CrewLauncher.Run {
         do { now = try connection.call("terminal.get", ["terminal": address], as: CrewPlanTerminal.self) } catch {
             return giveUp("it could not be read again (\(Self.describe(error)))")
         }
-        guard now.labels["crew.session"] == replacement.session, now.labels["crew.tab"] == role,
+        guard replacement.launched ? now.labels["crew.session"] == replacement.session : CrewRemoteHub.isUnlaunched(now.labels), now.labels["crew.tab"] == role,
               CrewRemoteHub.claimed(by: now.labels) == replacement.hub, isOurs(now) else {
             return giveUp("it changed since the plan was read")
+        }
+        if now.state == "live", !replacement.launched {
+            // No conversation is lost with it, but someone may use its shell, or it may still ask what stopped the start.
+            if let used = CrewRemoteHub.inFront(of: now) ?? inUse(now) { return giveUp(used) }
         }
         if now.state == "live" {
             let facts: CrewRestart.Facts
@@ -957,6 +963,15 @@ extension CrewLauncher.Run {
                 return
             }
         }
+    }
+
+    /// Why the shell in front of `terminal`, on a machine, is not to be ended (`CrewMachines.inUse`), asked there now.
+    private func inUse(_ terminal: CrewPlanTerminal) -> String? {
+        let answer = terminal.pid.flatMap { shell in
+            try? CrewMachines.exec(on: connection, machine: CrewRemoteMessaging.machine(of: terminal.address),
+                                   line: CrewMachines.occupantsLine(shell: Int64(shell)), timeout: 5)
+        }
+        return CrewMachines.inUse(answer, argv: terminal.foreground?.argv)
     }
 
     /// Whether the terminal still says what the plan replaced it for: this core or session launched it, or nothing does (its hub was then found
