@@ -3196,6 +3196,46 @@ extension CrewLauncherTests {
         }
     }
 
+    /// Two roles on two machines: an edit about the first, once it is made or was left alone, does not stop what the plan says of the second.
+    func testAnEditAboutARoleThatIsDoneWithDoesNotStopTheOther() throws {
+        let h = try remoteHarness()
+        let manifest = h.root + "/.herdr/crew.toml"
+        let text = try String(contentsOfFile: manifest, encoding: .utf8)
+        try (text + "\n[[roles]]\nname = \"fx-two\"\nprompt = \"Two.\"\n").write(toFile: manifest, atomically: true, encoding: .utf8)
+        h.core.update { $0.keepsFinished = true; $0.machines.append(["name": "other-box", "state": "connected", "version": "0.1.23"]) }
+        func hosts(_ root: String) throws -> String {
+            try CrewHosts().placing(role: "fx-dev", on: "build-box", root: root).placing(role: "fx-two", on: "other-box", root: "/home/ci/wooloo").encode()
+        }
+        func live() -> [String] { h.terminals().filter { $0.state == "live" }.compactMap { $0.labels["crew.tab"] }.sorted() }
+        let was = try hosts("/home/ci/wooloo"), other = try hosts("/srv/other")
+        edit(h, to: was)
+
+        // Made: its hub's name is read last.
+        let plan = try h.plan()
+        h.core.update { core in core.onCall = { method, params in
+            if method == "machine.exec", params["on"] as? String == "build-box", (params["line"] as? String)?.contains("hc --json get") == true { self.edit(h, to: other) }
+        } }
+        _ = try startRemote(h, plan)
+        XCTAssertEqual(live(), ["fx-dev", "fx-lead", "fx-two"])
+
+        // Left alone: something is typed in its prompt.
+        h.core.update { $0.onCall = nil }
+        edit(h, to: was)
+        let dev = try XCTUnwrap(liveAddress(h, "fx-dev")), two = try XCTUnwrap(liveAddress(h, "fx-two"))
+        h.screen("fx-dev", Self.prompt(typed: "half a thought"))
+        h.screen("fx-two", Self.emptyPrompt)
+        _ = try h.connection.call("terminal.kill", ["terminal": XCTUnwrap(liveAddress(h, "fx-lead"))], as: CrewLauncher.Accepted.self)
+        let again = try planAgain(h)
+        h.core.update { core in core.onCall = { method, params in
+            if method == "terminal.read", params["terminal"] as? String == dev { self.edit(h, to: other) }
+        } }
+        let reply = try startRemote(h, again)
+        XCTAssertTrue(reply.warnings.contains { $0.hasPrefix("fx-dev: left alone") }, "\(reply.warnings)")
+        XCTAssertEqual(liveAddress(h, "fx-dev"), dev)
+        XCTAssertNotEqual(liveAddress(h, "fx-two"), two)
+        XCTAssertEqual(live(), ["fx-dev", "fx-lead", "fx-two"])
+    }
+
     /// What a stopped start says is up when the role's machine stops answering meanwhile: core refuses the read, does not answer it, or leaves the
     /// machine out of its list; and when another core launched what runs there. It changes with the last read before the hosts file is compared: earlier, only that role is given up.
     func testAStoppedStartSaysWhatItCannotTellOfAMachine() throws {
