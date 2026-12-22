@@ -29,8 +29,14 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     /// Kitty images of terminals a window left, kept here because presentations are rebuilt on every
     /// reconnect and this object is not. Memory only; see `CoreImageStore`.
     let imageBox = CoreImageStoreBox()
-    /// How long a presentation keeps what is typed and can't go yet. Set only by tests, before it runs.
-    var heldInputTimes = HeldTerminalInputTimes()
+    /// What is typed and can't go yet, and what was lost of it, kept here for the same reason: the end of a command must not reach the
+    /// terminal through the next connection (#562).
+    let heldInputs = HeldTerminalInputs()
+    /// Set only by tests, before a presentation runs.
+    var heldInputTimes: HeldTerminalInputTimes {
+        get { heldInputs.times }
+        set { heldInputs.times = newValue }
+    }
     private let layoutStoreProvider: @Sendable () -> CoreLayoutStore
     private let makeTransport: @Sendable (CoreTarget) throws -> CoreTransport
     private let now: @Sendable () -> Date
