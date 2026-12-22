@@ -972,7 +972,7 @@ final class CrewPlannerTests: XCTestCase {
 
     private let sameConversation = "build-box has a terminal that says it is fx-dev (build-box/t9) with the conversation that fx-dev would resume, and "
         + "wooloo-crew-hosts.json does not place fx-dev there, so its role is left as it is. Start a new conversation for fx-dev, or close that terminal on "
-        + "build-box (its conversation stays there), or take build-box out of herdr-core with hc machine rm build-box, which only suspends the access it has "
+        + "build-box (its conversation stays there), or take build-box out of herdr-core with `env -u HC_SOCKET HC_SESSION=main hc machine rm build-box`, which only suspends the access it has "
         + "until it is added again"
     private let onlyAClaim = "build-box has a terminal that says it is fx-dev (build-box/t9), and wooloo-crew-hosts.json does not place fx-dev there. "
         + "It does not count as fx-dev: if its agent still runs there, close it, or two agents work as fx-dev"

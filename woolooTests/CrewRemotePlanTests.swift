@@ -40,7 +40,7 @@ final class CrewRemotePlanTests: XCTestCase {
         for facts in [facts(), facts(machines: .some(nil), hubVersion: nil, hub: .unknown, probes: [:])] {
             XCTAssertEqual(CrewRemotePlan.verdicts(here: here, hosts: none, writer: "lead", roles: roles, facts: facts), [])
         }
-        XCTAssertEqual(CrewRemotePlan.warnings([]), [])
+        XCTAssertEqual(CrewRemotePlan.warnings([], session: "main"), [])
         XCTAssertEqual(CrewRemotePlan.verdicts(here: here, hosts: CrewHosts(hub: "lead"), writer: "lead", roles: roles, facts: facts()), [],
                        "A hub alone places nothing")
     }
@@ -76,7 +76,7 @@ final class CrewRemotePlanTests: XCTestCase {
     func testAnotherMachineOfTheSameNameIsSaidWithTheWayOut() throws {
         let found = CrewRemotePlan.verdicts(here: here, hosts: try hosts(), writer: "lead", roles: roles,
                                             facts: facts(presence: ["build-box": .unknown(.anotherMachine)]))
-        XCTAssertEqual(CrewRemotePlan.warnings(found), ["dev was started on another machine that was called build-box; its role is left as it is. "
+        XCTAssertEqual(CrewRemotePlan.warnings(found, session: "main"), ["dev was started on another machine that was called build-box; its role is left as it is. "
             + "If it no longer runs there, take the role off the machine and place it again"])
     }
 
@@ -89,9 +89,9 @@ final class CrewRemotePlanTests: XCTestCase {
         XCTAssertEqual(try problems(["build-box": .unlisted]), [.terminalUnlisted], "and nothing is said of `hc`, which was not asked")
         XCTAssertEqual(try problems(["build-box": .absent]), [.machineUnanswered], "Absent: the prerequisites are next")
         XCTAssertEqual(try problems([:], listed: ["dev"]), [.machineUnanswered], "A role the list shows, to be replaced, needs no answer")
-        XCTAssertEqual(CrewRemotePlan.Problem.terminalsUnreadable.message(role: "dev", machine: "build-box"),
+        XCTAssertEqual(CrewRemotePlan.Problem.terminalsUnreadable.message(role: "dev", machine: "build-box", session: "main"),
                        "dev: the terminals of build-box could not be read, so nothing says whether it runs there; its role is left as it is")
-        XCTAssertEqual(CrewRemotePlan.Problem.terminalUnlisted.message(role: "dev", machine: "build-box"),
+        XCTAssertEqual(CrewRemotePlan.Problem.terminalUnlisted.message(role: "dev", machine: "build-box", session: "main"),
                        "dev: build-box has a terminal of this crew that this core did not list; its role is left as it is. Preview again")
     }
 
@@ -127,7 +127,7 @@ final class CrewRemotePlanTests: XCTestCase {
         let found = try XCTUnwrap(verdict(try hosts(), facts: facts(), roles: worktree))
         XCTAssertEqual(found.problems, [.worktreeRole])
         XCTAssertFalse(found.ready)
-        XCTAssertEqual(CrewRemotePlan.warnings([found]),
+        XCTAssertEqual(CrewRemotePlan.warnings([found], session: "main"),
                        ["dev uses a worktree; roles on another machine can't use one yet: set worktree = false or keep it on this Mac"])
     }
 
@@ -138,7 +138,7 @@ final class CrewRemotePlanTests: XCTestCase {
             let found = try XCTUnwrap(verdict(placed, facts: facts(probes: [:])))
             XCTAssertEqual(found.problems, [.unsafeRoot])
             XCTAssertFalse(found.ready)
-            XCTAssertEqual(CrewRemotePlan.warnings([found]),
+            XCTAssertEqual(CrewRemotePlan.warnings([found], session: "main"),
                            ["the folder on build-box has a ' or \\ in its path; wooloo can't run commands there safely"])
         }
     }
@@ -167,10 +167,11 @@ final class CrewRemotePlanTests: XCTestCase {
     func testAMachineThatIsNotThereOrNotConnectedIsNamed() throws {
         let missing = try XCTUnwrap(verdict(try hosts(), facts: facts(machines: [machine("other")], probes: [:])))
         XCTAssertEqual(missing.problems, [.unknownMachine])
-        XCTAssertTrue(CrewRemotePlan.warnings([missing])[0].contains("hc machine add"))
+        XCTAssertEqual(CrewRemotePlan.warnings([missing], session: "main"),
+                       ["build-box is not among the machines of this core: add it with `env -u HC_SOCKET HC_SESSION=main hc machine add`"])
         let down = try XCTUnwrap(verdict(try hosts(), facts: facts(machines: [machine(state: "unreachable", why: "refused")], probes: [:])))
         XCTAssertEqual(down.problems, [.machineNotConnected(state: "unreachable", why: "refused")], "A machine that is not connected is not asked")
-        XCTAssertEqual(CrewRemotePlan.warnings([down]), ["build-box is not connected (unreachable: refused)"])
+        XCTAssertEqual(CrewRemotePlan.warnings([down], session: "main"), ["build-box is not connected (unreachable: refused)"])
         let unreadable = try XCTUnwrap(verdict(try hosts(), facts: facts(machines: .some(nil), probes: [:])))
         XCTAssertEqual(unreadable.problems, [.machinesUnreadable])
     }
@@ -179,9 +180,10 @@ final class CrewRemotePlanTests: XCTestCase {
         XCTAssertEqual(CrewRemotePlan.minimumCore, "0.1.23")
         let old = try XCTUnwrap(verdict(try hosts(), facts: facts(machines: [machine(version: "0.1.22")], hubVersion: "0.1.22")))
         XCTAssertEqual(old.problems, [.machineCoreOld("0.1.22"), .hubCoreOld("0.1.22")])
-        let messages = CrewRemotePlan.warnings([old])
+        let messages = CrewRemotePlan.warnings([old], session: "main")
         XCTAssertTrue(messages[0].contains("herdr-core on build-box is 0.1.22"), "\(messages)")
         XCTAssertTrue(messages[1].contains("the hub's herdr-core is 0.1.22"), "\(messages)")
+        XCTAssertTrue(messages[1].hasSuffix("Update it with `env -u HC_SOCKET HC_SESSION=main hc update`"), "\(messages)")
         let unknown = try XCTUnwrap(verdict(try hosts(), facts: facts(machines: [machine(version: nil)], hubVersion: nil)))
         XCTAssertEqual(unknown.problems, [.machineCoreUnknown, .hubCoreUnknown])
         let newer = try XCTUnwrap(verdict(try hosts(), facts: facts(machines: [machine(version: "0.2.0")], hubVersion: "0.1.30-dev")))
@@ -207,7 +209,7 @@ final class CrewRemotePlanTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(verdict(try hosts(), facts: facts(hub: .startsWithThePlan))).ready)
         let absent = try XCTUnwrap(verdict(try hosts(), facts: facts(hub: .absent)))
         XCTAssertEqual(absent.problems, [.hubNotRunning("lead")])
-        XCTAssertTrue(CrewRemotePlan.warnings([absent])[0].contains("the hub lead is not running"))
+        XCTAssertTrue(CrewRemotePlan.warnings([absent], session: "main")[0].contains("the hub lead is not running"))
         XCTAssertEqual(try XCTUnwrap(verdict(try hosts(), facts: facts(hub: .unknown))).problems, [.hubUnknown("lead")])
     }
 
@@ -222,7 +224,7 @@ final class CrewRemotePlanTests: XCTestCase {
         XCTAssertEqual(verdicts.map(\.role), ["dev", "reviewer"], "The crew's order, not the machines'")
         XCTAssertEqual(verdicts[0].problems, [.hubCoreOld("0.1.22"), .rootMissing("/d")])
         XCTAssertEqual(verdicts[1].problems, [.hubCoreOld("0.1.22")])
-        let messages = CrewRemotePlan.warnings(verdicts)
+        let messages = CrewRemotePlan.warnings(verdicts, session: "main")
         XCTAssertEqual(messages.filter { $0.contains("the hub's herdr-core is 0.1.22") }.count, 1)
         XCTAssertEqual(messages.count, 2)
     }

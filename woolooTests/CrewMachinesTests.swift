@@ -250,6 +250,23 @@ final class CrewMachinesTests: XCTestCase {
         for other in [["/bin/sh", "-l"], ["-sh"], ["dash"], ["node", "/bin/zsh"], [], nil] { XCTAssertFalse(CrewMachines.editsItsLine(other), "\(other ?? [])") }
     }
 
+    /// A person runs it in any shell and in any window, also one of another core's terminals.
+    func testACommandForAPersonNamesTheSession() throws {
+        XCTAssertEqual(CrewMachines.advised("kill box/t1", session: "main"), "`env -u HC_SOCKET HC_SESSION=main hc kill box/t1`")
+        for session in ["main", "my core", "it's", "$HOME;x"] {
+            let line = CrewMachines.advised("kill box/t1", session: session).dropFirst().dropLast()
+            XCTAssertTrue(line.hasSuffix(" hc kill box/t1"))
+            let run = Process(), output = Pipe()
+            run.executableURL = URL(fileURLWithPath: "/bin/sh")
+            run.arguments = ["-c", String(line).replacingOccurrences(of: " hc kill", with: " /bin/sh -c 'printf %s \"${HC_SOCKET-none} $HC_SESSION $1\"' - ")]
+            run.environment = ["HC_SOCKET": "/another", "HC_SESSION": "another", "PATH": "/usr/bin:/bin"]
+            run.standardOutput = output
+            try run.run()
+            XCTAssertEqual(String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self), "none \(session) box/t1")
+            run.waitUntilExit()
+        }
+    }
+
     func testEveryProgramThatMayReadIsNamedUpToThree() {
         let readers = ["sleep", "ssh-add", "gpg", "su", "cat"].enumerated().map { CrewMachines.Reader(pid: String($0.offset + 1), name: $0.element) }
         XCTAssertEqual(CrewMachines.named(Array(readers.prefix(1))), "`sleep` (pid 1)")
