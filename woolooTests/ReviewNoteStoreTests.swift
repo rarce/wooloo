@@ -155,6 +155,20 @@ final class ReviewNoteDeliveryCoreTests: XCTestCase {
         XCTAssertTrue(dataFrames().isEmpty)
     }
 
+    /// The connection ends (#562): the note is not said to be delivered, and it does not arrive after the reconnect.
+    func testANoteWithoutAConnectionGoesToTheClipboard() async throws {
+        await start()
+        await waitUntil("agent") { store.snapshot?.agents.contains { $0.paneID == "t1" } == true }
+        try XCTUnwrap(attachedServer()).close()
+        await waitUntil("no connection") { store.surfaceStream == nil }
+        let outcome = await deliver("a note")
+        guard case .clipboard = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(copied, ["a note"])
+        await waitUntil("connected again") { store.surface?.paneIDs.contains("t1") == true }
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertTrue(dataFrames().isEmpty)
+    }
+
     func testAHiddenTerminalPanelGetsNoPaste() async throws {
         await start()
         await waitUntil("agent") { store.snapshot?.agents.contains { $0.paneID == "t1" } == true }

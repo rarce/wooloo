@@ -360,8 +360,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     }
     private var lastEventSeq: UInt64 = 0
     private var eventsOpen = true
-    private var failure: String?
-    var inputError: String? { lock.withLock { heldMessage ?? failure } }
+    var inputError: String? { lock.withLock { heldMessage } }
     private var layoutErrorHandler: (@Sendable (String) -> Void)?
     /// Told why the layout refused a dragged ratio, on the presentation's thread. Set before `run`.
     var onLayoutError: (@Sendable (String) -> Void)? {
@@ -401,31 +400,25 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// Monotonic identifier for each installed `Attachment` so selection generations never collide
     /// across re-attaches even when a core reuses a stream channel number.
     private var nextAttachmentID: UInt64 = 0
-    /// Keys typed into an observed terminal after the window became active, sent once the
-    /// active attach replaces the observer.
-    private enum HeldInput {
-        case bytes(Data)
-        case mouse(HerdrMouseEvent)
-        case event(HerdrInputEvent)
+    /// Kept by the backend, which outlives this connection. It has a lock of its own, taken inside `lock`: work out the arguments of a
+    /// call on it first.
+    private var held: HeldTerminalInputs { backend.heldInputs }
+    private var heldByPane: [String: HeldTerminalInputs.Pane] {
+        get { held.panes }
+        _modify { yield &held.panes }
     }
-    private var heldByPane: [String: HeldTerminalInput<HeldInput>] = [:]
     private var shownHeldMessage: String?
 
-    /// The clock of `heldByPane`: it goes on while the Mac sleeps, unlike `systemUptime`, so a night's sleep makes the text old.
-    private static func heldClock() -> TimeInterval { TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000 }
+    private static func heldClock() -> TimeInterval { HeldTerminalInputs.clock() }
 
     /// Called with `lock` held.
-    private func hold(_ input: HeldInput, typed: Bool = true, for paneID: String) {
-        heldByPane[paneID, default: .init(times: backend.heldInputTimes)].hold(input, typed: typed, at: Self.heldClock())
-    }
-
-    /// Called with `lock` held: what waits is for a program or a connection that is gone. Nil: in every pane.
-    private func discardHeld(_ paneID: String? = nil) {
-        for pane in paneID.map({ [$0] }) ?? Array(heldByPane.keys) { heldByPane[pane]?.discard() }
+    private func hold(_ input: HeldTerminalInputs.Item, typed: Bool = true, for paneID: String) {
+        let times = held.times
+        heldByPane[paneID, default: .init(times: times)].hold(input, typed: typed, at: Self.heldClock())
     }
 
     private func isWaiting(_ paneID: String) -> Bool { heldByPane[paneID]?.isWaiting == true }
-    private func takesTyping(_ paneID: String) -> Bool { attachments[paneID]?.initialModesReady == true }
+    private func takesTyping(_ paneID: String) -> Bool { attachments[paneID]?.initialModesReady == true && held.isConnected }
 
     private struct Attachment {
         let id: UInt64
@@ -618,7 +611,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         }
     }
 
-    init(backend: CoreSessionBackend) { self.backend = backend }
+    init(backend: CoreSessionBackend) {
+        self.backend = backend
+        backend.heldInputs.claim(self)
+    }
 
     // MARK: TerminalPresentation
 
@@ -629,11 +625,14 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         do {
             try runConnected(cols: cols, rows: rows, cellWidth: cellWidth, cellHeight: cellHeight,
                              onReady: onReady, onSurface: onSurface, onAgents: onAgents, onClipboard: onClipboard)
+            held.ended(self, failed: false)
         } catch {
             // `cancel()` closes the connection, so a request in flight, or the closed check right
             // after the wait, ends with "connection ended" when it races the cancellation. That is
             // the caller's own stop, not a failure to report.
-            if lock.withLock({ cancelled }) { return }
+            let wasCancelled = lock.withLock { cancelled }
+            held.ended(self, failed: !wasCancelled)
+            if wasCancelled { return }
             throw error
         }
     }
@@ -653,6 +652,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             self.onClipboard = onClipboard
             self.coreID = connection.hello?.core.id ?? ""
             imageStore { $0.drop(coreOtherThan: coreID) }
+            held.connected(self, coreID: coreID)
             return !cancelled
         }
         guard proceed else { connection.close(); return }
@@ -667,7 +667,6 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 ended = watchers
                 watchers = [:]
                 watchRequests = []
-                heldByPane = [:]
                 widening = [:]
                 wideningRequests = []
                 wideningDiscards = []
@@ -795,7 +794,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     }
     #endif
 
-    func discardPendingInput() { lock.withLock { discardHeld() } }
+    func discardPendingInput() { held.lose(.connection, withSent: false) }
 
     func setTerminalPanelVisible(_ visible: Bool) {
         let retired = lock.withLock { () -> [Attachment] in
@@ -933,7 +932,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                   windowFocused: windowFocused, panelVisible: isTerminalPanelVisible,
                   onWantedTab: tab?.id == wantedTab, barrierBehind: attachment.barrierSeq > lastEventSeq,
                   holdsInput: isWaiting(paneID),
-                  refusesInput: heldByPane[paneID]?.refuses(at: Self.heldClock(), ready: attachment.initialModesReady) == true,
+                  refusesInput: heldByPane[paneID]?.refuses(at: Self.heldClock(), ready: takesTyping(paneID)) == true,
                   draining: attachment.draining,
                   remotelyClosed: attachment.remotelyClosed)
     }
@@ -964,8 +963,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             // answer may bypass visual pacing. A write that failed changes nothing, so a retry
             // does not register it twice.
             let redraw = lock.withLock { () -> Bool in
-                let now = Self.heldClock()
-                _ = heldByPane[paneID, default: .init(times: backend.heldInputTimes)].takesKey(at: now, ready: true)
+                let now = Self.heldClock(), times = held.times
+                _ = heldByPane[paneID, default: .init(times: times)].takesKey(at: now, ready: true)
                 heldByPane[paneID]?.wrote(at: now)
                 expectInputReply(from: paneID)
                 guard let attachment = attachments[paneID] else { return false }
@@ -987,9 +986,13 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let lockStart = TerminalPipelineMetrics.now()
         let (connection, channel, channelGeneration, bytes, accepted, redraw, lockEnd) = lock.withLock { () -> (CoreConnection?, UInt32?, UUID?, Data?, Bool, Bool, UInt64) in
             let lockEnd = TerminalPipelineMetrics.now()
+            guard held.isConnected else {
+                if event.isTyped { held.refuse(paneID) }
+                return (nil, nil, nil, nil, false, false, lockEnd)
+            }
             if event.isTyped {
-                let taken = heldByPane[paneID, default: .init(times: backend.heldInputTimes)]
-                    .takesKey(at: Self.heldClock(), ready: takesTyping(paneID))
+                let ready = takesTyping(paneID), times = held.times
+                let taken = heldByPane[paneID, default: .init(times: times)].takesKey(at: Self.heldClock(), ready: ready)
                 guard taken else { return (nil, nil, nil, nil, false, true, lockEnd) }
             } else if heldByPane[paneID]?.isRefusing == true, !takesTyping(paneID) {
                 return (nil, nil, nil, nil, false, false, lockEnd)
@@ -1031,10 +1034,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     if let bytes, !bytes.isEmpty { hold(.bytes(bytes), typed: event.isTyped, for: paneID) }
                     return (nil, nil, nil, nil, true, redraw, lockEnd)
                 }
-                if let bytes, !bytes.isEmpty {
-                    if event.isTyped { heldByPane[paneID]?.wrote(at: Self.heldClock()) }
-                    expectInputReply(from: paneID)
-                }
+                if let bytes, !bytes.isEmpty { expectInputReply(from: paneID) }
                 return (self.connection, attachment.channel, attachment.channelGeneration, bytes, accepted, redraw, lockEnd)
             }
             let bytes: Data?
@@ -1115,17 +1115,24 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         guard let connection, let channel, let channelGeneration, let bytes, !bytes.isEmpty else { return accepted }
         do {
             try connection.send(CoreFrame(channel: channel, kind: .data, payload: bytes), ifActiveGeneration: channelGeneration)
+            if event.isTyped { heldByPane[paneID]?.wrote(at: Self.heldClock()) }
             TerminalPipelineMetrics.shared?.inputSent(bytes: bytes.count)
             return true
-        } catch CoreProtocolError.closed {
-            let queued = lock.withLock { () -> Bool in
-                guard event.isTyped, !connection.isClosed else { return false }
-                hold(.event(event), for: paneID)
+        } catch {
+            if case CoreProtocolError.closed = error, !connection.isClosed {
+                // Only this stream has closed: the key waits for the next one.
+                guard event.isTyped else { return false }
+                lock.withLock { hold(.event(event), for: paneID) }
+                wake.signal()
                 return true
             }
-            if queued { wake.signal() }
-            return queued
-        } catch { return false }
+            // The connection is broken, before the thread that reads it knows.
+            held.ended(self, failed: true)
+            if event.isTyped { held.refuse(paneID) }
+            connection.close()
+            wake.signal()
+            return false
+        }
     }
 
     /// Searches in bounded steps, letting go of the lock between them so output, drawing and
@@ -1299,15 +1306,16 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             for event in events {
                 if let seq = event.seq {
                     if seq > lastEventSeq + 1 {
-                        discardHeld()
+                        held.lose(.events, withSent: false)
                         invalidateTree()
                     }
                     lastEventSeq = max(lastEventSeq, seq)
                 }
                 if ["lost", "restarted", "finished", "missed"].contains(event.type ?? "") {
                     let affected = event.terminal.map { [$0] } ?? Array(heldByPane.keys)
+                    // Lost events don't touch the keys that go straight on.
+                    if event.type == "missed" { held.lose(.events, in: event.terminal, withSent: false) } else { held.programEnded(in: event.terminal) }
                     for terminal in affected {
-                        discardHeld(terminal)
                         // The program there is gone or changed: its images are not the next one's.
                         imageStore { $0.drop(terminal: terminal) }
                         dropWatching(terminal)
@@ -1334,7 +1342,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     }
 
     private func eventsEnded() {
-        lock.withLock { eventsOpen = false; discardHeld(); invalidateTree() }
+        lock.withLock { eventsOpen = false; held.lose(.connection, withSent: true, awaitsScreen: true); invalidateTree() }
         wake.signal()
     }
 
@@ -1393,7 +1401,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private func installTree(_ arrangement: CoreSessionBackend.Arrangement, wanted: String) {
         let found = arrangement.structure.tab(wanted).map { arrangement.structure.spaces[$0.space].tabs[$0.tab].root }
         let existing = Set(arrangement.terminals.map(\.address))
-        heldByPane = heldByPane.filter { existing.contains($0.key) }
+        held.shows(arrangement.terminals)
         if let active = activeFind, !existing.contains(active.paneID) {
             activeFind = nil
             findRestartPane = nil
@@ -1965,7 +1973,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 if let channel = barrier.channel { connection.discard(channel: channel) }
                 lock.withLock { attachments[terminal]?.barrierSeq = barrier.seq }
             } catch {
-                lock.withLock { discardHeld(terminal); failure = "Cannot verify terminal input continuity." }
+                held.lose(.events, in: terminal, withSent: false)
             }
         }
         connection.route(channel: channel, onData: { [weak self] data in
@@ -2074,13 +2082,32 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
 
     /// What the window says of text that was lost (`HeldTerminalInput`).
     static func text(of message: HeldTerminalInputMessage) -> String {
-        let discarded = "What you typed was discarded because it waited too long."
-        let part = "Only part of what you typed was sent; the rest waited too long. Look at the line before you press Return."
+        func lost(_ partSent: Bool, _ reason: HeldTerminalInputLoss) -> String {
+            let look = " Look at the line before you press Return."
+            switch reason {
+            case .tooLate:
+                return partSent ? "Only part of what you typed was sent; the rest waited too long." + look
+                    : "What you typed was discarded because it waited too long."
+            case .connection:
+                return partSent ? "The connection ended while you typed. Only part of the text may have been sent." + look
+                    : "What you typed was not sent: there was no connection."
+            case .program:
+                return partSent ? "The terminal's program ended or restarted while you typed. The rest was discarded." + look
+                    : "What you typed was discarded: the terminal's program ended or restarted."
+            case .events:
+                return partSent ? "Only part of what you typed was sent; the rest was discarded because updates from the terminal were lost." + look
+                    : "What you typed was discarded because updates from the terminal were lost."
+            }
+        }
         switch message {
-        case .noScreen(let partSent):
-            return (partSent ? part : "The terminal's screen did not come. What you typed was discarded.") + " Typing works again when the screen comes."
-        case .pause(let partSent): return (partSent ? part : discarded) + " Pause for a second to type again."
-        case .discarded(let partSent): return (partSent ? part : discarded) + " Typing works again."
+        case .noConnection(let partSent):
+            return "Not connected: what you type is not sent."
+                + (partSent ? " Part of what you typed before may have been sent. Look at the line before you press Return." : "")
+        case .noScreen(let partSent, let reason):
+            return (partSent || reason != .tooLate ? lost(partSent, reason) : "The terminal's screen did not come. What you typed was discarded.")
+                + " Typing works again when the screen comes."
+        case .pause(let partSent, let reason): return lost(partSent, reason) + " Pause for a second to type again."
+        case .discarded(let partSent, let reason): return lost(partSent, reason) + " Typing works again."
         }
     }
 
@@ -2093,10 +2120,11 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// Called with `lock` held: said only while text waits for a late screen, or a shown pane refuses typing or did until just now, so it
     /// ends by itself.
     private var heldMessage: String? {
-        if heldByPane.isEmpty { return nil }
+        let panes = heldByPane, connected = held.isConnected
+        if panes.isEmpty { return nil }
         var waits = false
-        for (pane, held) in heldByPane {
-            if let message = held.message(ready: takesTyping(pane)) {
+        for (pane, held) in panes {
+            if let message = held.message(ready: takesTyping(pane), connected: connected) {
                 if placedRect(pane) != nil { return Self.text(of: message) }
             } else if let attachment = attachments[pane], attachment.paintIsLate, awaitsPaint(attachment), held.waitsWithTyping {
                 waits = true
@@ -2111,9 +2139,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let (expired, says) = lock.withLock { () -> ([Attachment], Bool) in
             let heldNow = heldByPane.isEmpty ? 0 : Self.heldClock()
             for pane in Array(heldByPane.keys) {
-                let attachment = attachments[pane], waited = isWaiting(pane)
-                heldByPane[pane]?.tick(at: heldNow, ready: takesTyping(pane), waitsForScreen: attachment.map(awaitsPaint) ?? false,
-                                       isLate: attachment?.paintIsLate == true)
+                let attachment = attachments[pane], waited = isWaiting(pane), ready = takesTyping(pane)
+                let waitsForScreen = attachment.map(awaitsPaint) ?? false
+                heldByPane[pane]?.tick(at: heldNow, ready: ready, waitsForScreen: waitsForScreen, isLate: attachment?.paintIsLate == true)
                 if waited, !isWaiting(pane) { attachments[pane]?.draining = false }
             }
             let expired = attachments.values.filter { awaitsPaint($0) && !$0.paintIsLate && now >= $0.paintDeadline }
@@ -2764,5 +2792,135 @@ struct CoreInitialPaintScanner {
             }
         }
         return completedAt
+    }
+}
+
+/// What waits to be typed in each terminal of one window, and what became of it. The backend keeps it, since it outlives the connections.
+/// The rule is `HeldTerminalInput`; this knows whether there is a connection, and which program a terminal runs.
+final class HeldTerminalInputs: @unchecked Sendable {
+    enum Item {
+        case bytes(Data)
+        case mouse(HerdrMouseEvent)
+        case event(HerdrInputEvent)
+    }
+    typealias Pane = HeldTerminalInput<Item>
+    private struct Program: Equatable {
+        let pid: Int64?
+        let createdMs: UInt64?
+    }
+
+    private let lock = NSLock()
+    private var storedTimes = HeldTerminalInputTimes()
+    private var storedPanes: [String: Pane] = [:]
+    /// The presentation that uses it: one that ends late changes nothing for the next.
+    private weak var owner: CoreTerminalPresentation?
+    /// False from when a connection failed until the next one is there. The first one is not missed: what is typed waits for it.
+    private var hasTerminals = true
+    private var hasEvents = true
+    private var coreID: String?
+    private var programs: [String: Program] = [:]
+
+    var times: HeldTerminalInputTimes {
+        get { lock.withLock { storedTimes } }
+        set { lock.withLock { storedTimes = newValue } }
+    }
+    /// Its lock is held during a change: nothing in it may ask this object again.
+    var panes: [String: Pane] {
+        get { lock.withLock { storedPanes } }
+        _modify {
+            lock.lock()
+            defer { lock.unlock() }
+            yield &storedPanes
+        }
+    }
+    var isConnected: Bool { lock.withLock { hasTerminals && hasEvents } }
+
+    /// It goes on while the Mac sleeps, unlike `systemUptime`, so a night's sleep makes the text old.
+    static func clock() -> TimeInterval { TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000 }
+
+    func claim(_ presentation: CoreTerminalPresentation) {
+        lock.withLock {
+            owner = presentation
+            // Typed for the presentation before this one, which never sent it.
+            loseLocked(.connection, in: nil, withSent: false, awaitsScreen: false)
+        }
+    }
+
+    func connected(_ presentation: CoreTerminalPresentation, coreID: String) {
+        lock.withLock {
+            guard owner === presentation else { return }
+            hasTerminals = true
+            if let known = self.coreID, known != coreID {
+                programs = [:]
+                let now = Self.clock()
+                for pane in Array(storedPanes.keys) { storedPanes[pane]?.changedProgram(at: now) }
+            }
+            self.coreID = coreID
+        }
+    }
+
+    /// `failed`: not because the window left it.
+    func ended(_ presentation: CoreTerminalPresentation, failed: Bool) {
+        lock.withLock {
+            guard owner === presentation else { return }
+            if failed { hasTerminals = false }
+            loseLocked(.connection, in: nil, withSent: failed, awaitsScreen: failed)
+        }
+    }
+
+    /// The window's connection for events and the tree, without which it shows no terminal.
+    func setHasEvents(_ value: Bool) {
+        lock.withLock {
+            guard hasEvents != value else { return }
+            hasEvents = value
+            if !value { loseLocked(.connection, in: nil, withSent: true, awaitsScreen: true) }
+        }
+    }
+
+    /// Nil: in every terminal.
+    func lose(_ reason: HeldTerminalInputLoss, in terminal: String? = nil, withSent: Bool, awaitsScreen: Bool = false) {
+        lock.withLock { loseLocked(reason, in: terminal, withSent: withSent, awaitsScreen: awaitsScreen) }
+    }
+
+    func programEnded(in terminal: String?) {
+        lock.withLock {
+            if let terminal { programs[terminal] = nil } else { programs = [:] }
+            loseLocked(.program, in: terminal, withSent: true, awaitsScreen: false)
+        }
+    }
+
+    /// The core has these terminals now.
+    func shows(_ terminals: [CoreTerminal]) {
+        lock.withLock {
+            let now = Self.clock()
+            var current: [String: Program] = [:]
+            for terminal in terminals where terminal.pid != nil || terminal.createdMs != nil {
+                let program = Program(pid: terminal.pid, createdMs: terminal.createdMs)
+                current[terminal.address] = program
+                if let before = programs[terminal.address], before != program { storedPanes[terminal.address]?.changedProgram(at: now) }
+            }
+            programs = current
+            let existing = Set(terminals.map(\.address))
+            storedPanes = storedPanes.filter { existing.contains($0.key) }
+        }
+    }
+
+    /// A key was typed without a connection.
+    func refuse(_ pane: String) {
+        lock.withLock { storedPanes[pane, default: .init(times: storedTimes)].refuse(.connection, at: Self.clock()) }
+    }
+
+    /// What the window says of these terminals while there is no connection.
+    func messageWithoutConnection(in shown: Set<String>) -> String? {
+        lock.withLock {
+            shown.sorted().lazy.compactMap { self.storedPanes[$0]?.message(ready: false, connected: false) }.first
+        }.map(CoreTerminalPresentation.text(of:))
+    }
+
+    private func loseLocked(_ reason: HeldTerminalInputLoss, in terminal: String?, withSent: Bool, awaitsScreen: Bool) {
+        let now = Self.clock()
+        for pane in terminal.map({ [$0] }) ?? Array(storedPanes.keys) {
+            storedPanes[pane]?.lose(reason, at: now, withSent: withSent, awaitsScreen: awaitsScreen)
+        }
     }
 }

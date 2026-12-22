@@ -9,6 +9,8 @@ import Foundation
 /// It is open (keys go straight on), or it holds what waits, or it refuses. Text waits for `limit` from its first key, wherever the person
 /// is meanwhile, and is then dropped as a whole. If the person was still typing it, the rest of the run is refused: until the terminal has
 /// its screen (`ready`) and no key came for a `pause`.
+///
+/// Text that is lost for another reason (`lose`: the connection or the program ended) follows the same rule, and the message names it (#562).
 struct HeldTerminalInput<Item> {
     private struct Entry {
         let id: UInt64
@@ -26,9 +28,12 @@ struct HeldTerminalInput<Item> {
     private var sending = false
     /// When the last key that reached the terminal was typed.
     private var lastReached: TimeInterval?
-    /// `lastKey`: the last one that was dropped or refused.
-    private var refusal: (lastKey: TimeInterval, partSent: Bool)?
-    private var notice: (start: TimeInterval, partSent: Bool)?
+    /// `lastKey`: the last one that was dropped or refused. `awaitsScreen`: the pause counts from when the screen is there, since keys may
+    /// have been typed meanwhile that wooloo never saw.
+    private var refusal: (lastKey: TimeInterval, partSent: Bool, reason: HeldTerminalInputLoss, awaitsScreen: Bool)?
+    private var notice: (start: TimeInterval, partSent: Bool, reason: HeldTerminalInputLoss)?
+    /// No click waits that is older than this.
+    private var oldestClick: TimeInterval?
 
     init(times: HeldTerminalInputTimes = .init()) { self.times = times }
 
@@ -39,7 +44,7 @@ struct HeldTerminalInput<Item> {
     /// Whether a key would be refused now, without telling it that one came.
     func refuses(at now: TimeInterval, ready: Bool) -> Bool {
         guard let refusal else { return false }
-        return !ready || now - refusal.lastKey < times.pause
+        return !ready || refusal.awaitsScreen || now - refusal.lastKey < times.pause
     }
 
     /// A key came. False: it is refused. True: it goes on, to be held or written, and the caller says which (`hold`, `wrote`).
@@ -58,11 +63,44 @@ struct HeldTerminalInput<Item> {
         return true
     }
 
-    /// The key went to the terminal at once.
+    /// A key came that can't go for `reason`, and neither can the rest of its run.
+    mutating func refuse(_ reason: HeldTerminalInputLoss, at now: TimeInterval) {
+        lose(reason, at: now, withSent: true, awaitsScreen: true)
+        refusal = (now, refusal?.partSent ?? false, reason, true)
+        notice = nil
+    }
+
+    /// What waits is for a connection or a program that is gone: all of it goes, and the rest of its run is refused. `withSent`: a run that
+    /// went straight on is broken too. Nothing happens if nobody typed.
+    mutating func lose(_ reason: HeldTerminalInputLoss, at now: TimeInterval, withSent: Bool, awaitsScreen: Bool = false) {
+        let sentKey = withSent ? lastReached.flatMap { now - $0 < times.pause ? $0 : nil } : nil
+        let lastKey = entries.last(where: \.typed)?.at ?? sentKey
+        let partSent = isCut || (sending && waitsWithTyping) || sentKey != nil
+        entries = []
+        begun = false
+        if refusal != nil {
+            // Lost events say less than what is known already.
+            if reason != .events { refusal?.reason = reason }
+            if awaitsScreen { refusal?.awaitsScreen = true }
+        } else if let lastKey {
+            refusal = (lastKey, partSent, reason, awaitsScreen)
+            notice = nil
+        }
+    }
+
+    /// The terminal is another program's now: what was typed at the one before says nothing about its line.
+    mutating func changedProgram(at now: TimeInterval) {
+        lose(.program, at: now, withSent: true)
+        refusal?.partSent = false
+        notice = nil
+    }
+
+    /// The key went to the terminal.
     mutating func wrote(at now: TimeInterval) { lastReached = now }
 
     mutating func hold(_ item: Item, typed: Bool, at now: TimeInterval) {
         entries.append(Entry(id: nextID, item: item, typed: typed, at: now))
+        if !typed, oldestClick == nil { oldestClick = now }
         nextID += 1
     }
 
@@ -101,19 +139,18 @@ struct HeldTerminalInput<Item> {
 
     /// When `tick` has something to do next.
     func nextTick(ready: Bool, waitsForScreen: Bool) -> TimeInterval? {
-        [ready ? refusal.map { $0.lastKey + times.pause } : nil, notice.map { $0.start + times.notice },
+        [ready ? refusal.map { $0.awaitsScreen ? $0.lastKey : $0.lastKey + times.pause } : nil, notice.map { $0.start + times.notice },
          waitsForScreen ? firstTyped.map { $0.at + times.limit } : nil].compactMap { $0 }.min()
     }
 
-    func message(ready: Bool) -> HeldTerminalInputMessage? {
-        if let refusal { return ready ? .pause(partSent: refusal.partSent) : .noScreen(partSent: refusal.partSent) }
-        return notice.map { .discarded(partSent: $0.partSent) }
-    }
-
-    /// What waits is for a program or a connection that is gone.
-    mutating func discard() {
-        entries = []
-        begun = false
+    func message(ready: Bool, connected: Bool = true) -> HeldTerminalInputMessage? {
+        if let refusal {
+            guard connected else { return .noConnection(partSent: refusal.partSent) }
+            return ready ? .pause(partSent: refusal.partSent, reason: refusal.reason) : .noScreen(partSent: refusal.partSent, reason: refusal.reason)
+        }
+        // "Typing works again" is not true now.
+        guard connected else { return nil }
+        return notice.map { .discarded(partSent: $0.partSent, reason: $0.reason) }
     }
 
     private var firstTyped: Entry? { entries.first(where: \.typed) }
@@ -132,39 +169,58 @@ struct HeldTerminalInput<Item> {
         guard let last = entries.lastIndex(where: \.typed) else { return }
         let partSent = isCut
         if refusing || now - entries[last].at < times.pause {
-            refusal = (entries[last].at, partSent)
+            refusal = (entries[last].at, partSent, .tooLate, false)
             notice = nil
             entries = []
         } else {
             // A click made since then belongs to what the person does now.
             entries.removeSubrange(...last)
-            notice = (now, partSent)
+            notice = (now, partSent, .tooLate)
         }
         begun = false
     }
 
     /// A click counts by itself, and goes without a word.
     private mutating func dropOldClicks(at now: TimeInterval) {
-        guard !sending, entries.contains(where: { !$0.typed && now - $0.at >= times.limit }) else { return }
+        // Asked on every key: it must not look through all that waits.
+        guard !sending, let oldestClick, now - oldestClick >= times.limit else { return }
         entries.removeAll { !$0.typed && now - $0.at >= times.limit }
+        self.oldestClick = entries.first { !$0.typed }?.at
     }
 
     private mutating func endRefusal(at now: TimeInterval, ready: Bool) {
+        if ready, let waiting = refusal, waiting.awaitsScreen {
+            refusal?.awaitsScreen = false
+            refusal?.lastKey = max(waiting.lastKey, now)
+        }
         guard let refusal, !refuses(at: now, ready: ready) else { return }
         self.refusal = nil
         // The screen does not take the news with it: the person gets the time to read that text was lost.
-        notice = (now, refusal.partSent)
+        notice = (now, refusal.partSent, refusal.reason)
     }
 }
 
-/// What the window says of text that was lost. `partSent`: its beginning had gone already.
+/// Why text was lost.
+enum HeldTerminalInputLoss: Equatable {
+    case tooLate
+    /// Nobody knows whether the last keys before it arrived.
+    case connection
+    /// The program ended or restarted, or the terminal is another one.
+    case program
+    /// The core lost events, or can't say which it sent: what waits may be for a program that is gone.
+    case events
+}
+
+/// What the window says of text that was lost. `partSent`: its beginning had gone already, or may have.
 enum HeldTerminalInputMessage: Equatable {
+    /// Typing is refused, and there is no connection.
+    case noConnection(partSent: Bool)
     /// Typing is refused, and the screen has not come.
-    case noScreen(partSent: Bool)
+    case noScreen(partSent: Bool, reason: HeldTerminalInputLoss = .tooLate)
     /// Typing is refused until the person pauses.
-    case pause(partSent: Bool)
+    case pause(partSent: Bool, reason: HeldTerminalInputLoss = .tooLate)
     /// Typing works again.
-    case discarded(partSent: Bool)
+    case discarded(partSent: Bool, reason: HeldTerminalInputLoss = .tooLate)
 }
 
 struct HeldTerminalInputTimes {
