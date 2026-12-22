@@ -691,6 +691,8 @@ extension CrewLauncher {
             var inLineMode: TimeInterval?
             var inFront: TimeInterval?
             var readers: [CrewMachines.Reader] = []
+            // The terminal is in line mode and what else runs there could not be read: a doubt is no reason to type.
+            var hidden = false
             while true {
                 try checkCancelled()
                 let now = try facts(of: pane, for: name)
@@ -705,7 +707,8 @@ extension CrewLauncher {
                         // Answered: the shell goes on with its files, and has the time of a new one for them.
                         if asked, !asksForKey { since = looked }
                         readers = answer.flatMap(CrewMachines.readers) ?? []
-                        if readers.isEmpty, !asksForKey {
+                        hidden = answer.map(CrewMachines.hidesReaders) ?? false
+                        if readers.isEmpty, !asksForKey, !hidden {
                             guard prompt, let answer, startsUp(now, answer) else { return (now, true) }
                             inLineMode = inLineMode ?? looked
                             if looked - inLineMode! >= tools.timing.exitGrace { return (now, false) }
@@ -715,12 +718,16 @@ extension CrewLauncher {
                     }
                 } else {
                     if asksForKey { since = looked }
-                    (inFront, inLineMode, readers, asksForKey) = (nil, nil, [], false)
+                    (inFront, inLineMode, readers, asksForKey, hidden) = (nil, nil, [], false, false)
                 }
                 if inFront == nil, looked - since >= tools.timing.shellWait {
                     if asksForKey {
                         throw Failure("could not start \(name): the shell in \(pane) is asking something and waits for a key; answer it there, "
                             + "and press Bring Up again")
+                    }
+                    if hidden {
+                        throw Failure("could not start \(name): a program may be reading the terminal \(pane), and the processes there could not be listed; "
+                            + "look at that tab, answer what it asks, and press Bring Up again")
                     }
                     guard !readers.isEmpty else { throw Failure("could not start \(name) in \(pane): its shell is not in the foreground") }
                     throw Failure("could not start \(name): \(CrewMachines.named(readers)) may be reading the terminal \(pane); answer it or end it, "
