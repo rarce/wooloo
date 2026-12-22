@@ -89,6 +89,11 @@ struct CrewRosterPanel: View {
                                                    terminals: terminals, states: agentStates, board: content,
                                                    installed: installedClaude, star: star)
                         if let problem = star.problem { note(problem) }
+                        if let problem = star.writerProblem {
+                            Label(problem, systemImage: "exclamationmark.triangle")
+                                .font(.system(size: typography.caption)).foregroundStyle(theme.warningText)
+                                .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 8)
+                        }
                         ForEach(rows) { row in
                             roleRow(row)
                             if let copy = row.copy { copyNotice(copy, of: row.name) }

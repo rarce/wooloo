@@ -63,6 +63,8 @@ extension CrewPlanner {
         } else if let hub, let machine = remote.hosts.machine(of: hub), roles.contains(where: { $0.name == hub }), !deferred.contains(where: { $0.role.name == hub }) {
             plan.steps.append(.warn(CrewRemotePlan.Problem.isTheHub.message(role: hub, machine: machine, session: remote.here.session)))
         }
+        // The crew starts anyway: it works, and its board stays as it was.
+        if hub != manifest.board.writer, let why = CrewRemotePlan.writerProblem(manifest.board.writer, in: remote.hosts) { plan.steps.append(.warn(why)) }
         // A role the hosts file places that the crew does not have is the file's mistake, said once.
         for verdict in found where verdict.problems.contains(.unknownRole) {
             plan.steps.append(.warn(CrewRemotePlan.Problem.unknownRole.message(role: verdict.role, machine: verdict.machine, session: remote.here.session)))

@@ -13,6 +13,20 @@ struct CrewSpace: Identifiable {
         try await BlockingWork.run { try backend.crewRosterNow(root: root, crew: crew).terminals }
     }
 
+    /// Tells `said` why the board's `writer` can't write it, now and each time it changes, until it is cancelled. It reads the hosts file only: no
+    /// process, no core and no machine.
+    @MainActor
+    func watchWriter(_ writer: String?, _ said: (String?) -> Void) async {
+        said(nil)
+        guard let writer else { return }
+        while !Task.isCancelled {
+            let problem = try? await BlockingWork.run { CrewRosterStar.writerProblem(writer, root: root) }
+            guard !Task.isCancelled else { return }
+            said(problem ?? nil)
+            try? await Task.sleep(for: .seconds(5))
+        }
+    }
+
     /// The same, with where the roles run.
     func roster(_ manifest: CrewReply) async throws -> (terminals: [CoreTerminal], star: CrewRosterStar) {
         let crew = manifest.crew, roles = manifest.roles.map(\.name), writer = manifest.writer
@@ -669,7 +683,14 @@ struct CrewSpaceView: View {
                     if draft.writer == role.id {
                         Label("Updates the shared board", systemImage: "list.clipboard")
                     } else if editable {
+                        // Not once it is one: a crew may have such a writer already, and the save refuses only a new one.
+                        let machine = machine(of: role)
                         Button("Make Board Writer") { self.draft?.writer = role.id }
+                            .disabled(machine != nil)
+                        if let machine {
+                            Text("\(role.name) runs on \(machine), and a role on another machine can’t write the board, which stays on this Mac.")
+                                .font(.system(size: typography.caption)).foregroundStyle(theme.subtext).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             } else if showsDefaults, let binding = Binding($draft) {
@@ -868,6 +889,9 @@ struct CrewSpaceView: View {
         })
     }
 
+    /// The machine where the crew places the role; nil for this Mac.
+    private func machine(of role: CrewDraft.Role) -> String? { role.original.flatMap { placement.facts?.hosts.machine(of: $0) } }
+
     private func addRole() {
         removedRole = nil
         let role = CrewDraft.Role(name: "", prompt: "")
@@ -881,7 +905,8 @@ struct CrewSpaceView: View {
         guard let i = roleIndex, let removed = draft?.roles.remove(at: i) else { return }
         let wasWriter = draft?.writer == removed.id
         removedRole = (role: removed, index: i, wasWriter: wasWriter)
-        if wasWriter { let next = draft?.roles.first?.id; draft?.writer = next }
+        // The next writer is one that can write the board; with none here the save says why it can't be the first.
+        if wasWriter, let roles = draft?.roles { draft?.writer = (roles.first { machine(of: $0) == nil } ?? roles.first)?.id }
         if let roles = draft?.roles { selected = roles.isEmpty ? nil : roles[min(i, roles.count - 1)].id }
     }
 

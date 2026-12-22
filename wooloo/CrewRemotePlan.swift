@@ -313,6 +313,12 @@ enum CrewRemotePlan {
     }
 
     /// The plan's warnings: each problem of each role as its sentence, once (the hub's problems are the same for every role).
+    /// A board writer that the crew places on a machine: it is told not to write the board, which stays on this Mac, so nobody does. Nil when the
+    /// writer runs here.
+    static func writerProblem(_ writer: String, in hosts: CrewHosts) -> String? {
+        hosts.machine(of: writer).map { "\(writer) is the board's writer, but it runs on \($0) and can't write it, so nobody does: choose a writer that runs on this Mac" }
+    }
+
     static func warnings(_ verdicts: [Verdict], session: String) -> [String] {
         var seen: Set<String> = []
         return verdicts.flatMap { verdict in verdict.problems.map { $0.message(role: verdict.role, machine: verdict.machine, session: session) } }

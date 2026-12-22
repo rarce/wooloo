@@ -29,10 +29,24 @@ struct CrewRosterStar: Equatable, Sendable {
 
     var places: [String: Place] = [:]
     var copies: [String: Copy] = [:]
+    /// The board's writer runs on a machine, so nobody writes the board.
+    var writerProblem: String?
     /// Why it isn't known where the roles run.
     var problem: String?
 
     static let unreadableHosts = "\(CrewHosts.file) can’t be read, so wooloo doesn’t know which roles run on other machines. Fix that file."
+
+    private static func writerProblem(_ writer: String, in hosts: CrewHosts) -> String? {
+        CrewRemotePlan.writerProblem(writer, in: hosts).map { $0 + "." }
+    }
+
+    /// Why the `writer` of the crew of `directory` can't write its board. A hosts file that can't be read is said by the roster and the plan.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func writerProblem(_ writer: String, root directory: String) -> String? {
+        guard let checkout = CrewPlanner.mainCheckout(of: directory),
+              case .hosts(let hosts) = CrewHostsStore.load(path: checkout + "/.git/" + CrewHosts.file) else { return nil }
+        return writerProblem(writer, in: hosts)
+    }
 
     /// `terminals` is core's whole list, `machines` is asked only when a role is placed, so never for a crew of this Mac.
     static func read(roles: [String], writer: String?, crew: String, hosts loaded: CrewHostsFile.Loaded, terminals: [CrewPlanTerminal],
@@ -50,6 +64,7 @@ struct CrewRosterStar: Equatable, Sendable {
             star.copies[role] = Copy(machine: claim.machine, address: claim.address,
                                      endCommand: CrewMachines.command("kill \(claim.address)", session: here.session))
         }
+        star.writerProblem = writer.flatMap { writerProblem($0, in: hosts) }
         guard !hosts.isEmpty else { return star }
         let known = machines(), hubRole = hosts.hubRole(writer: writer ?? "", roles: roles)
         for role in roles {
@@ -76,7 +91,7 @@ struct CrewRosterStar: Equatable, Sendable {
 
     /// What is known when core's list could not be read: where the roles are, and nothing of whether they run.
     var unread: CrewRosterStar {
-        var star = CrewRosterStar(problem: problem)
+        var star = CrewRosterStar(writerProblem: writerProblem, problem: problem)
         star.places = places.mapValues { Place(machine: $0.machine, line: "Could not be checked") }
         return star
     }

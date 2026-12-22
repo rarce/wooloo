@@ -51,6 +51,11 @@ enum CrewManifestTransition {
         func promptChanged(_ role: CrewManifest.Role) -> Bool {
             new.role(role.name).map { !same($0.prompt, role.prompt) } ?? true
         }
+        // Only a new choice: a crew that has such a writer already can be edited, and its plan and its board say it.
+        if writerChanged, case .hosts(let placed) = hosts, let machine = placed.machine(of: new.board.writer) {
+            throw CrewSaveError.refused("\(new.board.writer) runs on \(machine), and a role on another machine can't write the board, which stays on this Mac. "
+                + "Choose a board writer that runs on this Mac.")
+        }
         func isTold(_ role: CrewManifest.Role) -> Bool { rosterChanged || writerChanged || promptChanged(role) }
         func checkTerminal(_ label: String, _ session: String) throws {
             guard let role = old.sessionRole(label), isTold(role) else { return }

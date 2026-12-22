@@ -122,6 +122,10 @@ struct CrewPlacementFacts: Equatable, Sendable {
             notes.append("\(old) keeps its access to \(hub) until you press Revoke.")
         }
         if let place {
+            if role == writer {
+                notes.insert("\(role) is the board’s writer. On \(place.machine) it can’t write the board, which stays on this Mac, so nobody will. "
+                    + "To keep the board current, first make a role that runs on this Mac the writer, on that role’s Instructions page.", at: 0)
+            }
             notes.append("The folder has to be a copy of this project that is already on \(place.machine): wooloo copies and updates nothing there.")
             notes.append("The crew’s plan asks you to allow this, once, before \(role) starts there: " + CrewHostsConsent.text(machine: place.machine, hub: hub))
             notes.append(CrewRevokeWords.removing)
