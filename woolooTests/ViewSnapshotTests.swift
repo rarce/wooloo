@@ -300,7 +300,7 @@ final class ViewSnapshotTests: XCTestCase {
             try show("asking", .init(look: { asks in asks ? try await hang() : first }, revoke: refuse)) { $0.phase == .ready }
             try show("ready", .init(look: answers, revoke: refuse)) { $0.isComplete }
             try show("nothing", .init(look: { _ in .init(ends: ends([]), says: []) }, revoke: refuse)) { $0.isComplete }
-            // The words are the launcher's own: core that can't be reached, and so no list and no note.
+            // The words are the launcher's own: core that can't be reached, and so no list and no note. That folder has no crew, so the role's name is put here.
             var unread = ""
             do {
                 let core = FakeCore()
@@ -310,7 +310,7 @@ final class ViewSnapshotTests: XCTestCase {
                 defer { connection.close() }
                 XCTAssertThrowsError(try CrewLauncher.revokeEnds(root: "/private/tmp", session: "wooloo", on: connection, host: .live)) { unread = $0.localizedDescription }
             }
-            try show("commands", .init(look: { _ in throw CrewLauncher.Failure(unread) }, revoke: refuse)) { $0.problem != nil }
+            try show("commands", .init(look: { _ in throw CrewLauncher.Failure(unread.replacingOccurrences(of: "the lead's", with: "\(lead)'s")) }, revoke: refuse)) { $0.problem != nil }
             try show("running", .init(look: answers, revoke: { _, _, _, _, said in
                 said("Waiting for a message to \(dev) on \(machine) to end")
                 _ = try await hang()
@@ -319,7 +319,7 @@ final class ViewSnapshotTests: XCTestCase {
             @MainActor func ended(_ model: CrewRevokeModel) -> Bool { if case .done = model.phase { true } else { false } }
             try show("revoked", .init(look: answers, revoke: { _, _, _, _, _ in revoked }), confirming: true, until: ended)
             try show("failed", .init(look: answers, revoke: { _, _, _, _, _ in
-                throw CrewLauncher.Failure("t3 was ended, but another command was still changing this crew and may have given access again. Revoke again. "
+                throw CrewLauncher.Failure("\(lead)'s terminal was ended, but another command was still changing this crew and may have given access again. Revoke again. "
                     + "A message to \(dev) on \(machine) is still being sent: it may be typed there after this.")
             }), confirming: true, until: ended)
         }

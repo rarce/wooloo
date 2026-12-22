@@ -165,6 +165,21 @@ final class CrewPlacementModelTests: XCTestCase {
         XCTAssertNil(box.saves[0].1)
     }
 
+    /// The buttons that stay below the page are there when there is something to press, and only then.
+    func testTheButtonIsOfferedOnlyForAChangeThatCanBeSaved() async throws {
+        let (model, _) = await model(CrewHosts(), Box()) { .saved(CrewHosts(), warnings: []) }
+        XCTAssertFalse(CrewPlacementModel().change(of: "dev").isReady, "before the crew is read")
+        XCTAssertFalse(model.change(of: "dev").isReady, "nothing is chosen")
+        model.choose(.init(machine: "studio", folder: ""), for: "dev")
+        XCTAssertFalse(model.change(of: "dev").isReady, "the folder is missing")
+        model.choose(.init(machine: "studio", folder: "/srv/app"), for: "dev")
+        XCTAssertTrue(model.change(of: "dev").isReady)
+        model.choose(.init(machine: "studio", folder: "/srv/app"), for: "lead")
+        XCTAssertFalse(model.change(of: "lead").isReady, "it stays on this Mac")
+        model.putBack("dev")
+        XCTAssertFalse(model.change(of: "dev").isReady)
+    }
+
     func testACorrectedNameIsNoMove() async throws {
         let hosts = try CrewHosts().placing(role: "dev", on: "build-box", root: "/srv/app"), after = try CrewHosts().placing(role: "dev", on: "studio", root: "/srv/app")
         let (model, work) = await model(hosts, Box()) { .renamed(after) }

@@ -104,6 +104,8 @@ struct CrewPlacementFacts: Equatable, Sendable {
         /// Not yet, and what is missing.
         case incomplete(String)
         case ready(title: String, place: CrewPlacementChange.Place?)
+
+        var isReady: Bool { if case .ready = self { true } else { false } }
     }
 
     func change(of role: String, to machine: String?, folder: String) -> Change {
