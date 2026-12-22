@@ -1135,7 +1135,7 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
     }
 
     private func revokeLocks(wait: TimeInterval = 5, at now: TimeInterval = 1_800_000_000, progress: @escaping (String) -> Void = { _ in }) throws -> CrewSendLocks {
-        try CrewSendLocks(commonDirectory: git, hosts: CrewHostsFile.read(path: git + "/" + CrewHosts.file), wait: wait, now: Date(timeIntervalSince1970: now),
+        CrewSendLocks(commonDirectory: git, hosts: CrewHostsFile.read(path: git + "/" + CrewHosts.file), wait: wait, now: Date(timeIntervalSince1970: now),
                           timeZone: TimeZone(identifier: "UTC")!, progress: progress)
     }
 

@@ -190,47 +190,39 @@ struct CrewSendLocks {
     private(set) var warnings: [String] = []
     private var held: [(role: String, lock: CrewSendLock)] = []
 
-    /// The roles that `hosts` places, and those that left a lock file, by name. `progress` is told what is waited for.
+    /// The roles that `hosts` places, and those that left a lock file, by name. `progress` is told what is waited for. A cancel ends the wait as its
+    /// limit does: the hub has ended by then, so the person still has to know of the messages.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     init(commonDirectory: String, hosts: CrewHosts, wait: TimeInterval = CrewSendLocks.wait, now: Date = Date(), timeZone: TimeZone = .current,
-         isCancelled: () -> Bool = { false }, progress: (String) -> Void = { _ in }) throws {
+         isCancelled: () -> Bool = { false }, progress: (String) -> Void = { _ in }) {
         let files = ((try? FileManager.default.contentsOfDirectory(atPath: commonDirectory)) ?? []).compactMap(CrewSendLock.role(ofFile:))
         let names = Set(hosts.machines.values.map(\.role).filter { CrewSendLock.fileName(role: $0) != nil } + files)
         let deadline = ProcessInfo.processInfo.systemUptime + wait
-        do {
-            for role in names.sorted(by: { $0.utf8.lexicographicallyPrecedes($1.utf8) }) where !held.contains(where: { $0.lock.isLock(of: role) }) {
-                let place = hosts.machine(of: role).map { "\(role) on \($0)" } ?? role
-                func take(_ wait: TimeInterval) throws -> CrewSendLock {
-                    try CrewSendLock(commonDirectory: commonDirectory, role: role, wait: wait, isCancelled: isCancelled)
+        for role in names.sorted(by: { $0.utf8.lexicographicallyPrecedes($1.utf8) }) where !held.contains(where: { $0.lock.isLock(of: role) }) {
+            let place = hosts.machine(of: role).map { "\(role) on \($0)" } ?? role
+            do {
+                let lock: CrewSendLock
+                do { lock = try CrewSendLock(commonDirectory: commonDirectory, role: role, wait: 0) } catch CrewSaveError.busy where !isCancelled() {
+                    progress("Waiting for a message to \(place) to end")
+                    lock = try CrewSendLock(commonDirectory: commonDirectory, role: role, wait: max(0, deadline - ProcessInfo.processInfo.systemUptime),
+                                            isCancelled: isCancelled)
                 }
-                do {
-                    let lock: CrewSendLock
-                    do { lock = try take(0) } catch CrewSaveError.busy {
-                        progress("Waiting for a message to \(place) to end")
-                        lock = try take(max(0, deadline - ProcessInfo.processInfo.systemUptime))
-                    }
-                    held.append((role, lock))
-                    for note in lock.openNotes(at: now) {
-                        let time = DateFormatter()
-                        time.locale = Locale(identifier: "en_US_POSIX")
-                        time.timeZone = timeZone
-                        time.dateFormat = "HH:mm"
-                        let machine = CrewHosts.validMachine(note.machine) ? " on \(note.machine)" : ""
-                        warnings.append("A message to \(role)\(machine), sent at \(time.string(from: Date(timeIntervalSince1970: TimeInterval(note.at)))), "
-                            + "may still be typed there: its outcome was never known")
-                    }
-                } catch CrewSaveError.busy {
-                    warnings.append("A message to \(place) is still being sent: it may be typed there after this")
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    // Cutting the access is worth more than a lock file that cannot be read.
-                    warnings.append("Whether a message to \(place) is being sent is not known: \(error.localizedDescription)")
+                held.append((role, lock))
+                for note in lock.openNotes(at: now) {
+                    let time = DateFormatter()
+                    time.locale = Locale(identifier: "en_US_POSIX")
+                    time.timeZone = timeZone
+                    time.dateFormat = "HH:mm"
+                    let machine = CrewHosts.validMachine(note.machine) ? " on \(note.machine)" : ""
+                    warnings.append("A message to \(role)\(machine), sent at \(time.string(from: Date(timeIntervalSince1970: TimeInterval(note.at)))), "
+                        + "may still be typed there: its outcome was never known")
                 }
+            } catch let error where error as? CrewSaveError == .busy || error is CancellationError {
+                warnings.append("A message to \(place) is still being sent: it may be typed there after this")
+            } catch {
+                // Cutting the access is worth more than a lock file that cannot be read.
+                warnings.append("Whether a message to \(place) is being sent is not known: \(error.localizedDescription)")
             }
-        } catch {
-            release()
-            throw error
         }
     }
 
