@@ -114,7 +114,7 @@ extension CrewLauncher {
                 try checkCancelled()
                 if skips(step) { continue }
                 switch step {
-                case .warn(let message): warnings.append(message)
+                case .warn(let message): if !plan.untilStarted.contains(message) { warnings.append(message) }
                 case .dropRemoteTab(let replacement): try dropRemoteTab(replacement)
                 case .createWorktree(_, let path, let remote, let branch): try createWorktree(path, remote: remote, branch: branch)
                 case .createTab(let workspace, let label, let cwd):

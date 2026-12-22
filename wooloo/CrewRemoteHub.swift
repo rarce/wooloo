@@ -6,44 +6,16 @@ import Foundation
 enum CrewRemoteHub {
     /// On the hub's own terminal, on its own core, before the first remote launch that names it: wooloo's mark that a machine may
     /// have been given access (core does not show `afar`, and a machine cannot label the hub).
-    static let markLabel = "crew.remote"
-    /// On a remote role: the hub's address on the lead's core (`CrewRemoteLaunch.hubLabel`) and the hub's `crew.core` nonce.
-    static let hubLabel = CrewRemoteLaunch.hubLabel
-    static let coreLabel = "crew.hub.core"
+    static let markLabel = CrewStarHealth.markLabel
+    /// On a remote role: the hub's address on the lead's core and the hub's `crew.core` nonce.
+    static let hubLabel = CrewStarHealth.hubLabel
+    static let coreLabel = CrewStarHealth.coreLabel
 
-    /// A hub: its address and, when it is known, the nonce its terminal was made with (`crew.core`). Compared as a whole.
-    struct Identity: Equatable, Sendable {
-        let address: String
-        let core: String?
-
-        init(address: String, core: String? = nil) {
-            self.address = address
-            self.core = core.flatMap { $0.isEmpty ? nil : $0 }
-        }
-
-        /// The same hub: the same address, and the same nonce when both sides know one.
-        func matches(_ other: Identity) -> Bool {
-            guard address == other.address else { return false }
-            if let core, let theirs = other.core { return core == theirs }
-            return true
-        }
-    }
+    typealias Identity = CrewStarHealth.Identity
+    typealias Status = CrewStarHealth.Status
 
     /// The hub a role's labels name, nil when they name none.
-    static func claimed(by labels: [String: String]) -> Identity? {
-        guard let address = labels[hubLabel], !address.isEmpty else { return nil }
-        return Identity(address: address, core: labels[coreLabel])
-    }
-
-    /// What the hub's core says of an address a role claims as its hub.
-    enum Status: Equatable, Sendable {
-        case live(core: String?)
-        case finished
-        /// Core answered that there is no such terminal.
-        case gone
-        /// It could not be asked, or it did not answer.
-        case unreadable
-    }
+    static func claimed(by labels: [String: String]) -> Identity? { CrewStarHealth.claimed(by: labels) }
 
     /// A role that is to be dropped and started again with its conversation.
     struct Replacement: Equatable, Sendable {
@@ -85,25 +57,14 @@ enum CrewRemoteHub {
     static func judge(role: String, machine: String, terminal: CrewPlanTerminal, status: Status?, chosen: Identity?,
                       root: String, resolvedRoot: String?) -> Standing {
         if terminal.unread { return .leaveAlone("\(machine) could not be reached; its role is left as it is") }
-        guard let claimed = claimed(by: terminal.labels) else { return .leaveAlone("its hub is not known") }
-        guard let status else { return .leaveAlone("its hub \(claimed.address) could not be read") }
+        let claimed = claimed(by: terminal.labels)
         let why: String
-        switch status {
-        case .unreadable:
-            return .leaveAlone("its hub \(claimed.address) could not be read")
-        case .finished, .gone:
-            why = "its hub \(claimed.address) is gone"
-        case .live(let core):
-            let have = Identity(address: claimed.address, core: core)
-            if !claimed.matches(have) {
-                why = "its hub's address \(claimed.address) now belongs to another terminal"
-            } else if let chosen {
-                if claimed.matches(chosen) { return .current }
-                why = "the hub is now \(chosen.address), not \(claimed.address)"
-            } else {
-                return .leaveAlone("its hub is not known")
-            }
+        switch CrewStarHealth.link(claimed: claimed, status: status, chosen: chosen) {
+        case .reaches: return .current
+        case .unknown(let doubt): return .leaveAlone(doubt)
+        case .cannotReach(let reason): why = reason
         }
+        guard let hub = claimed else { return .leaveAlone("its hub is not known") }
         // A replacement kills what runs there, so everything it needs is checked first.
         guard terminal.labels["crew.kind"] == "claude", terminal.labels["crew.agent"] == role else {
             return .leaveAlone("it is not a Claude role that wooloo started")
@@ -124,7 +85,6 @@ enum CrewRemoteHub {
             }
             return .leaveAlone(CrewHostsPath.explain(comparison, machine: machine) ?? "its directory cannot be compared")
         }
-        let hub = claimed
         return .replace(Replacement(role: role, machine: machine, address: terminal.address, hub: hub, session: session, why: why))
     }
 
