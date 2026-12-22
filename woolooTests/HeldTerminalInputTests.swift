@@ -256,6 +256,10 @@ final class HeldTerminalInputTests: XCTestCase {
         type("b", at: 2, into: &held, ready: true, open: true, reached: &reached)
         XCTAssertEqual(reached, ["a"])
         XCTAssertEqual(held.message(ready: true), .pause(partSent: false, reason: .program))
+        // The window's other connection is not back yet, and ends once more: that does not make it the same program again.
+        held.refuse(.connection, at: 2.1)
+        held.lose(.connection, at: 2.2, withSent: true, awaitsScreen: true)
+        XCTAssertEqual(held.message(ready: true), .pause(partSent: false, reason: .program))
     }
 
     /// Whatever happens, what reaches the terminal is whole runs of keys, in order and once. Only a run that was cut may miss its end, and

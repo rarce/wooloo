@@ -2145,6 +2145,7 @@ final class HerdrStoreCoreTests: XCTestCase {
         for server in core.connections { server.close() }
         let paused = CoreTerminalPresentation.text(of: .pause(partSent: false, reason: .program))
         await waitUntil("asks for a pause") { store.sendText("x", to: "t1"); return store.inputError == paused }
+        XCTAssertEqual(store.inputError, paused)
         XCTAssertEqual(allTyped, "one")
     }
 

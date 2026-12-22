@@ -70,7 +70,7 @@ struct HeldTerminalInput<Item> {
     /// A key came that can't go for `reason`, and neither can the rest of its run.
     mutating func refuse(_ reason: HeldTerminalInputLoss, at now: TimeInterval) {
         lose(reason, at: now, withSent: true, awaitsScreen: true)
-        refusal = (now, refusal?.partSent ?? false, reason, true, false)
+        refusal = (now, refusal?.partSent ?? false, refusal?.reason ?? reason, true, false)
         notice = nil
     }
 
@@ -89,8 +89,8 @@ struct HeldTerminalInput<Item> {
         entries = []
         begun = false
         if refusal != nil {
-            // Lost events say less than what is known already.
-            if reason != .events { refusal?.reason = reason }
+            // Lost events say less than what is known already, and a program that is gone stays gone whichever connection is back first.
+            if reason != .events, refusal?.reason != .program { refusal?.reason = reason }
             if awaitsScreen { refusal?.awaitsScreen = true }
         } else if let lastKey {
             refusal = (lastKey, partSent, reason, awaitsScreen, false)
