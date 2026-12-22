@@ -1368,6 +1368,8 @@ final class CoreKittyImageTests: XCTestCase {
         let watcher = try await leaveWatched(rig)
         let started = DispatchSemaphore(value: 0), gate = DispatchSemaphore(value: 0)
         CoreImageWatcher.occupyQueueForTesting { started.signal(); gate.wait() }
+        // Also when the wait below fails: every watcher has this queue, and the tests that follow would hang.
+        defer { gate.signal() }
         await Self.awaiting(started)
         rig.clock.withLock { $0 += CoreImageStore.retention + 1 }
         rig.presentation.resize(cols: 80, rows: 24, cellWidth: 8, cellHeight: 16)
