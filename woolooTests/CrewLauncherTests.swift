@@ -3914,6 +3914,57 @@ extension CrewLauncherTests {
                                 session: "crew-test", crewCLI: h.cli, runtimeRoot: h.runtime, cancellation: nil, tools: h.tools)
     }
 
+    /// A start can hold the project's lock for minutes while a Revoke waits for it: it stops at the next step that would give access, or in any wait.
+    func testAStartStopsWhenARevokeBegins() throws {
+        for (when, method) in [("before it", nil), ("as the hub is marked", "terminal.label"), ("while the hub's agent starts", "terminal.send")] {
+            let h = try remoteHarness()
+            let plan = try h.plan()
+            var lock: CrewProjectLock?
+            func begin() { if lock == nil { lock = CrewRevokeLock.take(in: h.common) } }
+            if let method {
+                h.core.update { $0.onCall = { called, params in
+                    // The labels of a new tab are given with its run: the first label of its own is the hub's mark.
+                    if called == method, method != "terminal.label" || (params["labels"] as? [String: String])?["crew.remote"] != nil { begin() }
+                } }
+            } else {
+                begin()
+            }
+            XCTAssertThrowsError(try startRemote(h, plan), when) {
+                XCTAssertTrue($0.localizedDescription.contains("A Revoke is running, so the start stopped."), "\(when): \($0.localizedDescription)")
+            }
+            XCTAssertNotNil(lock, when)
+            if method != "terminal.send" { XCTAssertEqual(remoteRuns(h), 0, "\(when): no machine was given access") }
+            if method == nil { XCTAssertEqual(h.runs().count, 0, "nothing was made") }
+            // Once the Revoke is over, a start goes on.
+            h.core.update { $0.onCall = nil }
+            lock?.release()
+            XCTAssertNoThrow(try startRemote(h, try planAgain(h)), when)
+        }
+    }
+
+    /// The role's old terminal is read again before it is ended, which can take long: a Revoke that began meanwhile leaves it as it is.
+    func testAStartThatARevokeStopsDoesNotEndTheRoleItWasGoingToReplace() throws {
+        let (h, role, _) = try remoteWithoutHub(.idle)
+        let plan = try planAgain(h)
+        var lock: CrewProjectLock?
+        h.core.update { $0.onCall = { method, params in
+            if method == "terminal.read", params["terminal"] as? String == role, lock == nil { lock = CrewRevokeLock.take(in: h.common) }
+        } }
+        XCTAssertThrowsError(try startRemote(h, plan)) {
+            XCTAssertTrue($0.localizedDescription.contains("A Revoke is running, so the start stopped."), $0.localizedDescription)
+        }
+        XCTAssertNotNil(lock)
+        XCTAssertEqual(h.terminals().first { $0.address == role }?.state, "live")
+    }
+
+    func testACrewWithNoPlacedRoleStartsWhileTheLockOfARevokeIsTaken() throws {
+        let h = try harness()
+        let lock = try XCTUnwrap(CrewRevokeLock.take(in: h.common))
+        defer { lock.release() }
+        _ = try startRemote(h, try h.plan())
+        XCTAssertNotNil(h.address("fx-lead"))
+    }
+
     func testARevokeWithoutTheRightFingerprintTouchesNothing() throws {
         let h = try remoteStarted()
         for confirmed in [nil, "not-it"] {

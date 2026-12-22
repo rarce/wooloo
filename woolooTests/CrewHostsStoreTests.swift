@@ -179,6 +179,30 @@ final class CrewHostsStoreTests: XCTestCase {
         XCTAssertNoThrow(try CrewProjectLock(commonDirectory: directory, wait: 0.3))
     }
 
+    // MARK: The lock of a Revoke
+
+    func testTheLockOfARevokeIsSeenWhileItIsHeldAndLookingMakesNoFile() throws {
+        let directory = try common(), path = directory + "/" + CrewRevokeLock.fileName
+        XCTAssertFalse(CrewRevokeLock.isTaken(in: directory))
+        XCTAssertEqual(try names(directory), [])
+        let lock = try XCTUnwrap(CrewRevokeLock.take(in: directory))
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int, 0o600)
+        XCTAssertTrue(CrewRevokeLock.isTaken(in: directory))
+        XCTAssertTrue(CrewRevokeLock.isTaken(in: directory), "looking takes it from nobody")
+        XCTAssertNil(CrewRevokeLock.take(in: directory), "another Revoke goes on without it")
+        lock.release()
+        XCTAssertFalse(CrewRevokeLock.isTaken(in: directory), "the file stays, and says nothing")
+        XCTAssertNotNil(CrewRevokeLock.take(in: directory))
+    }
+
+    func testALinkInThePlaceOfTheLockOfARevokeIsNotFollowedAndStopsNoStart() throws {
+        let directory = try common(), elsewhere = try common() + "/target"
+        try FileManager.default.createSymbolicLink(atPath: directory + "/" + CrewRevokeLock.fileName, withDestinationPath: elsewhere)
+        XCTAssertNil(CrewRevokeLock.take(in: directory))
+        XCTAssertFalse(CrewRevokeLock.isTaken(in: directory))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: elsewhere))
+    }
+
     // MARK: The hub's role, from a closed terminal
 
     /// What a closed terminal says is its crew and the folder core started it in: the hosts file then says whether that role was the hub.
