@@ -21,11 +21,12 @@ final class HerdrStoreCoreTests: XCTestCase {
     }
 
     /// How long typed text waits and how long its loss is said. Long by default, so that a slow machine drops nothing by itself.
-    private func useHeldInput(limit: TimeInterval = 60, notice: TimeInterval = 60) {
+    private func useHeldInput(limit: TimeInterval = 60, notice: TimeInterval = 60, minimum: TimeInterval = 0) {
         HerdrStore.makeCoreBackend = { [core] session, _ in
             let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in core!.connect() })
             backend.heldInputLimit = limit
             backend.droppedNoticeTime = notice
+            backend.droppedNoticeMinimum = minimum
             return backend
         }
     }
@@ -1672,9 +1673,9 @@ final class HerdrStoreCoreTests: XCTestCase {
     }
 
     /// Starts a terminal whose pictures do not come by themselves, and waits for its second attach, which is made without history.
-    private func startWithoutScreen(limit: TimeInterval = 60, notice: TimeInterval = 60, typing: () -> Void = {}) async throws -> (FakeCoreServer, UInt32) {
+    private func startWithoutScreen(limit: TimeInterval = 60, notice: TimeInterval = 60, minimum: TimeInterval = 0, typing: () -> Void = {}) async throws -> (FakeCoreServer, UInt32) {
         core.initialPaint = nil
-        useHeldInput(limit: limit, notice: notice)
+        useHeldInput(limit: limit, notice: notice, minimum: minimum)
         await startTerminal()
         typing()
         await waitUntil("second stream") { attachedServer().map { server, _ in core.lock.withLock { server.attachChannels.count } } == 2 }
@@ -1737,6 +1738,24 @@ final class HerdrStoreCoreTests: XCTestCase {
         await waitUntil("notice") { store.inputError == CoreTerminalPresentation.droppedNotice }
         await waitUntil("nothing to say") { store.inputError == nil }
         XCTAssertTrue(typed(server).isEmpty)
+    }
+
+    /// Someone who types without pause still gets to read that text was lost, and what they type meanwhile arrives.
+    func testTheNoticeOfLostTextOutlivesFastTyping() async throws {
+        let (server, second) = try await startWithoutScreen(limit: 0.8, minimum: 1) { store.sendText("lost", to: "t1") }
+        await waitUntil("dropped") { store.inputError == CoreTerminalPresentation.droppedForScreen }
+        let sent = ContinuousClock.now
+        server.send(screen(), on: second)
+        await waitUntil("notice") { store.inputError == CoreTerminalPresentation.droppedNotice }
+        var keys = 0
+        await waitUntil("a key ends the notice after the minimum", every: 0.05) {
+            store.sendText("x", to: "t1")
+            keys += 1
+            return store.inputError == nil
+        }
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - sent, .seconds(1))
+        await waitUntil("every key arrives") { typed(server).count == keys }
+        XCTAssertEqual(Set(typed(server).map(\.text)), ["x"])
     }
 
     /// The limit counts wherever the person is: a "y" and a Return go after a short absence, and never after a long one, although the

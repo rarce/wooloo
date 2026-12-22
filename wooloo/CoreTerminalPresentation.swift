@@ -413,8 +413,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// Panes whose waiting input was dropped because their screen did not come in `heldInputLimit`. They take nothing more until it
     /// comes, in whatever attachment: the end of a command must not arrive without its beginning.
     private var panesRefusingInput: Set<String> = []
-    /// Panes that take typing again after a drop, and until when (`systemUptime`) the window says that text was lost.
-    private var droppedNoticeEnds: [String: TimeInterval] = [:]
+    /// Panes that take typing again after a drop, and since when (`systemUptime`): for a while the window says that text was lost.
+    private var droppedNoticeStarts: [String: TimeInterval] = [:]
     private var shownLateScreenMessage: String?
 
     /// Called with `lock` held.
@@ -436,16 +436,18 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         attachments[paneID]?.draining = false
         guard typed else { return }
         if attachments[paneID]?.initialModesReady == true {
-            droppedNoticeEnds[paneID] = ProcessInfo.processInfo.systemUptime + backend.droppedNoticeTime
+            droppedNoticeStarts[paneID] = ProcessInfo.processInfo.systemUptime
         } else {
             panesRefusingInput.insert(paneID)
         }
     }
 
-    /// Called with `lock` held, when a pane takes something typed: whoever types on has seen the notice or no longer needs it.
+    /// Called with `lock` held, when a pane takes something typed. A key ends the notice only after `droppedNoticeMinimum`: whoever
+    /// types without pause is the one who loses text, and would never see it.
     private func endDroppedNotice(_ paneID: String) {
-        panesRefusingInput.remove(paneID)
-        droppedNoticeEnds[paneID] = nil
+        guard let start = droppedNoticeStarts[paneID],
+              ProcessInfo.processInfo.systemUptime >= start + backend.droppedNoticeMinimum else { return }
+        droppedNoticeStarts[paneID] = nil
     }
 
     private struct Attachment {
@@ -689,7 +691,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 watchers = [:]
                 watchRequests = []
                 panesRefusingInput = []
-                droppedNoticeEnds = [:]
+                droppedNoticeStarts = [:]
                 widening = [:]
                 wideningRequests = []
                 wideningDiscards = []
@@ -718,7 +720,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 var deadlines = attachments.values.filter(awaitsPaint).compactMap { attachment in
                     attachment.paintIsLate ? heldTimeLeft(attachment.terminal).map { now + $0 } : attachment.paintDeadline
                 }
-                deadlines += droppedNoticeEnds.values
+                deadlines += droppedNoticeStarts.values.map { $0 + backend.droppedNoticeTime }
                 deadlines += attachments.values.filter(\.awaitingInitialPaint).map(\.initialComposeDeadline)
                 deadlines += widening.values.map { CoreFindWidening.nextCheck(quietUntil: $0.candidateQuietUntil, started: $0.candidateStartedAt) }
                 if let nextComposeDeadline, !attachments.values.contains(where: \.awaitingInitialPaint) { deadlines.append(nextComposeDeadline) }
@@ -1400,7 +1402,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let existing = Set(arrangement.terminals.map(\.address))
         pendingInputByPane = pendingInputByPane.filter { existing.contains($0.key) }
         panesRefusingInput.formIntersection(existing)
-        droppedNoticeEnds = droppedNoticeEnds.filter { existing.contains($0.key) }
+        droppedNoticeStarts = droppedNoticeStarts.filter { existing.contains($0.key) }
         if let active = activeFind, !existing.contains(active.paneID) {
             activeFind = nil
             findRestartPane = nil
@@ -2081,8 +2083,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// How long typed input waits, from the first key that waits: for a screen that is late, or for the person to come back to its tab
     /// or window. Text that lands much later, in whatever the terminal asks by then, is worse than text that is lost.
     static let heldInputLimit: TimeInterval = 5
-    /// How long the window says that text was lost, once typing works again. The next key ends it before.
+    /// How long the window says that text was lost, once typing works again. A key typed after the minimum ends it before.
     static let droppedNoticeTime: TimeInterval = 8
+    static let droppedNoticeMinimum: TimeInterval = 2
     static let waitingForScreen = "Waiting for the terminal's screen. What you type is kept."
     static let droppedForScreen = "The terminal's screen did not come. What you typed was discarded, and typing works again when the screen comes."
     static let droppedNotice = "What you typed was discarded because it waited too long. Typing works again."
@@ -2103,7 +2106,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private var lateScreenMessage: String? {
         if panesRefusingInput.contains(where: { refusesInput($0) && placedRect($0) != nil }) { return Self.droppedForScreen }
         // A pane whose picture came is still among those that refuse until `recoverInitialPaint` starts its notice.
-        if panesRefusingInput.contains(where: { placedRect($0) != nil }) || droppedNoticeEnds.keys.contains(where: { placedRect($0) != nil }) {
+        if panesRefusingInput.contains(where: { placedRect($0) != nil }) || droppedNoticeStarts.keys.contains(where: { placedRect($0) != nil }) {
             return Self.droppedNotice
         }
         let waits = attachments.values.contains {
@@ -2119,9 +2122,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             for terminal in panesRefusingInput where attachments[terminal]?.initialModesReady == true {
                 panesRefusingInput.remove(terminal)
                 // The picture does not take the news with it: the person gets the time to read that text was lost.
-                droppedNoticeEnds[terminal] = now + backend.droppedNoticeTime
+                droppedNoticeStarts[terminal] = now
             }
-            droppedNoticeEnds = droppedNoticeEnds.filter { now < $0.value }
+            droppedNoticeStarts = droppedNoticeStarts.filter { now < $0.value + backend.droppedNoticeTime }
             for attachment in attachments.values where attachment.paintIsLate && awaitsPaint(attachment) {
                 guard let left = heldTimeLeft(attachment.terminal), left <= 0 else { continue }
                 dropHeldInput(attachment.terminal)
