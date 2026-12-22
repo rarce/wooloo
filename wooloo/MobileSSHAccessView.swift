@@ -105,7 +105,7 @@ struct MobileSSHAccessView: View {
                 } else if let tunnelHostname {
                     RemoteAccessConnectionView(hostname: tunnelHostname, connection: connection)
                     if tunnelIsUnpublished {
-                        Label("Cloudflare has not published this address yet. If the phone can't connect, wait a minute and try again.",
+                        Label("wooloo can't confirm yet that Cloudflare has published this address. If the phone can't connect, wait a minute and try again.",
                               systemImage: "exclamationmark.triangle")
                             .foregroundStyle(theme.warning)
                     }

@@ -542,14 +542,15 @@ final class RemoteAccessTests: XCTestCase {
     /// A stop, an exit of cloudflared and a new start end the asking of a tunnel that is shown already; an answer that comes later writes
     /// nothing.
     func testAShownTunnelsQuestionEndsWithIt() async throws {
-        for ending in ["stop", "exit", "new start"] {
+        // A late "no" writes only once the wait is over, so there it is short.
+        for (ending, late) in [("stop", true), ("exit", true), ("exit", false), ("new start", true)] {
             let marker = directory.appendingPathComponent("exit-\(UUID().uuidString)")
             let polls = Locked(0), answers = DispatchSemaphore(value: 0)
             let model = makeModel(script: Self.registered + "\nwhile [ ! -e '\(marker.path)' ]; do sleep 0.05; done", isPublished: { _ in
                 // The first answer is "no", at once; the second question hangs until the test lets it answer.
-                if polls.withLock({ $0 += 1; return $0 }) == 2 { answers.wait(); return true }
+                if polls.withLock({ $0 += 1; return $0 }) == 2 { answers.wait(); return late }
                 return false
-            }, dnsWaitLimit: .seconds(30), dnsPollInterval: .milliseconds(20))
+            }, dnsWaitLimit: late ? .seconds(30) : .seconds(1), dnsPollInterval: .milliseconds(20))
             defer { model.stop() }
             model.start()
             try await waitFor { model.canShowQuickTunnelNow && polls.value == 2 }
@@ -567,10 +568,11 @@ final class RemoteAccessTests: XCTestCase {
             }
             XCTAssertFalse(model.isAddressUnpublished, ending)
             let state = model.state
+            if !late { try await Task.sleep(for: .milliseconds(1100)) }
             answers.signal()
             try await Task.sleep(for: .milliseconds(150))
             XCTAssertEqual(model.state, state, ending)
-            XCTAssertFalse(model.isAddressUnpublished, ending)
+            XCTAssertFalse(model.isAddressUnpublished, "\(ending), late \(late ? "yes" : "no")")
             if ending != "new start" { XCTAssertEqual(polls.value, 2, ending) }
         }
     }
