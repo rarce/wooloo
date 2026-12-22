@@ -43,11 +43,14 @@ final class CrewRemoteLaunchTests: XCTestCase {
     }
 
     func testAStartAsksForEachMachineOnceAndNothingForOnesAccepted() {
-        let accepted = [CrewHostsConsent.accepting(CrewHostsConsent.request(machine: "alpha", hub: "lead"))]
-        XCTAssertEqual(CrewRemoteLaunch.consents(starting: [], hub: "lead", accepted: []), [])
-        XCTAssertEqual(CrewRemoteLaunch.consents(starting: ["zeta", "alpha", "zeta"], hub: "lead", accepted: accepted),
-                       [CrewHostsConsent.request(machine: "zeta", hub: "lead")])
-        XCTAssertEqual(CrewRemoteLaunch.consents(starting: ["beta", "alpha"], hub: "lead", accepted: []).map(\.machine), ["alpha", "beta"])
-        XCTAssertEqual(CrewRemoteLaunch.consents(starting: ["alpha"], hub: "other", accepted: accepted).count, 1, "Another hub asks again")
+        let cores = ["alpha": "a1", "beta": "b1", "zeta": "z1"]
+        func asked(_ machines: [String], hub: String = "lead", _ accepted: [CrewHostsConsent.Accepted]) -> [CrewHostsConsent.Request] {
+            CrewRemoteLaunch.consents(starting: machines, hub: hub, cores: cores, accepted: accepted)
+        }
+        let accepted = [CrewHostsConsent.accepting(CrewHostsConsent.request(machine: "alpha", hub: "lead", core: "a1"))]
+        XCTAssertEqual(asked([], []), [])
+        XCTAssertEqual(asked(["zeta", "alpha", "zeta"], accepted), [CrewHostsConsent.request(machine: "zeta", hub: "lead", core: "z1")])
+        XCTAssertEqual(asked(["beta", "alpha"], []).map(\.machine), ["alpha", "beta"])
+        XCTAssertEqual(asked(["alpha"], hub: "other", accepted).count, 1, "Another hub asks again")
     }
 }

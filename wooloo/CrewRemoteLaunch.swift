@@ -59,7 +59,7 @@ enum CrewRemoteLaunch {
 
     /// What the person has still to accept before this start: the confirmation of each machine the start will run a role
     /// on, in machine order. Nothing for roles that run here, and nothing when they accepted the exact scope.
-    static func consents(starting machines: [String], hub: String, accepted: [CrewHostsConsent.Accepted]) -> [CrewHostsConsent.Request] {
-        Set(machines).sorted().compactMap { CrewHostsConsent.required(at: .starting, machine: $0, hub: hub, accepted: accepted) }
+    static func consents(starting machines: [String], hub: String, cores: [String: String], accepted: [CrewHostsConsent.Accepted]) -> [CrewHostsConsent.Request] {
+        Set(machines).sorted().compactMap { CrewHostsConsent.required(at: .starting, machine: $0, hub: hub, core: cores[$0], accepted: accepted) }
     }
 }

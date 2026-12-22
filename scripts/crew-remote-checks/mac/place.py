@@ -17,7 +17,7 @@ ALLOWED = "/private/tmp/wooloo-crew-check"
 
 
 def consent(machine, hub):
-    """The words of `CrewHostsConsent.text`; a test compares them. The start asks again if one differs."""
+    """The words of `CrewHostsConsent.text`; a test compares them. The start asks again in any case: the app keeps an answer with the machine's id."""
     return (
         f"Any process of that account on {machine} can type into {hub}’s terminal as if it were you, read its screen "
         "and scrollback, and read its record (the command line, with the conversation’s id). That access survives "

@@ -45,7 +45,7 @@ enum CrewHostsConsent {
         let hub: String
         /// The text that was on the screen when they accepted: another scope needs another answer.
         let text: String
-        /// Nil in an answer that was recorded before the id was: it counts for no machine whose id is known, which is asked about once more.
+        /// Nil in an answer that was recorded before the id was: it counts for no machine, which is asked about once more.
         var core: String? = nil
     }
 
@@ -53,12 +53,14 @@ enum CrewHostsConsent {
     /// of the control); at the first start of a role that runs on a machine, unless they have accepted this
     /// exact scope for this machine and this hub: a change of the hub, of the machine (also when another has its name) or of what the text
     /// says asks again. Starting a role that runs locally never asks.
-    static func required(at moment: Moment, machine: String?, hub: String, core: String? = nil, accepted: [Accepted]) -> Request? {
+    static func required(at moment: Moment, machine: String?, hub: String, core: String?, accepted: [Accepted]) -> Request? {
         guard let machine else { return nil }
         let request = request(machine: machine, hub: hub, core: core)
         switch moment {
         case .assigning: return request
         case .starting:
+            // A machine that can't be told from another one of its name was never accepted.
+            guard core?.isEmpty == false else { return request }
             return accepted.contains(Accepted(machine: machine, hub: hub, text: request.text, core: core)) ? nil : request
         }
     }

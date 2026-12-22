@@ -3549,6 +3549,30 @@ extension CrewLauncherTests {
         }
     }
 
+    /// A restart makes no terminal, there or here, and so gives no machine access: also of a role that ended, or that is not placed there any more.
+    func testARestartOfARoleOnAMachineMakesNoTerminal() throws {
+        for when in ["running", "ended", "its terminal gone", "taken off"] {
+            let h = try remoteHarness()
+            h.tools.claudeVersion = { "2.1.69" }
+            _ = try startRemote(h, try h.plan())
+            h.tools.claudeVersion = { "2.1.70" }
+            h.screen("fx-dev", Self.emptyPrompt)
+            h.core.update { core in
+                guard let index = core.terminals.firstIndex(where: { $0.address == "build-box/t2" }) else { return }
+                let was = core.terminals[index]
+                if when == "ended" { core.terminals[index] = CoreTerminal(address: was.address, argv: was.argv, cwd: was.cwd, labels: was.labels, state: "finished") }
+                if when == "its terminal gone" { core.terminals.remove(at: index) }
+            }
+            if when == "taken off" { edit(h, to: CrewHosts().encode()) }
+            let (runs, sent) = (h.runs().count, h.core.callsTo("terminal.send").count)
+            // It may refuse or leave the role alone.
+            let report = try? h.restart(["fx-dev"])
+            XCTAssertFalse(report?.entries.contains { if case .restarted = $0.outcome { true } else { false } } == true, when)
+            XCTAssertEqual(h.runs().count, runs, when)
+            XCTAssertEqual(h.core.callsTo("terminal.send").count, sent, "\(when): nothing is typed")
+        }
+    }
+
     /// A restart writes the hub's prompt again: it goes on saying which roles run on machines. With a file that cannot be read the hub is left as it is,
     /// with nothing typed, and a role whose prompt does not depend on the file restarts.
     func testARestartOfTheHubKeepsTheRolesOnMachinesInItsPrompt() throws {

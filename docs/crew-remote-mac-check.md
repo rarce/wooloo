@@ -111,7 +111,7 @@ In its setup choose **Use herdr-core (preview)**, enter the session `wooloo-crew
 
 ## 2. A real Claude at both ends
 
-1. In the **Crew** tab's "⋯" menu choose **Start Crew…** and start it.
+1. In the **Crew** tab's "⋯" menu choose **Start Crew…**. The plan shows again what `box` gets access to, which you accepted in Terminal: the app keeps the answer with the id of the machine, which the script doesn't know. **You should see** the start button off until you tick **I allow box to have this access**. Tick it and start.
    **You should see** a new tab for `lead`. `helper` has no tab, because the app doesn't show it yet. In Terminal:
    ```sh
    testhc ls
