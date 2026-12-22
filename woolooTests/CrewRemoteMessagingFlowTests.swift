@@ -1181,10 +1181,11 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         try leave(1_800_000_000)
         XCTAssertEqual(try revokeLocks(at: 1_800_000_600).warnings, [])
         XCTAssertTrue(FileManager.default.fileExists(atPath: locks.path), "the role is still placed")
-        // Two names of one file, as `Fx-dev` is on most Macs: it does not wait for itself.
-        try FileManager.default.linkItem(atPath: locks.path, toPath: git + "/wooloo-crew-send-Fx-Dev.lock")
+        // Two names of one file, as `Fx-Dev` is on most Macs without a link: it does not wait for itself.
+        let otherName = git + "/wooloo-crew-send-Fx-Dev.lock", needsLink = !FileManager.default.fileExists(atPath: otherName)
+        if needsLink { try FileManager.default.linkItem(atPath: locks.path, toPath: otherName) }
         XCTAssertEqual(try revokeLocks(at: 1_800_000_700).warnings, [])
-        try? FileManager.default.removeItem(atPath: git + "/wooloo-crew-send-Fx-Dev.lock")
+        if needsLink { try FileManager.default.removeItem(atPath: otherName) }
         // The file of a role that is no longer placed goes; other files are not looked at.
         try "x".write(toFile: git + "/wooloo-crew-send-..lock", atomically: true, encoding: .utf8)
         let gone = try revokeLocks()
