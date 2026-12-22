@@ -27,7 +27,8 @@ ID=dev.wooloo.core-review       # the identity of both test apps
 SESSION=wooloo-060-check        # for hc and for herdr; nothing else uses this name
 CORE_STATE=${XDG_STATE_HOME:-$HOME/.local/state}/herdr-core/$SESSION
 
-H() { ZDOTDIR=$T/shell HC_SESSION=$SESSION hc "$@"; }
+# HC_SOCKET, when it is exported, wins over HC_SESSION: these commands would then act on that other core.
+H() { env -u HC_SOCKET ZDOTDIR="$T/shell" HC_SESSION=$SESSION hc "$@"; }
 line() { echo "$*" > "$T/line/line"; }
 agent() { perl -pi -e 'print "// agent '"$(date +%T)"'\n" if $. == 1' "$1"; }
 
@@ -41,7 +42,7 @@ slowshell() {
 
 open_app() {
     local folder=$1; shift
-    open -n "$folder/build/core-review/Build/Products/Debug/wooloo.app" --env WOOLOO_DISABLE_UPDATES=1 --env WOOLOO_SESSION_STORAGE_ROOT="$T/state" "$@"
+    env -u HC_SOCKET open -n "$folder/build/core-review/Build/Products/Debug/wooloo.app" --env WOOLOO_DISABLE_UPDATES=1 --env WOOLOO_SESSION_STORAGE_ROOT="$T/state" "$@"
 }
 app() { open_app "$W"; }
 oldapp() { open_app "$O"; }
