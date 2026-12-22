@@ -274,7 +274,7 @@ final class CoreStructureTests: XCTestCase {
         await fulfillment(of: [started], timeout: 2)
         model.start { new }
         delayed?.resume(returning: old)
-        for _ in 0..<50 where model.crew != "second" { try await Task.sleep(for: .milliseconds(10)) }
+        await waitUntil("the second crew is shown") { model.crew == "second" }
         XCTAssertEqual(model.crew, "second")
     }
 
@@ -340,7 +340,7 @@ final class CoreStructureTests: XCTestCase {
                                                              session: "default", enabled: true))
         let folder = repository.root + "/sub"
         XCTAssertNil(folders.top(folder), "Nothing is known before the machine answers")
-        for _ in 0..<500 where folders.version() == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("the machine answers") { folders.version() != 0 }
         XCTAssertEqual(folders.top(folder), repository.root)
         XCTAssertNotNil(folders.home())
     }

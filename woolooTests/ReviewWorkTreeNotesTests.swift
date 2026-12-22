@@ -421,11 +421,6 @@ final class ReviewWorkTreeNoteSessionTests: XCTestCase {
         try sandbox.write(["a.txt": fileText(a.enumerated().map { changes[$0.offset + 1] ?? $0.element })], in: "repo")
     }
 
-    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertTrue(condition(), description)
-    }
-
     private func openSession() async -> ReviewSession {
         let session = ReviewSession(location: repo,
                                     viewedFile: ReviewViewedFile(url: directory.appendingPathComponent("review-viewed.json")),

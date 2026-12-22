@@ -62,9 +62,7 @@ final class WorkspaceRepositoryModelTests: XCTestCase {
 
     /// Waits for an operation to reload the repository or report an error.
     private func settle(from version: Int) async {
-        for _ in 0..<500 where model.reloadVersion == version && model.operationError == nil {
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await waitUntil("the operation reloads or reports an error") { model.reloadVersion != version || model.operationError != nil }
         await model.load(repo)
     }
 

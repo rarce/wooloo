@@ -251,11 +251,11 @@ final class HostDetailTests: XCTestCase {
                           "TMPDIR": fixture.temp],
             limit: 1_000_000, timeout: 1, label: "du-test"))
         // The shim writes its pid a moment after it starts; poll as for the temporary file.
-        for _ in 0..<100 where !FileManager.default.fileExists(atPath: fixture.pidFile) { Thread.sleep(forTimeInterval: 0.02) }
+        waitUntilBlocking("du writes its pid") { FileManager.default.fileExists(atPath: fixture.pidFile) }
         let pid = try XCTUnwrap(pid_t(String(contentsOfFile: fixture.pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
         XCTAssertTrue(processIsGone(pid), "du is not left running")
-        for _ in 0..<100 where !((try? FileManager.default.contentsOfDirectory(atPath: fixture.temp)) ?? ["x"]).isEmpty {
-            Thread.sleep(forTimeInterval: 0.02)
+        waitUntilBlocking("the temporary file is gone") {
+            ((try? FileManager.default.contentsOfDirectory(atPath: fixture.temp)) ?? ["x"]).isEmpty
         }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fixture.temp), [])
     }

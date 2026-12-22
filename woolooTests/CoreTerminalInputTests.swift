@@ -22,9 +22,7 @@ final class CoreTerminalInputTests: XCTestCase {
                                  onReady: {}, onSurface: { _ in }, onAgents: nil, onClipboard: nil)
         }
         defer { presentation.cancel() }
-        for _ in 0..<500 where presentation.ptyByteCounts.drained < 5 {
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await waitUntil("the replay is drained") { presentation.ptyByteCounts.drained >= 5 }
         let server = try XCTUnwrap(core.lock.withLock { core.connections.first })
         let channel = try XCTUnwrap(core.lock.withLock { server.attachChannels.first })
         let input = Task.detached(priority: .userInitiated) { try backend.sendInput(to: "t1", text: "input", keys: []) }
@@ -33,9 +31,7 @@ final class CoreTerminalInputTests: XCTestCase {
         server.send(Data("after resize".utf8), on: channel)
         try await input.value
         let expected = 5 + "before resize".utf8.count + "after resize".utf8.count
-        for _ in 0..<500 where presentation.ptyByteCounts.drained < expected {
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await waitUntil("all the output is drained") { presentation.ptyByteCounts.drained >= expected }
         XCTAssertEqual(presentation.ptyByteCounts.received, expected)
         XCTAssertEqual(presentation.ptyByteCounts.drained, expected)
         XCTAssertEqual(try backend.connection().presentationBytesReceived, 0,
@@ -58,15 +54,11 @@ final class CoreTerminalInputTests: XCTestCase {
                                  onReady: {}, onSurface: { _ in }, onAgents: nil, onClipboard: nil)
         }
         defer { presentation.cancel() }
-        for _ in 0..<200 where core.callsTo("terminal.attach").isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil("the first attach") { !core.callsTo("terminal.attach").isEmpty }
         let reads = core.callsTo("doc.get").count
         let lists = core.callsTo("terminal.list").count
         presentation.focus(tabID: "tab-t2")
-        for _ in 0..<200 where !core.callsTo("terminal.attach").contains(where: { $0.params["terminal"] as? String == "t2" }) {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil("t2 is attached") { core.callsTo("terminal.attach").contains(where: { $0.params["terminal"] as? String == "t2" }) }
         XCTAssertTrue(core.callsTo("terminal.attach").contains { $0.params["terminal"] as? String == "t2" })
         XCTAssertEqual(core.callsTo("doc.get").count, reads)
         XCTAssertEqual(core.callsTo("terminal.list").count, lists)
@@ -89,17 +81,13 @@ final class CoreTerminalInputTests: XCTestCase {
                                  onReady: {}, onSurface: { _ in }, onAgents: nil, onClipboard: nil)
         }
         defer { presentation.cancel() }
-        for _ in 0..<200 where core.callsTo("terminal.list").isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil("the terminals are listed") { !core.callsTo("terminal.list").isEmpty }
         let server = try XCTUnwrap(core.lock.withLock { core.connections.first })
         core.update { $0.terminals = []; $0.heldReplies = [] }
         server.emit(type: "missed", terminal: nil)
         try await Task.sleep(for: .milliseconds(50))
         server.releaseReplies()
-        for _ in 0..<200 where core.callsTo("terminal.list").count < 2 {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil("the terminals are listed again") { core.callsTo("terminal.list").count >= 2 }
         XCTAssertGreaterThanOrEqual(core.callsTo("terminal.list").count, 2)
         XCTAssertTrue(core.callsTo("terminal.attach").isEmpty)
         presentation.cancel()
@@ -123,16 +111,12 @@ final class CoreTerminalInputTests: XCTestCase {
                                  onReady: {}, onSurface: { _ in }, onAgents: nil, onClipboard: nil)
         }
         defer { presentation.cancel() }
-        for _ in 0..<200 where core.callsTo("terminal.list").isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil("the terminals are listed") { !core.callsTo("terminal.list").isEmpty }
         let server = try XCTUnwrap(core.lock.withLock { core.connections.first })
         mode.withLock { $0 = .wooloo }
         core.update { $0.heldReplies = [] }
         server.releaseReplies()
-        for _ in 0..<200 where core.callsTo("terminal.attach").isEmpty {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil("the attach") { !core.callsTo("terminal.attach").isEmpty }
         let calls = core.lock.withLock { core.calls }
         let currentRead = try XCTUnwrap(calls.firstIndex { $0.method == "doc.get" && $0.params["name"] as? String == CoreStructure.documentName })
         let attach = try XCTUnwrap(calls.firstIndex { $0.method == "terminal.attach" })
@@ -175,7 +159,7 @@ final class CoreTerminalInputTests: XCTestCase {
             }, onAgents: nil, onClipboard: nil)
         }
         defer { presentation.cancel() }
-        for _ in 0..<1000 where surfaces.withLock({ $0.isEmpty }) { try await Task.sleep(for: .milliseconds(1)) }
+        await waitUntil("the first surface", seconds: 1, every: 0.001) { !surfaces.withLock({ $0.isEmpty }) }
         let first = try XCTUnwrap(surfaces.withLock { $0.first })
         XCTAssertLessThan(first.0 - start, 0.2, "Empty shells must not wait for the 250 ms idle wake")
         if initialOutput.isEmpty {
@@ -187,9 +171,7 @@ final class CoreTerminalInputTests: XCTestCase {
         let channel = try XCTUnwrap(core.lock.withLock { server.attachChannels.first })
         let sent = ProcessInfo.processInfo.systemUptime
         server.send(Data("LAST".utf8), on: channel)
-        for _ in 0..<150 where !surfaces.withLock({ $0.last?.1.contains("LAST") == true }) {
-            try await Task.sleep(for: .milliseconds(1))
-        }
+        await waitUntil("LAST is on screen", seconds: 0.15, every: 0.001) { surfaces.withLock({ $0.last?.1.contains("LAST") == true }) }
         let last = try XCTUnwrap(surfaces.withLock { $0.last })
         XCTAssertTrue(last.1.contains("LAST"))
         XCTAssertLessThan(last.0 - sent, 0.1, "The last chunk needs its own compose deadline")
@@ -219,16 +201,14 @@ final class CoreTerminalInputTests: XCTestCase {
             }
             defer { presentation.cancel() }
             var channel: UInt32?
-            for _ in 0..<500 where channel == nil {
+            await waitUntil("the attach") {
                 channel = core.lock.withLock { core.connections.first?.attachChannels.first }
-                if channel == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+                return channel != nil
             }
             let server = try XCTUnwrap(core.lock.withLock { core.connections.first })
             let payload = "\u{1b}]52;c;\(Data("selected".utf8).base64EncodedString())\u{07}DONE"
             server.send(Data(payload.utf8), on: try XCTUnwrap(channel))
-            for _ in 0..<500 where presentation.ptyByteCounts.drained < payload.utf8.count {
-                try await Task.sleep(nanoseconds: 10_000_000)
-            }
+            await waitUntil("the output is drained") { presentation.ptyByteCounts.drained >= payload.utf8.count }
             XCTAssertEqual(presentation.ptyByteCounts.drained, payload.utf8.count)
             XCTAssertEqual(copied.withLock { $0 }, focused ? ["selected"] : [], focused ? "Active viewer" : "Observer")
             presentation.cancel()
@@ -258,7 +238,7 @@ final class CoreTerminalInputTests: XCTestCase {
             }, onAgents: nil, onClipboard: nil)
         }
         defer { presentation.cancel() }
-        for _ in 0..<1000 where surfaces.withLock({ $0.isEmpty }) { try await Task.sleep(for: .milliseconds(1)) }
+        await waitUntil("the first surface", seconds: 1, every: 0.001) { !surfaces.withLock({ $0.isEmpty }) }
         let server = try XCTUnwrap(core.lock.withLock { core.connections.first })
         let channels = core.lock.withLock { server.attachChannels }
         XCTAssertEqual(channels.count, 2)
@@ -271,8 +251,8 @@ final class CoreTerminalInputTests: XCTestCase {
         let before = surfaces.withLock { $0.count }
         let queryAt = ProcessInfo.processInfo.systemUptime
         server.send(Data("S\u{1b}[6n".utf8), on: sibling)
-        for _ in 0..<100 where !server.recordedFrames().contains(where: { $0.channel == sibling && $0.kind == .automaticInput }) {
-            try await Task.sleep(for: .milliseconds(1))
+        await waitUntil("the reply to the query", seconds: 0.1, every: 0.001) {
+            server.recordedFrames().contains(where: { $0.channel == sibling && $0.kind == .automaticInput })
         }
         XCTAssertTrue(server.recordedFrames().contains { $0.channel == sibling && $0.kind == .automaticInput })
         XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - queryAt, 0.012,
@@ -284,8 +264,8 @@ final class CoreTerminalInputTests: XCTestCase {
         }
         let responseAt = ProcessInfo.processInfo.systemUptime
         server.send(Data("TARGET".utf8), on: target)
-        for _ in 0..<100 where !surfaces.withLock({ $0.last?.1.contains("TARGET") == true }) {
-            try await Task.sleep(for: .milliseconds(1))
+        await waitUntil("TARGET is on screen", seconds: 0.1, every: 0.001) {
+            surfaces.withLock({ $0.last?.1.contains("TARGET") == true })
         }
         let response = try XCTUnwrap(surfaces.withLock { $0.last })
         XCTAssertTrue(response.1.contains("TARGET"))
@@ -1226,13 +1206,13 @@ extension CoreTerminalInputTests {
                                  onReady: {}, onSurface: { _ in }, onAgents: nil, onClipboard: nil)
         }
         defer { presentation.cancel() }
-        for _ in 0..<500 where !presentation.isReady { try await Task.sleep(for: .milliseconds(10)) }
+        await waitUntil("the presentation is ready") { presentation.isReady }
         XCTAssertTrue(presentation.isReady)
         let server = try XCTUnwrap(core.lock.withLock { core.connections.first })
         let before = core.callsTo("doc.get").count
         core.update { $0.heldReplies.insert("doc.get") }
         server.emit(type: "doc")
-        for _ in 0..<500 where core.callsTo("doc.get").count == before { try await Task.sleep(for: .milliseconds(10)) }
+        await waitUntil("the tree is asked for") { core.callsTo("doc.get").count != before }
         XCTAssertGreaterThan(core.callsTo("doc.get").count, before, "The loop never asked for the tree")
         presentation.cancel()
         do { try await worker.value } catch {
@@ -1253,7 +1233,7 @@ extension CoreTerminalInputTests {
                                  onReady: {}, onSurface: { _ in }, onAgents: nil, onClipboard: nil)
         }
         defer { presentation.cancel() }
-        for _ in 0..<500 where !presentation.isReady { try await Task.sleep(for: .milliseconds(10)) }
+        await waitUntil("the presentation is ready") { presentation.isReady }
         let server = try XCTUnwrap(core.lock.withLock { core.connections.first })
         let channel = try XCTUnwrap(core.lock.withLock { server.attachChannels.first })
         core.update { $0.heldReplies.insert("doc.get") }
@@ -1264,9 +1244,7 @@ extension CoreTerminalInputTests {
         server.closeChannel(channel)
         core.update { $0.terminals = []; $0.heldReplies = [] }
         server.releaseReplies()
-        for _ in 0..<500 where presentation.ptyByteCounts.drained < bytes.count {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil("the last output is drained") { presentation.ptyByteCounts.drained >= bytes.count }
         XCTAssertEqual(presentation.ptyByteCounts.received, bytes.count)
         XCTAssertEqual(presentation.ptyByteCounts.drained, bytes.count)
         let credited = core.lock.withLock { server.credits[channel] ?? 0 }

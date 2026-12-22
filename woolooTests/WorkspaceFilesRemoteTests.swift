@@ -534,12 +534,12 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         try sandbox.repository("compare-repo", files: ["a.txt": "original\n"])
         let store = WorkspaceDocumentStore()
         store.open(.file, path: "a.txt", at: remote("compare-repo"))
-        for _ in 0..<500 where store.documents.first?.isLoading == true { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("a.txt is read") { store.documents.first?.isLoading != true }
         let document = try XCTUnwrap(store.documents.first)
         store.documents[0].text = "my buffer\n"
         try sandbox.write(["a.txt": "remote disk\n"], in: "compare-repo")
         store.compareWithDisk(document.id)
-        for _ in 0..<500 where store.diskComparison?.isLoading == true { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("the comparison is read") { store.diskComparison?.isLoading != true }
         XCTAssertFalse(store.diskComparison?.isLoading == true)
         XCTAssertNil(store.diskComparison?.error)
         XCTAssertEqual(store.diskComparison?.disk, "remote disk\n")
@@ -549,7 +549,7 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         try sandbox.write(["outside.txt": "private\n"], in: ".")
         try sandbox.sh("rm a.txt && ln -s ../outside.txt a.txt", in: "compare-repo")
         store.compareWithDisk(document.id)
-        for _ in 0..<500 where store.diskComparison?.isLoading == true { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("the second comparison is read") { store.diskComparison?.isLoading != true }
         XCTAssertNotNil(store.diskComparison?.error)
         XCTAssertNil(store.diskComparison?.disk)
         XCTAssertEqual(store.document(document.id)?.text, "my buffer\n")
@@ -563,12 +563,12 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         let location = remote("repo")
         let store = WorkspaceDocumentStore()
         for path in ["a.txt", "b.txt", "c.txt"] { store.open(.file, path: path, at: location) }
-        for _ in 0..<500 where store.documents.contains(where: \.isLoading) { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("no document is loading") { !store.documents.contains(where: \.isLoading) }
         store.documents[1].text = "mine\n"
         try sandbox.write(["a.txt": "theirs\n", "b.txt": "theirs\n"], in: "repo")
         try sandbox.sh("rm c.txt", in: "repo")
         await store.checkDisk(at: location.identity).value
-        for _ in 0..<500 where store.documents[0].text != "theirs\n" { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("a.txt reloads") { store.documents[0].text == "theirs\n" }
         XCTAssertEqual(store.documents.map(\.text), ["theirs\n", "mine\n", "three\n"])
         XCTAssertEqual(store.documents.map(\.diskState), [
             .current, .changed(version: WorkspaceFiles.gitBlobHash(Data("theirs\n".utf8))), .deleted,
@@ -611,11 +611,13 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         let store = WorkspaceDocumentStore()
         store.open(.file, path: "a.txt", at: remote("repo"))
         store.open(.file, path: "b.txt", at: sandbox.location("local"))
-        for _ in 0..<500 where store.documents.contains(where: \.isLoading) { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("no document is loading") { !store.documents.contains(where: \.isLoading) }
         try sandbox.write(["slow": ""], in: ".")
         try sandbox.write(["b.txt": "theirs\n"], in: "local")
         let check = store.checkDisk()
-        for _ in 0..<30 where store.documents[1].text != "theirs\n" { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("the local file reloads while the machine answers", seconds: 0.3, every: 0.01) {
+            store.documents[1].text == "theirs\n"
+        }
         XCTAssertEqual(store.documents[1].text, "theirs\n", "The local file reloads while the machine answers")
         await check.value
     }

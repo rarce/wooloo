@@ -23,11 +23,6 @@ final class ReviewActionsFlowTests: XCTestCase {
         sandbox.tearDown()
     }
 
-    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
-        for _ in 0..<300 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertTrue(condition(), description)
-    }
-
     private func openedSession() async -> ReviewSession {
         let session = ReviewSession(location: repo, viewedFile: viewedFile)
         session.open()

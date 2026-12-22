@@ -120,6 +120,35 @@ enum CrewMachines {
             + "[ \"$g\" = \(shell) ] && [ \"$p\" != \(shell) ] || continue; case $s in Z*) continue;; esac; printf '%s %s\\n' \"$p\" \"$c\"; done")
     }
 
+    /// The same question about the jobs of the shell, whatever their group: what someone runs there, in the background or suspended too. A process
+    /// that is on the terminal and is not the shell's child was detached by the files, as a prompt's helper is (`gitstatusd` of
+    /// powerlevel10k, which stays as long as the shell): counted, a terminal with such a prompt would never be free.
+    ///
+    /// The answer may end the terminal, so the list is read whole before "readers" says that there is one: a `ps` that fails, or gives a list
+    /// without the shell itself, leaves the line without an answer. A pipeline would hide it, since its status is its last command's.
+    static func occupantsLine(shell: Int64) -> String {
+        posix("t=$(ps -o tty= -p \(shell) | tr -d ' ') && [ -n \"$t\" ] && l=$(ps -ax -o pid= -o ppid= -o tty= -o stat= -o comm=) && "
+            + "printf '%s\\n' \"$l\" | grep -q '^ *\(shell) ' && stty -a < \"/dev/$t\" && echo readers && "
+            + "printf '%s\\n' \"$l\" | while read -r p o y s c; do "
+            + "[ \"$o\" = \(shell) ] && [ \"$y\" = \"$t\" ] || continue; case $s in Z*) continue;; esac; printf '%s %s\\n' \"$p\" \"$c\"; done")
+    }
+
+    /// Why the terminal of a shell in front, whose command line is `argv`, is not to be ended, from its answer to `occupantsLine`: nil when the
+    /// shell is at its prompt with nothing else there. No answer is a doubt, and so a reason.
+    static func inUse(_ answer: Exec?, argv: [String]?) -> String? {
+        guard let answer, let mode = mode(answer) else { return "what its shell is doing could not be read" }
+        let others = processes(answer)
+        if let first = others.first {
+            return named([first]) + (others.count == 1 ? " runs" : " and \(others.count - 1) more run") + " in its terminal"
+        }
+        switch mode {
+        case .key: return "its shell is asking something and waits for a key"
+        // A shell that never edits its line is at its prompt in this mode too.
+        case .line: return editsItsLine(argv) ? "its shell is not at its prompt" : nil
+        case .prompt: return nil
+        }
+    }
+
     /// A program that may be reading a terminal: its pid on the terminal's machine, and its name without the path that a Mac gives.
     struct Reader: Equatable, Sendable {
         let pid: String
@@ -164,8 +193,12 @@ enum CrewMachines {
     /// turn off at their prompt; one whose line editing is off, with a background program that the files left, looks the same. Nil when it was not told.
     static func readers(_ answer: Exec) -> [Reader]? {
         guard let mode = mode(answer) else { return nil }
-        guard mode == .line else { return [] }
-        return answer.stdout.components(separatedBy: "\nreaders\n")[1].split(separator: "\n").map { row in
+        return mode == .line ? processes(answer) : []
+    }
+
+    /// The processes that `inputLine` or `occupantsLine` listed, of an answer whose mode was told.
+    private static func processes(_ answer: Exec) -> [Reader] {
+        answer.stdout.components(separatedBy: "\nreaders\n")[1].split(separator: "\n").map { row in
             let columns = row.split(separator: " ", maxSplits: 1)
             let name = columns.count == 2 ? columns[1].split(separator: "/").last.map(String.init) : nil
             return Reader(pid: String(columns[0]), name: name ?? "a program")

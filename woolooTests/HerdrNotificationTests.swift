@@ -158,11 +158,6 @@ final class HerdrNotifierTests: XCTestCase {
         return try JSONDecoder().decode(HerdrSnapshot.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
-    private func waitUntil(_ condition: () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertTrue(condition())
-    }
-
     /// What would sound, so that "silent" is an assertion that can fail: toasts are delivered in a task, which the test
     /// lets run (`settle`) before it looks.
     private final class Sounds { var played = 0 }

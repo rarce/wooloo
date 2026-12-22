@@ -269,6 +269,71 @@ final class CrewMachinesTests: XCTestCase {
                        "left in the background by a shell in line mode: nothing here tells it from a program that asks through /dev/tty")
     }
 
+    /// A job in its own process group, which the question before a launch leaves out, counts before a terminal is ended.
+    func testAJobInTheBackgroundOfARealTerminalMeansThatItIsInUse() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("wooloo-terminal-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let script = "stty icanon; set -m; sh -c 'echo $PPID > \"$1\"; exec sleep 20' - \"$F\" & read -r x"
+        try onATerminal(["/bin/bash", "--noprofile", "--norc", "-c", script], file: file) { shell in
+            XCTAssertEqual(try CrewMachines.readers(self.ask(shell)), [])
+            let used = try XCTUnwrap(CrewMachines.inUse(self.ask(shell, CrewMachines.occupantsLine), argv: ["/bin/sh"]))
+            XCTAssertNotNil(used.range(of: "^`sleep` \\(pid [0-9]+\\) runs in its terminal$", options: .regularExpression), used)
+        }
+    }
+
+    /// The helper of a prompt theme, detached from the shell and still on its terminal, is nobody's work.
+    func testAProcessThatTheFilesDetachedDoesNotKeepATerminalInUse() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("wooloo-terminal-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        // The subshell ends, so the program is no longer below the shell; the pid is noted once it is so.
+        let script = "stty icanon; (sleep 20 &); echo $$ > \"$F\"; read -r x"
+        try onATerminal(["/bin/bash", "--noprofile", "--norc", "-c", script], file: file) { shell in
+            XCTAssertEqual(try CrewMachines.readers(self.ask(shell)).map { $0.map(\.name) }, ["sleep"], "it is on the terminal")
+            XCTAssertNil(CrewMachines.inUse(try self.ask(shell, CrewMachines.occupantsLine), argv: ["/bin/sh"]))
+        }
+    }
+
+    /// A list that could not be read is not an empty one: the terminal would be ended with the job that nobody saw.
+    func testAProcessListThatFailsNeverMeansThatATerminalIsFree() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wooloo-ps-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let real = try XCTUnwrap(["/bin/ps", "/usr/bin/ps"].first { FileManager.default.isExecutableFile(atPath: $0) })
+        // Only this test's own line sees it: a `ps` that answers about one process, and lists all of them as `$LIST` says.
+        let stub = folder.appendingPathComponent("ps")
+        try "#!/bin/sh\ncase $1 in -ax) eval \"$LIST\";; *) exec \(real) \"$@\";; esac\n".write(to: stub, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
+        let file = folder.appendingPathComponent("pid")
+        let script = "stty icanon; set -m; sh -c 'echo $PPID > \"$1\"; exec sleep 20' - \"$F\" & read -r x"
+        try onATerminal(["/bin/bash", "--noprofile", "--norc", "-c", script], file: file) { shell in
+            func used(_ list: String) throws -> String? {
+                let answer = try self.ask(shell, CrewMachines.occupantsLine, environment: ["PATH": folder.path + ":/usr/bin:/bin:/usr/sbin:/sbin", "LIST": list])
+                return CrewMachines.inUse(answer, argv: ["/bin/sh"])
+            }
+            let whole = "exec \(real) \"$@\""
+            XCTAssertEqual(try used(whole)?.contains("`sleep`"), true, "the stub passes a list on")
+            let unread = "what its shell is doing could not be read"
+            XCTAssertEqual(try used("exit 1"), unread, "it fails")
+            XCTAssertEqual(try used("\(real) \"$@\" | head -n 1; exit 1"), unread, "it fails half way")
+            XCTAssertEqual(try used("exit 0"), unread, "an empty list")
+            XCTAssertEqual(try used("echo '1 0 ?? Ss launchd'"), unread, "a list without the shell")
+        }
+    }
+
+    func testAShellIsFreeOnlyAtItsPromptWithNothingElseThere() {
+        func used(_ flags: String, _ others: String = "", argv: [String] = ["-zsh"]) -> String? {
+            CrewMachines.inUse(.init(code: 0, stdout: "speed 38400 baud;\nisig \(flags)\nreaders\n\(others)", stderr: "", truncated: false, timedOut: false), argv: argv)
+        }
+        XCTAssertNil(used("-icanon -echo"))
+        XCTAssertNil(used("icanon echo", argv: ["/bin/sh", "-l"]), "the prompt of a shell that never edits its line")
+        XCTAssertEqual(used("icanon echo"), "its shell is not at its prompt")
+        XCTAssertEqual(used("-icanon echo"), "its shell is asking something and waits for a key")
+        XCTAssertEqual(used("-icanon -echo", "77 /usr/bin/vim\n"), "`vim` (pid 77) runs in its terminal")
+        XCTAssertEqual(used("-icanon -echo", "77 vim\n78 make\n79 cc\n"), "`vim` (pid 77) and 2 more run in its terminal")
+        XCTAssertEqual(used(""), "what its shell is doing could not be read")
+        XCTAssertEqual(CrewMachines.inUse(nil, argv: ["-zsh"]), "what its shell is doing could not be read")
+    }
+
     /// The names that the line gives for a terminal where `/bin/bash` runs `script`.
     private func readers(_ script: String) throws -> [String] {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("wooloo-terminal-\(UUID().uuidString)")
@@ -307,10 +372,11 @@ final class CrewMachinesTests: XCTestCase {
         return try body(try XCTUnwrap(shell, "the terminal's shell did not start"))
     }
 
-    private func ask(_ shell: Int64) throws -> CrewMachines.Exec {
+    private func ask(_ shell: Int64, _ line: (Int64) -> String = CrewMachines.inputLine, environment: [String: String]? = nil) throws -> CrewMachines.Exec {
         let asked = Process(), output = Pipe()
         asked.executableURL = URL(fileURLWithPath: "/bin/sh")
-        asked.arguments = ["-c", CrewMachines.inputLine(shell: shell)]
+        asked.arguments = ["-c", line(shell)]
+        if let environment { asked.environment = environment }
         asked.standardOutput = output
         try asked.run()
         let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)

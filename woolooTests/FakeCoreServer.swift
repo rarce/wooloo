@@ -64,6 +64,8 @@ final class FakeCore: @unchecked Sendable {
     var shellStartup: TimeInterval = 0
     /// The same for the shell of each new terminal (`terminal.run`), whose mode the fake then tells: in line mode until it is at its prompt.
     var newShellStartup: TimeInterval = 0
+    /// Other processes on a terminal, by address, that `CrewMachines.occupantsLine` lists ("1201 vim"), whatever is in front.
+    var occupants: [String: [String]] = [:]
     /// What was typed before the shell was at its prompt.
     var typedAhead: [String] = []
     /// What the shell of each new terminal does before its prompt, in order; then it reads what was typed ahead. The fake tells its mode.
@@ -212,7 +214,16 @@ final class FakeCore: @unchecked Sendable {
 
     /// What `CrewMachines.inputLine` prints of a terminal whose shell runs such a program, or is at its prompt with a background one left.
     fileprivate func inputAnswer(_ params: [String: Any]) -> (code: Int, stdout: String, stderr: String)? {
-        guard startupProgramIsHidden || newShellStartup > 0 || !startupPhases.isEmpty, let line = params["line"] as? String, let machine = params["on"] as? String? else { return nil }
+        guard let line = params["line"] as? String, let machine = params["on"] as? String? else { return nil }
+        for (address, fact) in facts {
+            guard let pid = fact["pid"] as? Int, line == CrewMachines.occupantsLine(shell: Int64(pid)),
+                  machine.map({ address.hasPrefix($0 + "/") }) ?? !address.contains("/") else { continue }
+            read(address)
+            var mode = unread[address] == nil ? "-icanon -echo" : "icanon -echo"
+            if case .asksForKey? = phases[address]?.left.first { mode = "-icanon echo" }
+            return (0, "speed 38400 baud;\nisig \(mode)\nreaders\n" + (occupants[address] ?? []).map { $0 + "\n" }.joined(), "")
+        }
+        guard startupProgramIsHidden || newShellStartup > 0 || !startupPhases.isEmpty else { return nil }
         for (address, fact) in facts {
             guard let pid = fact["pid"] as? Int, line == CrewMachines.inputLine(shell: Int64(pid)),
                   machine.map({ address.hasPrefix($0 + "/") }) ?? !address.contains("/") else { continue }

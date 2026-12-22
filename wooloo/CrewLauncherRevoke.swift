@@ -19,6 +19,8 @@ extension CrewPlanner {
         let hosts: CrewHosts
         /// What the plan knew of the roles on machines, nil when there was nothing to know.
         let remote: CrewRemotePlan.Input?
+        /// The conversation recorded for each role beyond its terminal, that the plan would resume.
+        let recorded: [String: String]
     }
 
     /// The plan of the crew at `root` as `planReply` shows it. With `revoking`, the plan of the world in which the hub's terminal is gone:
@@ -46,16 +48,18 @@ extension CrewPlanner {
         let unreached = Set(terminals.filter(\.unread).compactMap { machine(of: $0.address) })
         let here = CrewRemotePlan.Here(core: connection.hello?.core.id ?? "", session: session)
         var remote: CrewRemotePlan.Input?
+        var recorded: [String: String] = [:]
         let preview = try preview(manifest, manifestText: text, terminals: fromHere(terminals, hosts: hosts, here: here), appSpace: appSpace, machines: machines) {
             var environment = try CrewPlanInputs.environment(for: manifest, host: host, fresh: fresh, freshRoles: freshRoles)
             environment.remote = CrewRemoteFacts.input(
                 hosts: hosts, crew: crew, here: here, on: connection, unreachable: unreached, terminals: seen,
                 revoking: revoking ? hubs.map { .init(address: $0.address, core: $0.labels["crew.core"]) } : [], acceptance: hostsAcceptance)
             remote = environment.remote
+            for role in manifest.roles { recorded[role.name] = environment.recordedSession(of: role) }
             return environment
         }
         return Bundle(manifest: manifest, text: text, preview: preview, crew: crew, hubRole: hubRole, hubs: hubs, seen: seen, hosts: hosts,
-                      remote: remote)
+                      remote: remote, recorded: recorded)
     }
 
     static func crewOf(_ terminal: CrewPlanTerminal, is id: String) -> Bool {
@@ -89,7 +93,8 @@ extension CrewLauncher {
             let role: String
             let machine: String
             let address: String
-            let session: String
+            /// The conversation it resumes, nil when it starts a new one: no agent was launched in its terminal, and none is recorded.
+            let session: String?
         }
 
         /// Every live terminal of the crew that is its hub (the hub role's, or marked): all of them are ended.
@@ -103,7 +108,7 @@ extension CrewLauncher {
 
         var lines: [String] {
             hubs.map { "hub \($0)" } + remove.map { "remove \($0)" } + ["lead: \(lead)"]
-                + replaceIfIdle.map { "replace if idle \($0.role) on \($0.machine) (\($0.address)): resume \($0.session)" }
+                + replaceIfIdle.map { "replace if idle \($0.role) on \($0.machine) (\($0.address)): \(CrewRemoteHub.conversation($0.session))" }
                 + strays.map { "stray \($0)" }
         }
         var fingerprint: String { CrewManifestStore.revision(of: lines.joined(separator: "\n")) }
@@ -126,7 +131,7 @@ extension CrewLauncher {
                       $0.state == "live" && CrewPlanner.machine(of: $0.address) == machine && $0.labels["crew.tab"] == role.name
                   }) else { return nil }
             return Revocation.Role(role: role.name, machine: machine, address: terminal.address,
-                                   session: terminal.labels["crew.session"] ?? "unknown")
+                                   session: CrewRemoteHub.isUnlaunched(terminal.labels) ? dry.recorded[role.name] : terminal.labels["crew.session"] ?? "unknown")
         }
         // The machines that can still reach any of the hubs (each hub's own strays), said once.
         var strays: Set<String> = []
@@ -254,7 +259,7 @@ extension CrewLauncher {
                 guard case .dropRemoteTab(let replacement) = step else { continue }
                 let confirmed = revocation.replaceIfIdle.first { $0.role == replacement.role }
                 if confirmed?.session != replacement.session || confirmed?.address != replacement.address {
-                    reply.warnings.append("\(replacement.role) on \(replacement.machine) is replaced (\(replacement.address), conversation \(replacement.session)) "
+                    reply.warnings.append("\(replacement.role) on \(replacement.machine) is replaced (\(replacement.address), \(CrewRemoteHub.conversation(replacement.session))) "
                         + "although that is not what was confirmed")
                 }
             }

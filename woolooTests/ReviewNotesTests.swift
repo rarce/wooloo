@@ -1001,11 +1001,6 @@ final class ReviewNoteSessionTests: XCTestCase {
         return session
     }
 
-    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
-        for _ in 0..<200 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertTrue(condition(), description)
-    }
-
     private func addNote(_ session: ReviewSession, on line: String, kind: DiffLine.Kind = .added, text: String = "Why?") throws {
         session.beginNote(for: .lines([NoteFixture.id(line, kind, in: session.diff)]))
         let draft = try XCTUnwrap(session.composer)
@@ -1343,11 +1338,6 @@ final class ReviewNoteFocusHistoryTests: XCTestCase {
         HerdrStore.sessionRoot = savedRoot
         defaults?.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: root)
-    }
-
-    private func waitUntil(_ description: String, seconds: Double = 8, _ condition: () -> Bool) async {
-        for _ in 0..<Int(seconds * 100) where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertTrue(condition(), description)
     }
 
     func testTheSnapshotsFocusIsRecordedWhenItChangesAndNotWhenItRepeats() async {

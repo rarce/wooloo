@@ -649,11 +649,11 @@ final class AgentQuotaTests: XCTestCase {
         second.show(machine: nil, windowActive: true)
         first.requestEnable()
         first.accept(first.request!)
-        for _ in 0..<100 where !second.isEnabled { try? await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("the other window follows") { second.isEnabled }
         XCTAssertTrue(second.isEnabled, "The other window follows")
 
         second.turnOff()
-        for _ in 0..<100 where first.isEnabled { try? await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("the first window follows") { !first.isEnabled }
         XCTAssertFalse(first.isEnabled)
         XCTAssertFalse(monitors.inUse(nil), "No window polls")
         XCTAssertEqual(AgentQuotaConsent(stored: defaults.string(forKey: AgentQuotaConsent.storageKey)),
