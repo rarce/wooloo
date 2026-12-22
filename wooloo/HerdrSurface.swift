@@ -1301,6 +1301,8 @@ final class HerdrSurfaceStream: @unchecked Sendable {
                 }
                 if amount < 0 && errno == EINTR { continue }
                 guard amount < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) else {
+                    // `fail` keeps its error and then shuts the socket down: an end that came after the check above is not the peer's.
+                    try checkConnection()
                     throw SurfaceProtocolError.unexpectedEnd
                 }
                 try wait(fd: fd, events: Int16(POLLIN), until: deadline)
