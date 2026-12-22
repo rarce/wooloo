@@ -2913,10 +2913,10 @@ final class HeldTerminalInputs: @unchecked Sendable {
         lock.withLock { storedPanes[pane, default: .init(times: storedTimes)].refuse(.connection, at: Self.clock()) }
     }
 
-    /// What the window says of these terminals while there is no connection.
-    func messageWithoutConnection(in shown: Set<String>) -> String? {
+    /// What the window says of these terminals while no presentation shows them.
+    func message(in shown: Set<String>, connected: Bool) -> String? {
         lock.withLock {
-            shown.sorted().lazy.compactMap { self.storedPanes[$0]?.message(ready: false, connected: false) }.first
+            shown.sorted().lazy.compactMap { self.storedPanes[$0]?.message(ready: false, connected: connected) }.first
         }.map(CoreTerminalPresentation.text(of:))
     }
 

@@ -2083,6 +2083,7 @@ final class HerdrStoreCoreTests: XCTestCase {
             let paused = CoreTerminalPresentation.text(of: .pause(partSent: true, reason: .connection))
             await waitUntil("asks for a pause") { type("x"); return store.inputError == paused }
             XCTAssertFalse(said.contains("Herdr endpoint input failed"), "\(said)")
+            XCTAssertFalse(said.drop { $0 != notConnected }.contains(nil), "It says something until typing works: \(said)")
             await waitUntil("typing works again") {
                 store.inputError == CoreTerminalPresentation.text(of: .discarded(partSent: true, reason: .connection))
             }

@@ -1208,17 +1208,22 @@ final class HerdrStore: ObservableObject {
         surfaceSwitchTimeout = nil
     }
 
-    /// Without a connection there is no stream to ask, and what was typed is lost all the same.
-    private func publishInputError(otherwise other: String? = nil) {
+    /// Without a connection there is no stream to ask, and what was typed is lost all the same. A new stream does not know which terminals
+    /// the window shows until its first surface.
+    private func publishInputError(otherwise other: String? = nil, hasSurface: Bool? = nil) {
         var error = surfaceStream?.inputError
-        if backendKind == .core, let held = coreBackend?.heldInputs, surfaceStream == nil || !isConnected || !held.isConnected {
-            error = held.messageWithoutConnection(in: Set(selectedPanes.map(\.id) + [selectedPaneID].compactMap { $0 }))
+        if backendKind == .core, let held = coreBackend?.heldInputs {
+            let connected = surfaceStream != nil && isConnected && held.isConnected
+            if !connected || !(hasSurface ?? (surface != nil)) {
+                let shown = Set(selectedPanes.map(\.id) + [selectedPaneID].compactMap { $0 })
+                error = held.message(in: shown, connected: connected) ?? (connected ? error : nil)
+            }
         }
         setIfChanged(\.inputError, error ?? other)
     }
 
     private func setSurface(_ surface: HerdrSurface?) {
-        publishInputError()
+        publishInputError(hasSurface: surface != nil)
         if let boot = surface?.bootID {
             if backendKind == .tui, let lastBootID, lastBootID != boot {
                 actionEpoch = UUID()
