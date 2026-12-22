@@ -331,14 +331,14 @@ final class CrewHostsNoChangeTests: XCTestCase {
         let run = try run(project)
         _ = try run.start(run.plan())
         let listing = try FileManager.default.contentsOfDirectory(atPath: project.common).sorted()
-        XCTAssertEqual(CrewHostsStore.read(root: project.root, host: run.tools.host), CrewHosts())
+        XCTAssertEqual(try CrewHostsStore.readable(root: project.root, host: run.tools.host), CrewHosts())
         XCTAssertEqual(CrewHostsStore.read(path: project.hostsPath), CrewHosts())
         XCTAssertEqual(CrewHostsStore.load(path: project.hostsPath), .missing)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: project.common).sorted(), listing)
         XCTAssertFalse(FileManager.default.fileExists(atPath: project.hostsPath))
         // Through the project's own Git: the file written in the common directory is the one it reads.
         try placedFile().write(toFile: project.hostsPath, atomically: true, encoding: .utf8)
-        XCTAssertEqual(CrewHostsStore.read(root: project.root, host: run.tools.host).machine(of: "fx-dev"), "build-box")
+        XCTAssertEqual(try CrewHostsStore.readable(root: project.root, host: run.tools.host).machine(of: "fx-dev"), "build-box")
     }
 
     func testTheLaunchAsksCoreForALocalKeptShellAndNothingOfAMachine() throws {

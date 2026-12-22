@@ -3408,6 +3408,47 @@ extension CrewLauncherTests {
         }
     }
 
+    /// The hub is not the board's writer, which only the file says. Broken, the terminals with the mark are the hub, and the writer's is not; one with
+    /// no mark is known only from what was confirmed.
+    func testARevokeWithAHostsFileThatCannotBeReadEndsOnlyTheHubThatIsNotTheWriter() throws {
+        for (when, marked) in [("before it", true), ("before its preview", true), ("before it", false)] {
+            let what = "\(when), marked \(marked)"
+            let h = try remoteHarness()
+            h.core.update { $0.keepsFinished = true }
+            let manifest = h.root + "/.herdr/crew.toml"
+            try (try String(contentsOfFile: manifest, encoding: .utf8) + "\n[[roles]]\nname = \"fx-two\"\nprompt = \"Two.\"\n")
+                .write(toFile: manifest, atomically: true, encoding: .utf8)
+            edit(h, to: try CrewHosts(hub: "fx-two").placing(role: "fx-dev", on: "build-box", root: "/home/ci/wooloo").encode())
+            _ = try startRemote(h, try h.plan())
+            let writer = try XCTUnwrap(h.address("fx-lead")), hub = try XCTUnwrap(h.address("fx-two"))
+            if !marked { relabel(h, hub, ["crew.remote": ""]) }
+            if when == "before its preview" { edit(h, to: "{\"format\":") }
+            let revocation = try revocation(h)
+            XCTAssertEqual(revocation.hubs, [hub], what)
+            edit(h, to: "{\"format\":")
+            XCTAssertThrowsError(try revoke(h, confirmed: revocation.fingerprint), what) {
+                XCTAssertTrue($0.localizedDescription.hasPrefix("Revoked \(hub): "), "\(what): \($0.localizedDescription)")
+            }
+            XCTAssertNil(h.terminals().first { $0.address == hub }, what)
+            XCTAssertEqual(h.terminals().first { $0.address == writer }?.state, "live", what)
+        }
+    }
+
+    /// With the file broken nothing notes whose the role is, and its hub's record goes: the Revoke says which role no Bring Up will take over.
+    func testARevokeWithAHostsFileThatCannotBeReadNamesTheRoleThatNothingSaysTheSessionOf() throws {
+        for unsaid in [true, false] {
+            let h = try remoteStarted()
+            h.screen("fx-dev", Self.emptyPrompt)
+            if unsaid { relabel(h, "build-box/t2", Self.unsaid) }
+            let revocation = try revocation(h)
+            edit(h, to: "{\"format\":")
+            XCTAssertThrowsError(try revoke(h, confirmed: revocation.fingerprint)) {
+                XCTAssertEqual($0.localizedDescription.contains("Nothing on the terminal of fx-dev (build-box/t2) says which session started it. Unless "
+                    + "wooloo-crew-hosts.json does, Bring Up will leave it alone: close it on its machine first."), unsaid, $0.localizedDescription)
+            }
+        }
+    }
+
     /// A Revoke is there to cut access: it ends the hub it was confirmed for whenever the file broke, and starts nothing, since a role of a machine
     /// would start here. The next Bring Up, with the file fixed, does the rest.
     func testARevokeWithAHostsFileThatCannotBeReadEndsTheHubAndStartsNothing() throws {

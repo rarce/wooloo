@@ -95,7 +95,10 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    the machines can still reach the hub. **A hosts file that is there and cannot be read is not "no role on a machine"**: a plan and a start refuse (`CrewHostsStore.readable`), because
    a role of a machine would start on this Mac under the conversation that runs there. A Revoke still ends the hub that was confirmed (its fingerprint says apart what ends) and starts
    nothing: the lead's prompt says where the roles run, which is not known. The next Bring Up does the rest. The words advise to fix the file, and to move it aside only
-   if no role runs on another machine: a role on a machine that does not answer is in no list. What a machine's terminals say decides little: "What a machine's row counts for", below. A plan and its start both read the
+   if no role runs on another machine: a role on a machine that does not answer is in no list. When the hub is not the board's
+   writer only the file says so, so a Revoke without it ends the terminals with the hub's mark, and the writer's only when none has it; what was confirmed while the file could be read
+   comes first, also for a hub with no mark (`hubsWithoutTheFile`). Its answer names a role whose terminal says no session, since the hub's record that told whose it is goes with it.
+   What a machine's terminals say decides little: "What a machine's row counts for", below. A plan and its start both read the
    finished terminals on machines, or a role that was moved and closed would leave them unequal for good. What a stopped start says is up counts this session's roles on machines, each asked for by its address with a short limit; one that cannot be read is named as such. The other parts of 4.1 (machine line down, a hub that is a
    shell, the `wooloo-crew send` warning) stay in phase 4.
 3. **Revoke = replace the hub's terminals, then Bring Up.** `CrewLauncher.revoke(...)`: **sweep** (R5) every record on the hub's core that may hold
