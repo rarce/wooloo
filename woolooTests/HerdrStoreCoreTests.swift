@@ -1654,27 +1654,202 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertNil(store.inputError)
     }
 
-    func testDoublePaintFailureDiscardsFIFOAndIsVisibleOnLiveSurface() async throws {
+    /// A first picture, with the modes given before its end.
+    private func screen(_ modes: String = "") -> Data { Data("\u{18}\u{1b}[!p\(modes)\u{1b}[?9001l".utf8) }
+
+    /// What was typed, by the stream it went to.
+    private struct Typed { let channel: UInt32, text: String }
+    private func typed(_ server: FakeCoreServer) -> [Typed] {
+        server.recordedFrames().filter { $0.kind == .data }.map { Typed(channel: $0.channel, text: String(decoding: $0.payload, as: UTF8.self)) }
+    }
+
+    /// Starts a terminal whose pictures do not come by themselves, and waits for its second attach, which is made without history.
+    private func startWithoutScreen(limit: TimeInterval = CoreTerminalPresentation.heldInputLimit, typing: () -> Void = {}) async throws -> (FakeCoreServer, UInt32) {
+        core.initialPaint = nil
+        HerdrStore.makeCoreBackend = { [core] session, _ in
+            let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in core!.connect() })
+            backend.heldInputLimit = limit
+            return backend
+        }
+        await startTerminal()
+        typing()
+        await waitUntil("second stream") { attachedServer().map { server, _ in core.lock.withLock { server.attachChannels.count } } == 2 }
+        XCTAssertEqual(core.callsTo("terminal.attach").last?.params["history"] as? Int, 0)
+        return try XCTUnwrap(attachedServer())
+    }
+
+    /// Being late is not failing (#559): however late the picture is, within the limit, what was typed goes once, in order and with its modes.
+    func testWhatIsTypedArrivesOnceAndInOrderWhenBothPicturesAreLate() async throws {
+        for delay in [0.25, 0.5, 2] {
+            try await tearDown()
+            try await setUp()
+            let (server, second) = try await startWithoutScreen {
+                store.sendPaste("one", to: "t1")
+                store.sendText("two", to: "t1")
+            }
+            try await Task.sleep(for: .seconds(delay))
+            await waitUntil("says that it waits") { store.inputError == CoreTerminalPresentation.waitingForScreen }
+            store.sendKey("enter", to: "t1")
+            XCTAssertEqual(store.inputError, CoreTerminalPresentation.waitingForScreen)
+            XCTAssertTrue(typed(server).isEmpty)
+            server.send(screen("\u{1b}[?2004h"), on: second)
+            await waitUntil("typed text sent") { typed(server).count == 3 }
+            await waitUntil("nothing to say") { store.inputError == nil }
+            store.sendText("three", to: "t1")
+            await waitUntil("typing works") { typed(server).count == 4 }
+            XCTAssertEqual(typed(server).map(\.text), ["\u{1b}[200~one\u{1b}[201~", "two", "\r", "three"])
+            XCTAssertEqual(Set(typed(server).map(\.channel)), [second])
+            XCTAssertEqual(core.callsTo("terminal.attach").count, 2)
+        }
+    }
+
+    /// All or nothing: after the limit the rest of a command is refused, so it can't arrive without its beginning, until the picture comes.
+    func testTextThatWaitedTooLongIsDroppedWithAllThatFollowsUntilThePictureComes() async throws {
+        let (server, second) = try await startWithoutScreen(limit: 0.8) {
+            store.sendPaste("rm -r ", to: "t1")
+            store.sendText("build", to: "t1")
+        }
+        await waitUntil("dropped") { store.inputError == CoreTerminalPresentation.droppedForScreen }
+        XCTAssertTrue(store.showsLiveSurface)
+        store.sendText("/old", to: "t1")
+        store.sendKey("enter", to: "t1")
+        XCTAssertEqual(store.inputError, CoreTerminalPresentation.droppedForScreen)
+        server.send(screen(), on: second)
+        await waitUntil("the message goes away by itself") { store.inputError == nil }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(typed(server).isEmpty)
+        store.sendText("after", to: "t1")
+        await waitUntil("typing works") { !typed(server).isEmpty }
+        XCTAssertEqual(typed(server).map(\.text), ["after"])
+        XCTAssertEqual(core.callsTo("terminal.attach").count, 2)
+    }
+
+    /// The focus goes and comes back after the drop: the new attach has no picture either, so the rest of the command is still refused.
+    func testANewAttachDoesNotTakeTheRestOfADroppedCommand() async throws {
+        let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        let (server, _) = try await startWithoutScreen(limit: 0.8) { store.sendText("rm -r build", to: "t1") }
+        await waitUntil("dropped") { store.inputError == CoreTerminalPresentation.droppedForScreen }
+        let attaches = core.callsTo("terminal.attach").count
+        store.updateTerminalHost(theme: theme, focused: false)
+        store.updateTerminalHost(theme: theme, focused: true)
+        await waitUntil("attached again") { core.callsTo("terminal.attach").count > attaches }
+        store.sendText("/old", to: "t1")
+        store.sendKey("enter", to: "t1")
+        // Whichever stream is current by now, a picture on it ends the wait.
+        await waitUntil("typing works") {
+            if let (server, channel) = attachedServer() { server.send(screen(), on: channel) }
+            store.sendText("after", to: "t1")
+            return !typed(server).isEmpty
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(Set(typed(server).map(\.text)), ["after"])
+        XCTAssertNil(store.inputError)
+    }
+
+    /// A picture that is only late says nothing until someone types.
+    func testALatePictureSaysNothingWhileNobodyTypes() async throws {
+        let (server, second) = try await startWithoutScreen(limit: 1)
+        try await Task.sleep(for: .milliseconds(1200))
+        XCTAssertNil(store.inputError)
+        store.sendText("x", to: "t1")
+        XCTAssertEqual(store.inputError, CoreTerminalPresentation.waitingForScreen, "The limit counts from the first key that waits")
+        server.send(screen(), on: second)
+        await waitUntil("sent") { typed(server).map(\.text) == ["x"] }
+        await waitUntil("nothing to say") { store.inputError == nil }
+    }
+
+    /// Keys, pastes and clicks are encoded with the modes of the picture that comes, not with those of a stream before it, and keep their order.
+    func testWhatWaitsIsEncodedWithTheModesOfThePictureThatComes() async throws {
         core.initialPaint = nil
         await startTerminal()
-        store.sendPaste("never", to: "t1")
-        store.sendKey("enter", to: "t1")
-        await waitUntil("visible error") { store.inputError != nil }
-        XCTAssertTrue(store.showsLiveSurface)
-        let (server, channel) = try XCTUnwrap(attachedServer())
-        server.send(Data("\u{18}\u{1b}[!p\u{1b}[?9001h".utf8), on: channel)
-        store.sendText("also discarded", to: "t1")
-        try await Task.sleep(for: .milliseconds(80))
-        XCTAssertFalse(server.recordedFrames().contains { $0.kind == .data })
-        XCTAssertNotNil(store.inputError)
-        XCTAssertEqual(core.callsTo("terminal.attach").count, 2)
+        let (server, _) = try XCTUnwrap(attachedServer())
+        let first = try XCTUnwrap(core.lock.withLock { server.attachChannels.first })
+        // The first stream says part of its picture, with other modes, and never ends it.
+        server.send(Data("\u{18}\u{1b}[!p\u{1b}[?2004h".utf8), on: first)
+        store.sendPaste("p", to: "t1")
+        store.sendKey("up", to: "t1")
+        await waitUntil("second stream") { core.lock.withLock { server.attachChannels.count } == 2 }
+        let second = try XCTUnwrap(core.lock.withLock { server.attachChannels.last })
+        // Its picture comes in two parts: the program reports the mouse, but its application cursor keys come later.
+        server.send(Data("\u{18}\u{1b}[!p\u{1b}[?1000h\u{1b}[?1006h".utf8), on: second)
+        try await Task.sleep(for: .milliseconds(300))
+        store.sendMouse(HerdrMouseEvent(kind: .down(0), column: 2, row: 1, modifiers: 0, lines: 1), to: "t1")
+        store.sendText("z", to: "t1")
+        XCTAssertTrue(typed(server).isEmpty, "The click does not overtake what was typed")
+        server.send(Data("\u{1b}[?1h\u{1b}[?9001l".utf8), on: second)
+        await waitUntil("all sent") { typed(server).count == 4 }
+        XCTAssertEqual(typed(server).map(\.text), ["p", "\u{1b}OA", "\u{1b}[<0;3;2M", "z"])
+    }
+
+    /// What waits belongs to its terminal: another tab never gets it, and it goes when its own tab is shown again.
+    func testTextWaitingForALatePictureNeverGoesToAnotherTab() async throws {
+        core.terminals += [CoreTerminal(address: "t2", cols: 120, rows: 40)]
+        let whole = screen()
+        core.initialPaintForAttach = { $0["terminal"] as? String == "t2" ? whole : nil }
+        let (server, second) = try await startWithoutScreen { store.sendText("for A", to: "t1") }
+        await waitUntil("says that it waits") { store.inputError == CoreTerminalPresentation.waitingForScreen }
+        store.select(tabID: "tab-t2")
+        await waitUntil("B shown") { store.surface?.paneIDs == ["t2"] }
+        store.sendText("for B", to: "t2")
+        await waitUntil("B typed") { typed(server).map(\.text) == ["for B"] }
+        XCTAssertNil(store.inputError)
+        // A picture on the stream that was closed counts for nobody.
+        server.send(whole, on: second)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(typed(server).map(\.text), ["for B"])
+        core.update { $0.initialPaintForAttach = { _ in whole } }
+        store.select(tabID: "tab-t1")
+        await waitUntil("A typed") { typed(server).count == 2 }
+        XCTAssertEqual(typed(server).map(\.text), ["for B", "for A"])
+        XCTAssertEqual(Set(typed(server).map(\.channel)).count, 2)
+    }
+
+    /// The focus goes and comes back while text waits: the stream that replaces the late one gets it, once.
+    func testTextWaitingForALatePictureGoesOnceToTheStreamThatReplacesIt() async throws {
+        let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        let (server, second) = try await startWithoutScreen { store.sendText("typed", to: "t1") }
+        await waitUntil("says that it waits") { store.inputError == CoreTerminalPresentation.waitingForScreen }
+        let whole = screen()
+        core.update { $0.initialPaintForAttach = { _ in whole } }
+        store.updateTerminalHost(theme: theme, focused: false)
+        store.updateTerminalHost(theme: theme, focused: true)
+        await waitUntil("sent") { !typed(server).isEmpty }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(typed(server).map(\.text), ["typed"])
+        XCTAssertNotEqual(typed(server).first?.channel, second)
+        await waitUntil("nothing to say") { store.inputError == nil }
+    }
+
+    /// A terminal whose program changed, or a connection that ended, drops what waits.
+    func testTextWaitingForALatePictureIsDroppedWithItsProgramOrItsConnection() async throws {
+        for reconnects in [false, true] {
+            try await tearDown()
+            try await setUp()
+            let (server, second) = try await startWithoutScreen { store.sendText("old", to: "t1") }
+            await waitUntil("says that it waits") { store.inputError == CoreTerminalPresentation.waitingForScreen }
+            let whole = screen()
+            core.update { $0.initialPaintForAttach = { _ in whole } }
+            if reconnects {
+                server.close()
+                await waitUntil("connected again") { core.connections.contains { other in other !== server && core.lock.withLock { !other.attachChannels.isEmpty } } }
+            } else {
+                server.emit(type: "restarted", terminal: "t1")
+                await waitUntil("nothing waits") { store.inputError == nil }
+                server.send(whole, on: second)
+            }
+            await waitUntil("typing works") {
+                store.sendText("new", to: "t1")
+                return core.connections.contains { !typed($0).isEmpty }
+            }
+            XCTAssertEqual(Set(core.connections.flatMap { typed($0).map(\.text) }), ["new"], reconnects ? "reconnected" : "restarted")
+        }
     }
 
     func testIsolated9001DoesNotReleasePasteWithoutPreamble() async throws {
         core.initialPaint = Data("\u{1b}[?9001h".utf8)
         await startTerminal()
         store.sendPaste("never", to: "t1")
-        await waitUntil("paint aborted") { store.inputError != nil }
+        await waitUntil("the picture is not complete") { store.inputError == CoreTerminalPresentation.waitingForScreen }
         XCTAssertFalse(core.connections.contains { $0.recordedFrames().contains { $0.kind == .data } })
     }
 
