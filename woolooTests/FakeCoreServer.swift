@@ -36,6 +36,8 @@ final class FakeCore: @unchecked Sendable {
     var holdReplyIf: ((Call) -> Bool)?
     /// Like `holdReplyIf`, for a reply on one connection only. Called under the core's lock.
     var holdReplyOnIf: ((FakeCoreServer, Call) -> Bool)?
+    /// Calls that are carried out, but whose reply is over the limit of a frame (`CoreFrame.maximumPayload`): the client ends the connection.
+    var repliesTooLarge: ((Call) -> Bool)?
     /// Facts `CoreTerminal` does not model, by address, merged into `terminal.get` and
     /// `terminal.list` answers: `pid`, `foreground` (`pid`, `argv`, `cwd`), `status`, `status_ms`.
     var facts: [String: [String: Any]] = [:]
@@ -714,6 +716,11 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
         let reply: [String: Any] = result.map { ["jsonrpc": "2.0", "id": request["id"] ?? 0, "result": $0] }
             ?? ["jsonrpc": "2.0", "id": request["id"] ?? 0,
                 "error": ["code": -32000, "message": core.errorMessage ?? "refused \(method)", "data": ["kind": errorKind]]]
+        if result != nil, core.repliesTooLarge?(FakeCore.Call(method: method, params: params)) == true {
+            closed = true
+            available.signal()
+            return
+        }
         var frame = CoreFrame(channel: 0, kind: .data, payload: try JSONSerialization.data(withJSONObject: reply)).encoded()
         if method == "terminal.attach", let channel = (result as? [String: Any])?["channel"] as? UInt32 {
             let paint = core.initialPaintForAttach.map { $0(params) } ?? core.initialPaint

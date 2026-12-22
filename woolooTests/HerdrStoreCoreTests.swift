@@ -272,6 +272,11 @@ final class HerdrStoreCoreTests: XCTestCase {
     /// watches. A window coming back to the front sends its size again.
     func testABackgroundWindowDoesNotSizeTheTerminal() async throws {
         let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        // The third attach is the first active one at 50 columns: its picture says that its stream is installed.
+        core.initialPaintForAttach = { params in
+            let isThird = params["observe"] as? Bool == false && params["cols"] as? Int == 50
+            return Data(("\u{18}\u{1b}[!p" + (isThird ? "THIRD" : "") + "\u{1b}[?9001l").utf8)
+        }
         store.requiresSurfaceForInput = true
         store.updateTerminalHost(theme: theme, focused: true)
         store.connect(toCore: "wooloo-ui-test")
@@ -314,6 +319,9 @@ final class HerdrStoreCoreTests: XCTestCase {
 
         // Returning to the key window always takes an authoritative fresh paint.
         let current = try XCTUnwrap(core.lock.withLock { server.attachChannels.last })
+        // The fake counts that attach when it reads the request. Until its stream is installed, a focus that goes and comes back is served by it
+        // (`testAFocusThatGoesAndComesBackDuringAnAttachIsServedByIt`), and a size that changes makes the app ask again. So wait for its picture.
+        await waitUntil("active stream shown") { store.surface.map { $0.cells.row(0).prefix(5).map(\.symbol).joined() } == "THIRD" }
         store.updateTerminalHost(theme: theme, focused: false)
         store.updateTerminalHost(theme: theme, focused: true)
         await waitUntil("authoritative attach") { core.callsTo("terminal.attach").count == 4 }
@@ -326,6 +334,35 @@ final class HerdrStoreCoreTests: XCTestCase {
         await waitUntil("input on fresh stream") {
             server.recordedFrames().contains { $0.channel != current && $0.kind == .data && $0.payload == Data("fresh".utf8) }
         }
+    }
+
+    /// The focus goes and comes back while the core has not answered the attach that its first return asked for: that stream, whose picture was asked
+    /// for a moment before, takes the size again and the typing, and no other attach is made.
+    func testAFocusThatGoesAndComesBackDuringAnAttachIsServedByIt() async throws {
+        let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        core.initialPaintForAttach = { params in
+            Data(("\u{18}\u{1b}[!p" + (params["observe"] as? Bool == false ? "ACTIVE" : "") + "\u{1b}[?9001l").utf8)
+        }
+        core.update { $0.holdReplyIf = { $0.method == "terminal.attach" && $0.params["observe"] as? Bool == false } }
+        await startTerminal(focused: false)
+        let (server, watching) = try XCTUnwrap(attachedServer())
+        store.updateTerminalHost(theme: theme, focused: true)
+        await waitUntil("active attach asked for") { core.callsTo("terminal.attach").count == 2 }
+        let active = try XCTUnwrap(core.lock.withLock { server.attachChannels.last })
+        store.updateTerminalHost(theme: theme, focused: false)
+        store.updateTerminalHost(theme: theme, focused: true)
+        core.update { $0.holdReplyIf = nil }
+        server.releaseReplies()
+        await waitUntil("sized again") { server.recordedFrames().contains { $0.channel == active && $0.kind == .resize } }
+        await waitUntil("its picture") { store.surface.map { $0.cells.row(0).prefix(6).map(\.symbol).joined() } == "ACTIVE" }
+        store.sendText("typed", to: "t1")
+        await waitUntil("input") { server.recordedFrames().contains { $0.kind == .data && $0.payload == Data("typed".utf8) } }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let frames = server.recordedFrames()
+        XCTAssertEqual(frames.filter { $0.kind == .data && $0.payload == Data("typed".utf8) }.map(\.channel), [active])
+        XCTAssertTrue(frames.contains { $0.channel == watching && $0.kind == .close })
+        XCTAssertFalse(frames.contains { $0.channel == active && $0.kind == .close })
+        XCTAssertEqual(core.callsTo("terminal.attach").count, 2)
     }
 
     /// A background window's active stream hears of no other size: when Core reports that

@@ -36,6 +36,8 @@ extension CrewLauncher {
         var restarting = false
         /// The role is the hub of roles on machines: it is not exited while a Revoke runs.
         var restartsHub = false
+        /// The start that a Revoke makes once it is over.
+        var followsRevoke = false
 
         init(manifest: CrewManifest, root: String, crew: String, place: String, space: String, connection: CoreConnection,
              hc: String, session: String, tools: Tools, commonDirectory: String, cancellation: ProcessCancellation?) {
@@ -600,7 +602,7 @@ extension CrewLauncher {
             if let outcome = said(verdict) { return outcome }
             guard case .ready(let sendIf) = verdict else { return .leftAlone("not ready") }
             try checkCancelled()
-            if restartsHub, CrewRevokeLock.isTaken(in: commonDirectory) { return .leftAlone("a Revoke is running") }
+            if restartsHub, CrewRevokeLock.isTaken(in: commonDirectory) { return .leftAlone("a Revoke is running, or another program holds \(CrewRevokeLock.fileName)") }
             var parameters: [String: Any] = ["terminal": pane, "text": CrewRestart.exitText]
             if let sendIf { parameters["if"] = sendIf }
             do {
@@ -1023,7 +1025,7 @@ extension CrewLauncher.Run {
     /// once, before `/exit` (`exitClaude`): after it the lead would only be left stopped.
     func checkNoRevoke() throws {
         guard !restarting, !remote.hosts.isEmpty, CrewRevokeLock.isTaken(in: commonDirectory) else { return }
-        throw CrewLauncher.Failure(CrewRevokeLock.stopped)
+        throw CrewLauncher.Failure(CrewRevokeLock.stopped(in: commonDirectory, afterRevoke: followsRevoke))
     }
 
     /// Ends a remote role's terminal whose hub is gone, so that the same plan makes it again: what runs there is read again first

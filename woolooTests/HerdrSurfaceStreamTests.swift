@@ -382,7 +382,7 @@ final class HerdrSurfaceStreamTests: XCTestCase {
             run.ready.isInverted = true
             wait(for: [run.finished], timeout: 2)
             wait(for: [run.ready], timeout: 0.01)
-            XCTAssertTrue(String(describing: run.error()).contains("handshake"))
+            XCTAssertTrue(String(describing: run.error()).contains("handshake"), String(describing: run.error()))
             XCTAssertFalse(stream.isReady)
             stream.cancel()
         }
@@ -398,7 +398,7 @@ final class HerdrSurfaceStreamTests: XCTestCase {
             if header { endpoint.sendPartialHeader() }
             else { endpoint.send(Data([20]), length: 200) }
             wait(for: [run.finished], timeout: 2)
-            XCTAssertTrue(String(describing: run.error()).contains("frame"))
+            XCTAssertTrue(String(describing: run.error()).contains("frame"), String(describing: run.error()))
             XCTAssertFalse(stream.isReady)
         }
     }
@@ -435,7 +435,7 @@ final class HerdrSurfaceStreamTests: XCTestCase {
             let stream = HerdrSurfaceStream(timeouts: shortTimeouts)
             let run = start(stream, path: endpoint.path)
             wait(for: [run.ready, run.finished], timeout: 3)
-            XCTAssertTrue(String(describing: run.error()).contains("health reply"))
+            XCTAssertTrue(String(describing: run.error()).contains("health reply"), String(describing: run.error()))
             XCTAssertFalse(stream.isReady)
         }
     }
@@ -466,7 +466,7 @@ final class HerdrSurfaceStreamTests: XCTestCase {
         wait(for: [run.ready], timeout: 3)
         XCTAssertTrue(stream.sendInput(.paste(String(repeating: "x", count: 8 * 1024 * 1024)), to: "w1:p1"))
         wait(for: [run.finished], timeout: 2)
-        XCTAssertTrue(String(describing: run.error()).contains("write"))
+        XCTAssertTrue(String(describing: run.error()).contains("write"), String(describing: run.error()))
         XCTAssertFalse(stream.isReady)
     }
 
