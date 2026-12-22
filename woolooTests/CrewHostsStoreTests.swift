@@ -76,6 +76,26 @@ final class CrewHostsStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory + "/" + CrewHosts.file), "a crew with no remote role has no file")
     }
 
+    func testTheSendLockOfARoleGoesWithItsPlacementUnlessASendHoldsIt() throws {
+        let directory = try common()
+        func lockFiles() throws -> [String] { try names(directory).filter { $0.hasPrefix("wooloo-crew-send-") } }
+        try CrewHostsStore.update(commonDirectory: directory) { try $0.placing(role: "dev-2", on: "build-box", root: "/srv/a").placing(role: "qa", on: "other-box", root: "/srv/a") }
+        XCTAssertEqual(try lockFiles(), [], "only a send makes one")
+        for role in ["dev-2", "qa"] { try CrewSendLock(commonDirectory: directory, role: role, wait: 0).release() }
+        XCTAssertEqual(try lockFiles().count, 2)
+        // A role that moves keeps its lock.
+        try CrewHostsStore.update(commonDirectory: directory) { try $0.removing(machine: "build-box").placing(role: "dev-2", on: "third-box", root: "/srv/a") }
+        XCTAssertEqual(try lockFiles().count, 2)
+        try CrewHostsStore.update(commonDirectory: directory) { $0.removing(role: "dev-2") }
+        XCTAssertEqual(try lockFiles(), ["wooloo-crew-send-qa.lock"])
+        let send = try CrewSendLock(commonDirectory: directory, role: "qa", wait: 0)
+        defer { send.release() }
+        let started = Date()
+        try CrewHostsStore.update(commonDirectory: directory) { $0.removing(role: "qa") }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2, "a save waits for no send")
+        XCTAssertEqual(try lockFiles(), ["wooloo-crew-send-qa.lock"], "it is held: it stays")
+    }
+
     func testAHubWithNoPlacementIsKeptSinceItIsAChoice() throws {
         let directory = try common()
         try CrewHostsStore.update(commonDirectory: directory) { var next = $0; next.hub = "lead"; return next }

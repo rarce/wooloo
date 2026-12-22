@@ -850,21 +850,273 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         return free
     }
 
-    func testTheProjectsLockIsNotHeldWhileAMachineIsAskedUnlessSomethingMayBeTyped() throws {
+    func testTheProjectsLockIsNotHeldWhileAMachineIsAsked() throws {
         core.update { $0.slowMachines = ["build-box"] }
         XCTAssertEqual(lockIsFree { run(["peer", "fx-dev"]) }, [true])
         XCTAssertEqual(lockIsFree { send() }, [true], "it is refused whatever the machine says")
         XCTAssertEqual(lockIsFree { whois("build-box") }, [true])
         try moveClaimHere()
         XCTAssertEqual(lockIsFree { run(["peer", "fx-dev"]) }, [true])
-        XCTAssertEqual(lockIsFree { send(token: "bbbbbbbbbbbbbbbb:\(devSession)") }, [false], "it is typed if the machine says that the role is not there")
+        XCTAssertEqual(lockIsFree { send(token: "bbbbbbbbbbbbbbbb:\(devSession)") }, [true], "it is taken again if the machine says that the role is not there")
         // The list alone takes 3 s with a machine that hangs.
         XCTAssertEqual(lockIsFree("terminal.list") { run(["peer", "fx-dev"]) }, [true])
         XCTAssertEqual(lockIsFree("terminal.list") { whois("build-box") }, [true])
-        XCTAssertEqual(lockIsFree("terminal.list") { send() }, [false])
+        XCTAssertEqual(lockIsFree("terminal.list") { send() }, [true])
         XCTAssertEqual(lockIsFree("terminal.send") { send("fx-qa", token: "cccccccccccccccc:\(qaSession)") }, [false], "between local roles it is held")
         try FileManager.default.removeItem(atPath: repo + "/.git/" + CrewHosts.file)
         XCTAssertEqual(lockIsFree("terminal.list") { run(["peer", "fx-qa"]) }, [false], "a crew with no placed role is as it was")
+    }
+
+    // MARK: 4.1g The delivery path to a role on a machine
+
+    private var git: String { repo + "/.git" }
+    private var locks: URL { URL(fileURLWithPath: git + "/wooloo-crew-send-fx-dev.lock") }
+    /// The open messages, read without the lock: the helper holds it.
+    private var notes: [CrewSendLock.Note] {
+        (try? Data(contentsOf: locks)).flatMap { try? JSONDecoder().decode([CrewSendLock.Note].self, from: $0) } ?? []
+    }
+    private var reservations: [CrewSendRecord.Sent] {
+        (try? Data(contentsOf: URL(fileURLWithPath: git + "/" + CrewSendRecord.fileName))).flatMap { try? JSONDecoder().decode([CrewSendRecord.Sent].self, from: $0) } ?? []
+    }
+
+    private func isFree(_ take: () throws -> Void) -> Bool { (try? take()) != nil }
+    private var projectIsFree: Bool { isFree { try CrewProjectLock(commonDirectory: git, wait: 0).release() } }
+    private var roleIsFree: Bool { isFree { try CrewSendLock(commonDirectory: git, role: "fx-dev", wait: 0).release() } }
+    private var recordIsFree: Bool { isFree { try CrewProjectLock(commonDirectory: git, fileName: CrewSendRecord.fileName, wait: 0).release() } }
+
+    /// A command of another process: it runs on its own thread, and the closure waits for its output.
+    private func start(_ arguments: [String], body: String, _ change: (inout CrewMessaging) -> Void = { _ in }) -> () -> CrewMessaging.Output {
+        stdin = Data(body.utf8)
+        var messaging = messaging
+        messaging.sleep = { _ in }
+        change(&messaging)
+        let command = messaging, all = ["--root", repo] + arguments
+        let done = DispatchSemaphore(value: 0)
+        let output = Box<CrewMessaging.Output?>(nil)
+        Thread { output.value = command.run(all); done.signal() }.start()
+        return {
+            XCTAssertEqual(done.wait(timeout: .now() + 20), .success)
+            return output.value ?? .init(status: -1)
+        }
+    }
+
+    private final class Box<Value>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var held: Value
+        var value: Value { get { lock.withLock { held } } set { lock.withLock { held = newValue } } }
+        init(_ value: Value) { held = value }
+    }
+
+    /// A send to fx-dev that core holds for `seconds`, once it has left; core then types it, or `cancels` it.
+    private func heldSend(_ body: String = "First.", seconds: TimeInterval = 1, cancels: Bool = false) throws -> () -> CrewMessaging.Output {
+        _ = run(["peer", "fx-qa"])
+        core.update { $0.holdsSends = true; $0.cancellation = cancels ? .cancelsTheSend : .letsTheSendFinish }
+        let end = start(["send", "fx-dev", devToken], body: body) { $0.sendTimeout = seconds; $0.sendGrace = 1 }
+        let deadline = Date().addingTimeInterval(10)
+        while notes.isEmpty && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        XCTAssertFalse(notes.isEmpty, "the message is noted before it leaves")
+        // The note is written right before the call.
+        Thread.sleep(forTimeInterval: 0.1)
+        core.update { $0.holdsSends = false }
+        return end
+    }
+
+    func testASendToAMachineHoldsOnlyItsRolesLock() throws {
+        let first = try heldSend()
+        XCTAssertTrue(projectIsFree)
+        XCTAssertTrue(recordIsFree)
+        XCTAssertFalse(roleIsFree)
+        XCTAssertEqual(notes, [.init(id: "0badf00d", machine: "build-box", terminal: "build-box/t2", at: 1_800_000_000)])
+        XCTAssertEqual(reservations.map(\.to), [devToken], "reserved before it leaves")
+        // The rest of the crew goes on meanwhile.
+        XCTAssertEqual(run(["peer", "fx-dev"]).status, 0)
+        XCTAssertEqual(send("fx-qa", token: "cccccccccccccccc:\(qaSession)").status, 0)
+        XCTAssertEqual(refusedStatus(first()), "submitted")
+        XCTAssertTrue(roleIsFree)
+        XCTAssertEqual(notes, [], "the outcome is known")
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: locks.path)[.posixPermissions] as? Int, 0o600)
+    }
+
+    func testTheSecondOfTwoSendsToARoleWaitsAndReadsWhatTheRoleDoesThen() throws {
+        let first = try heldSend()
+        let second = start(["send", "fx-dev", devToken], body: "Second.")
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertEqual(typed.count, 0)
+        // The first message made it ask the person something.
+        core.update { $0.facts["build-box/t2"]?["status"] = ["app": "claude-code", "state": "blocked"] }
+        let refused = second()
+        XCTAssertEqual(first().status, 1, "core refuses a blocked program")
+        XCTAssertEqual(detail(refused), "wooloo-crew: fx-dev is awaiting a user decision; nothing was sent")
+        XCTAssertEqual(reservations, [], "neither was typed")
+        core.update { $0.facts["build-box/t2"]?["status"] = ["app": "claude-code", "state": "idle"] }
+
+        let third = try heldSend("Third.")
+        let late = start(["send", "fx-dev", devToken], body: "Fourth.") { $0.lockWait = 0.3 }
+        XCTAssertEqual(detail(late()), "wooloo-crew: Another message to fx-dev is still being sent; nothing was sent")
+        XCTAssertEqual(refusedStatus(third()), "submitted")
+        XCTAssertEqual(typed.count, 1)
+
+        let same = try heldSend("Fifth."), again = start(["send", "fx-dev", devToken], body: "Fifth.")
+        XCTAssertEqual(refusedStatus(same()), "submitted")
+        XCTAssertEqual(refusedStatus(again()), "rateLimited")
+        XCTAssertEqual(typed.count, 2)
+    }
+
+    func testARoleThatMovesDuringASendKeepsItsLock() throws {
+        let first = try heldSend()
+        // Moved to other-box, where a start has made its new terminal.
+        core.update { $0.machines.append(["name": "other-box", "state": "connected", "version": "0.1.23"]) }
+        core.update { fake in
+            guard let old = fake.terminals.first(where: { $0.address == "build-box/t2" }) else { return }
+            fake.terminals.append(CoreTerminal(address: "other-box/t2", cwd: old.cwd, labels: old.labels))
+            fake.facts["other-box/t2"] = fake.facts["build-box/t2"]
+        }
+        try declare(machine: "other-box")
+        let second = start(["send", "fx-dev", "other-box:bbbbbbbbbbbbbbbb:\(devSession)"], body: "Second.") { $0.lockWait = 0.4 }
+        XCTAssertEqual(detail(second()), "wooloo-crew: Another message to fx-dev is still being sent; nothing was sent")
+        XCTAssertEqual(refusedStatus(first()), "submitted")
+        XCTAssertEqual(send(token: "other-box:bbbbbbbbbbbbbbbb:\(devSession)").status, 0)
+        XCTAssertEqual(core.sent["other-box/t2"]?.count, 1)
+    }
+
+    func testARoleThatComesBackToThisMacDuringASendIsAnotherTerminal() throws {
+        let first = try heldSend()
+        try FileManager.default.removeItem(atPath: git + "/" + CrewHosts.file)
+        try addClaimant("t4", like: "build-box/t2")
+        let local = send(token: "bbbbbbbbbbbbbbbb:\(devSession)")
+        XCTAssertEqual(local.status, 0, detail(local))
+        XCTAssertEqual(core.sent["t4"]?.count, 1, "the new message goes to the new terminal, and waits for nothing")
+        XCTAssertEqual(refusedStatus(first()), "submitted")
+        XCTAssertEqual(typed.count, 1, "and the open one to the terminal it was for")
+    }
+
+    func testAChangeWhileTheRolesLockIsWaitedForIsJudgedByWhatItTouches() throws {
+        func duringTheWait(_ change: () throws -> Void) throws -> CrewMessaging.Output {
+            startOver()
+            let held = try CrewSendLock(commonDirectory: git, role: "fx-dev", wait: 1)
+            let waiting = start(["send", "fx-dev", devToken], body: "Look at this.")
+            while core.callsTo("terminal.list").isEmpty { Thread.sleep(forTimeInterval: 0.02) }
+            Thread.sleep(forTimeInterval: 0.2)
+            XCTAssertTrue(projectIsFree, "nobody waits for a role's lock while holding the project's")
+            try change()
+            held.release()
+            return waiting()
+        }
+        let path = repo + "/.herdr/crew.toml"
+        let manifest = try String(contentsOfFile: path, encoding: .utf8)
+        func assertChanged(_ why: String, _ change: () throws -> Void) throws {
+            XCTAssertEqual(detail(try duringTheWait(change)), "wooloo-crew: The crew changed meanwhile; discover fx-dev again", why)
+            XCTAssertEqual(typed.count, 0, why)
+            XCTAssertEqual(reservations, [], why)
+            try manifest.write(toFile: path, atomically: true, encoding: .utf8)
+            try declare()
+        }
+        let unrelated = try duringTheWait {
+            try manifest.replacingOccurrences(of: "a tester", with: "a careful tester").write(toFile: path, atomically: true, encoding: .utf8)
+            let hosts = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: self.root).placing(role: "fx-other", on: "third-box", root: "/srv/x")
+            try hosts.encode().write(toFile: self.git + "/" + CrewHosts.file, atomically: true, encoding: .utf8)
+        }
+        XCTAssertEqual(unrelated.status, 0, detail(unrelated))
+        try assertChanged("moved") { try self.declare(machine: "other-box") }
+        try assertChanged("another root") {
+            let hosts = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/srv/x")
+            try hosts.encode().write(toFile: self.git + "/" + CrewHosts.file, atomically: true, encoding: .utf8)
+        }
+        try assertChanged("the hub is another role") {
+            var hosts = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: self.root)
+            hosts.hub = "fx-qa"
+            try hosts.encode().write(toFile: self.git + "/" + CrewHosts.file, atomically: true, encoding: .utf8)
+        }
+        try assertChanged("a second claim of the role") { try self.addClaimant("t4", like: "build-box/t2") }
+        core.update { $0.terminals.removeAll { $0.address == "t4" } }
+        try assertChanged("the sender was replaced") {
+            self.core.update { fake in
+                let at = fake.terminals.firstIndex { $0.address == "t1" }!
+                let old = fake.terminals[at]
+                fake.terminals[at] = CoreTerminal(address: old.address, cwd: old.cwd, labels: old.labels.merging(["crew.core": "dddddddddddddddd"]) { $1 })
+            }
+        }
+    }
+
+    func testAHelperThatDiedBlocksNothingAndSaysNothing() throws {
+        // What it leaves: its reservation and its note. The system let its locks go.
+        let dead = CrewSendRecord.Sent(from: "aaaaaaaaaaaaaaaa:\(leadSession)", to: devToken, body: CrewRoot.fnv64("First.".utf8), at: 1_799_999_990)
+        try JSONEncoder().encode([dead]).write(to: URL(fileURLWithPath: git + "/" + CrewSendRecord.fileName))
+        let lock = try CrewSendLock(commonDirectory: git, role: "fx-dev", wait: 1)
+        try lock.open(.init(id: "00000001", machine: "build-box", terminal: "build-box/t2", at: 1_799_999_990))
+        lock.release()
+        XCTAssertEqual(refusedStatus(run(["send", "fx-dev", devToken], body: "First.")), "rateLimited", "it may have been typed")
+        XCTAssertEqual(run(["send", "fx-dev", devToken], body: "Second.").status, 0)
+        XCTAssertEqual(notes.map(\.id), ["00000001"], "what became of the dead one is still not known")
+        // Ten minutes later it says nothing useful.
+        let again = try CrewSendLock(commonDirectory: git, role: "fx-dev", wait: 1)
+        try again.write([.init(id: "00000001", machine: "build-box", terminal: "build-box/t2", at: 1_799_999_400)])
+        again.release()
+        XCTAssertEqual(run(["send", "fx-dev", devToken], body: "Third.").status, 0)
+        XCTAssertEqual(notes, [])
+    }
+
+    func testADefiniteRefusalTakesBackItsOwnReservationOnly() throws {
+        let first = try heldSend()
+        // Another sender's message, reserved while core holds this one.
+        let record = try XCTUnwrap(CrewSendRecord(commonDirectory: git))
+        let other = CrewSendRecord.Sent(from: "cccccccccccccccc:\(qaSession)", to: "x", body: 1, at: 1_800_000_000)
+        try record.save(record.recent(at: 1_800_000_000) + [other])
+        record.release()
+        core.update { $0.refusedSends = ["build-box/t2": "permission_denied"] }
+        XCTAssertEqual(refusedStatus(first()), "rejected")
+        XCTAssertEqual(reservations, [other])
+        XCTAssertEqual(notes, [])
+        // Refused by what is read right before the typing, too.
+        core.update { fake in
+            fake.refusedSends = [:]
+            var gets = 0
+            fake.onCall = { [unowned fake] method, params in
+                guard method == "terminal.get", params["terminal"] as? String == "build-box/t2" else { return }
+                gets += 1
+                if gets == 2 { fake.facts["build-box/t2"]?["status"] = ["app": "claude-code", "state": "blocked"] }
+            }
+        }
+        XCTAssertEqual(refusedStatus(send()), "blocked")
+        XCTAssertEqual(reservations, [other])
+        XCTAssertEqual(typed.count, 0)
+    }
+
+    func testAnUncertainOutcomeStaysUncertainAndNoted() throws {
+        let first = try heldSend(cancels: true)
+        // Nothing that is taken or changed after it left can turn it into a refusal.
+        let project = try CrewProjectLock(commonDirectory: git, wait: 1)
+        defer { project.release() }
+        try declare(machine: "other-box")
+        XCTAssertEqual(refusedStatus(first()), "uncertain")
+        XCTAssertEqual(notes.map(\.id), ["0badf00d"])
+        XCTAssertEqual(reservations.count, 1)
+        XCTAssertTrue(roleIsFree)
+    }
+
+    func testTheSendLocksNameIsOnlyThatOfARole() throws {
+        for name in ["", "..", "a/b", "../x", "a b", "-x", "a\n", "ñ", String(repeating: "a", count: 65)] {
+            XCTAssertNil(CrewSendLock.fileName(role: name), name)
+            XCTAssertThrowsError(try CrewSendLock(commonDirectory: git, role: name, wait: 0), name)
+        }
+        XCTAssertEqual(CrewSendLock.fileName(role: "fx-dev"), "wooloo-crew-send-fx-dev.lock")
+        try FileManager.default.createSymbolicLink(atPath: locks.path, withDestinationPath: repo + "/target")
+        XCTAssertEqual(refusedStatus(send()), "unreachable")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: repo + "/target"))
+        XCTAssertEqual(typed.count, 0)
+    }
+
+    func testAWaiterWhoseLockFileWasRemovedTakesTheNewOne() throws {
+        let first = try CrewSendLock(commonDirectory: git, role: "fx-dev", wait: 1)
+        let folder = git, taken = Box<CrewSendLock?>(nil), done = DispatchSemaphore(value: 0)
+        Thread { taken.value = try? CrewSendLock(commonDirectory: folder, role: "fx-dev", wait: 5); done.signal() }.start()
+        Thread.sleep(forTimeInterval: 0.3)
+        first.remove()
+        XCTAssertEqual(done.wait(timeout: .now() + 10), .success)
+        XCTAssertNotNil(taken.value)
+        XCTAssertFalse(roleIsFree, "both would hold the role's lock, on two files")
+        taken.value?.release()
+        XCTAssertTrue(roleIsFree)
     }
 
     // MARK: 4.1f Between two roles of this Mac

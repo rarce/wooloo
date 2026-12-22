@@ -59,6 +59,18 @@ final class CrewSendRecord {
         try file.write(contentsOf: data)
     }
 
+    /// Removes one reservation, by its values: other sends may have added theirs since. The same body to the same recipient is refused for
+    /// `sameBodySeconds`, so no two are equal.
+    func remove(_ sent: Sent, at now: UInt64) throws {
+        var kept = recent(at: now)
+        guard let index = kept.lastIndex(of: sent) else { return }
+        kept.remove(at: index)
+        try save(kept)
+    }
+
+    /// Lets the record go before the object does: a send to a machine does not keep it while the machine is asked.
+    func release() { try? file.close() }
+
     /// Why one more message would be a loop; nil when it may go.
     static func refusal(_ recent: [Sent], from: String, to: String, body: UInt64, at now: UInt64) -> String? {
         let pair = recent.filter { $0.from == from && $0.to == to }
