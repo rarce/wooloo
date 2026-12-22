@@ -23,6 +23,8 @@ final class FakeCore: @unchecked Sendable {
     var droppedPaintBytes = 0
     var initialPaint: Data?
     var initialPaintForAttach: (([String: Any]) -> Data?)?
+    /// How long each write to the core takes.
+    var writeDelay: TimeInterval = 0
     var greeting: [String] = []
     var handshakeFrames: [CoreFrame] = []
     /// Answers to calls by method; a nil answer is a JSON-RPC error.
@@ -420,6 +422,9 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
     }
 
     func write(_ data: Data) throws {
+        // Outside the lock: a slow line holds up its writer, not the test that looks.
+        let delay = core.lock.withLock { core.writeDelay }
+        if delay > 0 { Thread.sleep(forTimeInterval: delay) }
         try lock.withLock {
             guard !closed else { throw CoreProtocolError.closed }
             incoming.append(data)

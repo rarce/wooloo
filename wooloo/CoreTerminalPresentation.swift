@@ -361,7 +361,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private var lastEventSeq: UInt64 = 0
     private var eventsOpen = true
     private var failure: String?
-    var inputError: String? { lock.withLock { failure } }
+    var inputError: String? { lock.withLock { heldMessage ?? failure } }
     private var layoutErrorHandler: (@Sendable (String) -> Void)?
     /// Told why the layout refused a dragged ratio, on the presentation's thread. Set before `run`.
     var onLayoutError: (@Sendable (String) -> Void)? {
@@ -408,7 +408,24 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         case mouse(HerdrMouseEvent)
         case event(HerdrInputEvent)
     }
-    private var pendingInputByPane: [String: [HeldInput]] = [:]
+    private var heldByPane: [String: HeldTerminalInput<HeldInput>] = [:]
+    private var shownHeldMessage: String?
+
+    /// The clock of `heldByPane`: it goes on while the Mac sleeps, unlike `systemUptime`, so a night's sleep makes the text old.
+    private static func heldClock() -> TimeInterval { TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000 }
+
+    /// Called with `lock` held.
+    private func hold(_ input: HeldInput, typed: Bool = true, for paneID: String) {
+        heldByPane[paneID, default: .init(times: backend.heldInputTimes)].hold(input, typed: typed, at: Self.heldClock())
+    }
+
+    /// Called with `lock` held: what waits is for a program or a connection that is gone. Nil: in every pane.
+    private func discardHeld(_ paneID: String? = nil) {
+        for pane in paneID.map({ [$0] }) ?? Array(heldByPane.keys) { heldByPane[pane]?.discard() }
+    }
+
+    private func isWaiting(_ paneID: String) -> Bool { heldByPane[paneID]?.isWaiting == true }
+    private func takesTyping(_ paneID: String) -> Bool { attachments[paneID]?.initialModesReady == true }
 
     private struct Attachment {
         let id: UInt64
@@ -435,7 +452,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         var receivedInitialBytes = false
         var paint = CoreInitialPaintScanner()
         var initialModesReady = false
-        var initialPaintAborted = false
+        /// Neither attach got its picture in time. It still counts when it comes; until then what is typed waits (`HeldTerminalInput`).
+        var paintIsLate = false
         var paintDeadline = ProcessInfo.processInfo.systemUptime + 0.2
         var history = CoreTerminalPresentation.attachHistory
         /// A new find has tried (or is trying) a deeper attach for this attachment, and one a switch made is born so:
@@ -539,28 +557,26 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         /// between sequences there, and the same pass draws the frame.
         mutating func ingest(_ data: Data, now: TimeInterval) {
             guard !data.isEmpty else {
-                // A paint that never ends (aborted, or past its deadline) and then goes quiet:
+                // A paint that never ends (past its deadline) and then goes quiet:
                 // the images wait for no byte, they go in at the next point between sequences.
-                if hasPendingImages, initialPaintAborted || now >= paintDeadline {
+                if hasPendingImages, now >= paintDeadline {
                     restoreImagesWhenBetweenSequences(data)
                 }
                 return
             }
             guard hasPendingImages else {
                 writePTY(data)
-                if !initialPaintAborted {
-                    paint.append(data)
-                    if paint.isComplete { initialModesReady = true }
-                }
+                paint.append(data)
+                if paint.isComplete { initialModesReady = true }
                 return
             }
             let wasComplete = paint.isComplete
-            let end = initialPaintAborted ? nil : paint.append(data)
-            if paint.isComplete && !initialPaintAborted { initialModesReady = true }
+            let end = paint.append(data)
+            if paint.isComplete { initialModesReady = true }
             if let end {
                 writePTY(data.prefix(end))
                 restoreImagesWhenBetweenSequences(Data(data.dropFirst(end)))
-            } else if wasComplete || initialPaintAborted || now >= paintDeadline {
+            } else if wasComplete || now >= paintDeadline {
                 // No paint end to go by: the next place between sequences.
                 restoreImagesWhenBetweenSequences(data)
             } else {
@@ -651,6 +667,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 ended = watchers
                 watchers = [:]
                 watchRequests = []
+                heldByPane = [:]
                 widening = [:]
                 wideningRequests = []
                 wideningDiscards = []
@@ -676,8 +693,14 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         while true {
             let deadline = lock.withLock { () -> DispatchTime in
                 let now = ProcessInfo.processInfo.systemUptime
-                var deadlines = attachments.values.filter { !$0.initialModesReady && !$0.initialPaintAborted && !$0.observing }
-                    .map(\.paintDeadline)
+                var deadlines = attachments.values.filter { awaitsPaint($0) && !$0.paintIsLate }.map(\.paintDeadline)
+                if !heldByPane.isEmpty {
+                    let heldNow = Self.heldClock()
+                    // Never later than the loop would look anyway.
+                    deadlines += heldByPane.compactMap { pane, held in
+                        held.nextTick(ready: takesTyping(pane), waitsForScreen: attachments[pane].map(awaitsPaint) ?? false)
+                    }.map { now + min($0 - heldNow, 0.25) }
+                }
                 deadlines += attachments.values.filter(\.awaitingInitialPaint).map(\.initialComposeDeadline)
                 deadlines += widening.values.map { CoreFindWidening.nextCheck(quietUntil: $0.candidateQuietUntil, started: $0.candidateStartedAt) }
                 if let nextComposeDeadline, !attachments.values.contains(where: \.awaitingInitialPaint) { deadlines.append(nextComposeDeadline) }
@@ -772,7 +795,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     }
     #endif
 
-    func discardPendingInput() { lock.withLock { pendingInputByPane = [:] } }
+    func discardPendingInput() { lock.withLock { discardHeld() } }
 
     func setTerminalPanelVisible(_ visible: Bool) {
         let retired = lock.withLock { () -> [Attachment] in
@@ -894,14 +917,14 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         /// Input for the pane is already waiting, which this must not overtake.
         var holdsInput = false
         /// Checked where `sendInput` handles them, outside its typed-input test.
-        var paintAborted = false
+        var refusesInput = false
         var draining = false
         var remotelyClosed = false
 
         var typedInputWaits: Bool {
             observing || !modesReady || windowFocused != true || !panelVisible || !onWantedTab || barrierBehind || holdsInput
         }
-        var writesImmediately: Bool { !typedInputWaits && !paintAborted && !draining && !remotelyClosed }
+        var writesImmediately: Bool { !typedInputWaits && !refusesInput && !draining && !remotelyClosed }
     }
 
     /// Called with `lock` held.
@@ -909,8 +932,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         InputGate(observing: attachment.observing, modesReady: attachment.initialModesReady,
                   windowFocused: windowFocused, panelVisible: isTerminalPanelVisible,
                   onWantedTab: tab?.id == wantedTab, barrierBehind: attachment.barrierSeq > lastEventSeq,
-                  holdsInput: pendingInputByPane[paneID]?.isEmpty == false,
-                  paintAborted: attachment.initialPaintAborted, draining: attachment.draining,
+                  holdsInput: isWaiting(paneID),
+                  refusesInput: heldByPane[paneID]?.refuses(at: Self.heldClock(), ready: attachment.initialModesReady) == true,
+                  draining: attachment.draining,
                   remotelyClosed: attachment.remotelyClosed)
     }
 
@@ -940,6 +964,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             // answer may bypass visual pacing. A write that failed changes nothing, so a retry
             // does not register it twice.
             let redraw = lock.withLock { () -> Bool in
+                let now = Self.heldClock()
+                _ = heldByPane[paneID, default: .init(times: backend.heldInputTimes)].takesKey(at: now, ready: true)
+                heldByPane[paneID]?.wrote(at: now)
                 expectInputReply(from: paneID)
                 guard let attachment = attachments[paneID] else { return false }
                 var moved = false
@@ -960,6 +987,13 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let lockStart = TerminalPipelineMetrics.now()
         let (connection, channel, channelGeneration, bytes, accepted, redraw, lockEnd) = lock.withLock { () -> (CoreConnection?, UInt32?, UUID?, Data?, Bool, Bool, UInt64) in
             let lockEnd = TerminalPipelineMetrics.now()
+            if event.isTyped {
+                let taken = heldByPane[paneID, default: .init(times: backend.heldInputTimes)]
+                    .takesKey(at: Self.heldClock(), ready: takesTyping(paneID))
+                guard taken else { return (nil, nil, nil, nil, false, true, lockEnd) }
+            } else if heldByPane[paneID]?.isRefusing == true, !takesTyping(paneID) {
+                return (nil, nil, nil, nil, false, false, lockEnd)
+            }
             guard let attachment = attachments[paneID] else {
                 if case .mouse(let mouse) = event {
                     switch mouse.kind {
@@ -968,10 +1002,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     default: break
                     }
                 }
-                pendingInputByPane[paneID, default: []].append(.event(event))
+                hold(.event(event), for: paneID)
                 return (nil, nil, nil, nil, true, true, lockEnd)
             }
-            guard !attachment.initialPaintAborted else { return (nil, nil, nil, nil, false, false, lockEnd) }
             // ⌘C without a selection encodes only under the kitty keyboard protocol, as in
             // Ghostty. Without it the program gets nothing: the key neither waits for nor starts
             // an active attach, and the screen stays where it is.
@@ -989,16 +1022,19 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     }
                     #endif
                 }
-                pendingInputByPane[paneID, default: []].append(.event(event))
+                hold(.event(event), for: paneID)
                 return (nil, nil, nil, nil, true, true, lockEnd)
             }
             let emulator = attachment.emulator
             func deliver(_ bytes: Data?, accepted: Bool, redraw: Bool) -> (CoreConnection?, UInt32?, UUID?, Data?, Bool, Bool, UInt64) {
                 if attachment.draining {
-                    if let bytes, !bytes.isEmpty { pendingInputByPane[paneID, default: []].append(.bytes(bytes)) }
+                    if let bytes, !bytes.isEmpty { hold(.bytes(bytes), typed: event.isTyped, for: paneID) }
                     return (nil, nil, nil, nil, true, redraw, lockEnd)
                 }
-                if let bytes, !bytes.isEmpty { expectInputReply(from: paneID) }
+                if let bytes, !bytes.isEmpty {
+                    if event.isTyped { heldByPane[paneID]?.wrote(at: Self.heldClock()) }
+                    expectInputReply(from: paneID)
+                }
                 return (self.connection, attachment.channel, attachment.channelGeneration, bytes, accepted, redraw, lockEnd)
             }
             let bytes: Data?
@@ -1015,13 +1051,21 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 default:
                     break
                 }
-                // Keep viewport coordinates until the active attach has sized the terminal.
-                if attachment.observing && emulator.isAtBottom && emulator.reportsMouse {
+                // Keep viewport coordinates until the active attach has sized the terminal. While its screen is still coming, the
+                // mouse waits behind what was typed, and is encoded with the modes that the screen brings.
+                let waitsBehindTyping = !attachment.observing && !attachment.initialModesReady &&
+                    (attachment.draining || isWaiting(paneID))
+                // The wheel is arrow keys for a full-screen program that does not ask for the mouse.
+                let wheelTypes = waitsBehindTyping && emulator.isAlternateScreen && emulator.mode(1007) && mouse.scrollsUpOrDown
+                if (attachment.observing || waitsBehindTyping) && emulator.isAtBottom && (emulator.reportsMouse || wheelTypes) {
                     switch mouse.kind {
-                    case .down, .drag, .up:
-                        pendingInputByPane[paneID, default: []].append(.mouse(mouse))
+                    case .scrollUp, .scrollDown, .scrollLeft, .scrollRight:
+                        guard waitsBehindTyping else { break }
+                        hold(.mouse(mouse), typed: false, for: paneID)
                         return (nil, nil, nil, nil, true, true, lockEnd)
-                    default: break
+                    case .down, .drag, .up:
+                        hold(.mouse(mouse), typed: false, for: paneID)
+                        return (nil, nil, nil, nil, true, true, lockEnd)
                     }
                 }
                 let input = Self.mouseInput(mouse, to: emulator)
@@ -1034,7 +1078,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     // Wheel reports reach windows in the background too, so they never do.
                     switch mouse.kind {
                     case .down, .up, .drag:
-                        if let bytes = input.bytes, !bytes.isEmpty { pendingInputByPane[paneID, default: []].append(.bytes(bytes)) }
+                        if let bytes = input.bytes, !bytes.isEmpty { hold(.bytes(bytes), typed: false, for: paneID) }
                     case .scrollUp, .scrollDown, .scrollLeft, .scrollRight:
                         break
                     }
@@ -1051,7 +1095,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 // The window attaches actively once it is active; keys typed meanwhile wait for
                 // that. Keys can come before the window's activation reaches here, and typing
                 // into a pane makes it active anyway, so held keys also start the active attach.
-                if let bytes, !bytes.isEmpty { pendingInputByPane[paneID, default: []].append(.bytes(bytes)) }
+                if let bytes, !bytes.isEmpty { hold(.bytes(bytes), for: paneID) }
                 return (nil, nil, nil, nil, true, true, lockEnd)
             }
             // Typing returns to the live screen, as in other terminals, at once even when the
@@ -1076,7 +1120,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         } catch CoreProtocolError.closed {
             let queued = lock.withLock { () -> Bool in
                 guard event.isTyped, !connection.isClosed else { return false }
-                pendingInputByPane[paneID, default: []].append(.event(event))
+                hold(.event(event), for: paneID)
                 return true
             }
             if queued { wake.signal() }
@@ -1255,15 +1299,15 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             for event in events {
                 if let seq = event.seq {
                     if seq > lastEventSeq + 1 {
-                        pendingInputByPane = [:]
+                        discardHeld()
                         invalidateTree()
                     }
                     lastEventSeq = max(lastEventSeq, seq)
                 }
                 if ["lost", "restarted", "finished", "missed"].contains(event.type ?? "") {
-                    let affected = event.terminal.map { [$0] } ?? Array(pendingInputByPane.keys)
+                    let affected = event.terminal.map { [$0] } ?? Array(heldByPane.keys)
                     for terminal in affected {
-                        pendingInputByPane[terminal] = nil
+                        discardHeld(terminal)
                         // The program there is gone or changed: its images are not the next one's.
                         imageStore { $0.drop(terminal: terminal) }
                         dropWatching(terminal)
@@ -1290,7 +1334,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     }
 
     private func eventsEnded() {
-        lock.withLock { eventsOpen = false; pendingInputByPane = [:]; invalidateTree() }
+        lock.withLock { eventsOpen = false; discardHeld(); invalidateTree() }
         wake.signal()
     }
 
@@ -1349,7 +1393,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private func installTree(_ arrangement: CoreSessionBackend.Arrangement, wanted: String) {
         let found = arrangement.structure.tab(wanted).map { arrangement.structure.spaces[$0.space].tabs[$0.tab].root }
         let existing = Set(arrangement.terminals.map(\.address))
-        pendingInputByPane = pendingInputByPane.filter { existing.contains($0.key) }
+        heldByPane = heldByPane.filter { existing.contains($0.key) }
         if let active = activeFind, !existing.contains(active.paneID) {
             activeFind = nil
             findRestartPane = nil
@@ -1490,7 +1534,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 // A same-size peer might never have emitted a size event. When it is a
                 // focused wooloo window already showing this terminal, a resize here would
                 // take its size. Keep the current grid if Core refuses the observer attach.
-                if lock.withLock({ windowFocused == false && pendingInputByPane[terminal] == nil &&
+                if lock.withLock({ windowFocused == false && !isWaiting(terminal) &&
                     Self.focusedViewers.hasPeer(of: ObjectIdentifier(self), on: backend.target, showing: terminal) }) {
                     try replace(terminal, attachment, observe: true)
                     continue
@@ -1525,7 +1569,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let asked = lock.withLock { () -> Bool in
             guard connection != nil, !cancelled, windowFocused == true, widening[paneID] == nil,
                   let live = attachments[paneID], !live.observing, !live.findTried, !live.remotelyClosed,
-                  live.initialModesReady, !live.initialPaintAborted else { return false }
+                  live.initialModesReady else { return false }
             attachments[paneID]?.findTried = true
             wideningRequests.append(paneID)
             return true
@@ -1899,7 +1943,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             if !observe {
                 attachments[terminal]?.recordSent(rect)
                 // Keys typed from now on wait behind the held ones.
-                attachments[terminal]?.draining = pendingInputByPane[terminal]?.isEmpty == false
+                attachments[terminal]?.draining = isWaiting(terminal)
             }
             updateFocusedViewers()
             dirty = true
@@ -1915,13 +1959,13 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             }
             return
         }
-        if !observe, lock.withLock({ pendingInputByPane[terminal]?.isEmpty == false }) {
+        if !observe, lock.withLock({ isWaiting(terminal) }) {
             do {
                 let barrier = try connection.call("events.subscribe", [:], as: CoreSubscribeResult.self)
                 if let channel = barrier.channel { connection.discard(channel: channel) }
                 lock.withLock { attachments[terminal]?.barrierSeq = barrier.seq }
             } catch {
-                lock.withLock { pendingInputByPane[terminal] = nil; failure = "Cannot verify terminal input continuity." }
+                lock.withLock { discardHeld(terminal); failure = "Cannot verify terminal input continuity." }
             }
         }
         connection.route(channel: channel, onData: { [weak self] data in
@@ -1968,15 +2012,22 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// Encode only after the fresh paint restored modes. Keep admission and retirement
     /// serialized with each FIFO item so navigation cannot consume an unsent batch.
     private func sendHeldInput(_ terminal: String, channel: UInt32, on connection: CoreConnection) {
+        var begun = false
+        defer { if begun { lock.withLock { heldByPane[terminal]?.endSending() } } }
         while true {
-            let next = lock.withLock { () -> (Data?, UUID)? in
+            let next = lock.withLock { () -> (Data?, UUID, UInt64)? in
                 guard let attachment = attachments[terminal], attachment.channel == channel,
-                      !attachment.observing, attachment.initialModesReady, !attachment.initialPaintAborted,
+                      !attachment.observing, attachment.initialModesReady,
                       !attachment.remotelyClosed, isTerminalPanelVisible, windowFocused == true,
                       tab?.id == wantedTab, attachment.barrierSeq <= lastEventSeq,
                       let generation = attachment.channelGeneration else { return nil }
-                guard let event = pendingInputByPane[terminal]?.first else {
-                    pendingInputByPane[terminal] = nil
+                if !begun, isWaiting(terminal) {
+                    let said = heldMessage
+                    begun = heldByPane[terminal]?.beginSending(at: Self.heldClock()) == true
+                    // The next pass tells the window that text was lost.
+                    if heldMessage != said { wake.signal() }
+                }
+                guard let (id, event) = heldByPane[terminal]?.first else {
                     attachments[terminal]?.draining = false
                     return nil
                 }
@@ -1984,7 +2035,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 let bytes: Data?
                 switch event {
                 case .bytes(let value): bytes = value
-                case .mouse(let mouse): bytes = Self.mouseInput(mouse, to: emulator).bytes
+                case .mouse(let mouse):
+                    let input = Self.mouseInput(mouse, to: emulator)
+                    if input.scrolled { dirty = true }
+                    bytes = input.bytes
                 case .event(let event):
                     switch event {
                     case .paste(let text): bytes = emulator.encodePaste(text)
@@ -1994,20 +2048,19 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     }
                 }
                 if let bytes, !bytes.isEmpty { expectInputReply(from: terminal) }
-                return (bytes, generation)
+                return (bytes, generation, id)
             }
-            guard let (bytes, generation) = next else { return }
+            guard let (bytes, generation, id) = next else { return }
             if let bytes, !bytes.isEmpty {
                 do {
                     try connection.send(CoreFrame(channel: channel, kind: .data, payload: bytes), ifActiveGeneration: generation)
                 } catch { return }
             }
             let remaining = lock.withLock { () -> Bool in
-                guard attachments[terminal]?.channel == channel, attachments[terminal]?.channelGeneration == generation,
-                      !(pendingInputByPane[terminal]?.isEmpty ?? true) else { return false }
-                pendingInputByPane[terminal]?.removeFirst()
-                if pendingInputByPane[terminal]?.isEmpty == true {
-                    pendingInputByPane[terminal] = nil
+                // It went, whatever became of the attachment since.
+                heldByPane[terminal]?.sent(id)
+                guard attachments[terminal]?.channel == channel, attachments[terminal]?.channelGeneration == generation else { return false }
+                guard isWaiting(terminal) else {
                     attachments[terminal]?.draining = false
                     return false
                 }
@@ -2017,33 +2070,74 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         }
     }
 
+    static let waitingForScreen = "Waiting for the terminal's screen. What you type is kept."
+
+    /// What the window says of text that was lost (`HeldTerminalInput`).
+    static func text(of message: HeldTerminalInputMessage) -> String {
+        let discarded = "What you typed was discarded because it waited too long."
+        let part = "Only part of what you typed was sent; the rest waited too long. Look at the line before you press Return."
+        switch message {
+        case .noScreen(let partSent):
+            return (partSent ? part : "The terminal's screen did not come. What you typed was discarded.") + " Typing works again when the screen comes."
+        case .pause(let partSent): return (partSent ? part : discarded) + " Pause for a second to type again."
+        case .discarded(let partSent): return (partSent ? part : discarded) + " Typing works again."
+        }
+    }
+
+    /// Called with `lock` held: the attachment takes typing as soon as its first picture is complete, and the window is showing it.
+    private func awaitsPaint(_ attachment: Attachment) -> Bool {
+        !attachment.observing && !attachment.initialModesReady && !attachment.remotelyClosed &&
+            isTerminalPanelVisible && windowFocused == true && tab?.id == wantedTab
+    }
+
+    /// Called with `lock` held: said only while text waits for a late screen, or a shown pane refuses typing or did until just now, so it
+    /// ends by itself.
+    private var heldMessage: String? {
+        if heldByPane.isEmpty { return nil }
+        var waits = false
+        for (pane, held) in heldByPane {
+            if let message = held.message(ready: takesTyping(pane)) {
+                if placedRect(pane) != nil { return Self.text(of: message) }
+            } else if let attachment = attachments[pane], attachment.paintIsLate, awaitsPaint(attachment), held.waitsWithTyping {
+                waits = true
+            }
+        }
+        return waits ? Self.waitingForScreen : nil
+    }
+
+    /// A first picture that is late is asked for once more, without history. If that one is late too, it is waited for.
     private func recoverInitialPaint(on connection: CoreConnection) throws {
-        let expired = lock.withLock { attachments.values.filter {
-            !$0.observing && !$0.initialModesReady && !$0.initialPaintAborted && !$0.remotelyClosed &&
-                ProcessInfo.processInfo.systemUptime >= $0.paintDeadline
-        } }
-        for attachment in expired {
+        let now = ProcessInfo.processInfo.systemUptime
+        let (expired, says) = lock.withLock { () -> ([Attachment], Bool) in
+            let heldNow = heldByPane.isEmpty ? 0 : Self.heldClock()
+            for pane in Array(heldByPane.keys) {
+                let attachment = attachments[pane], waited = isWaiting(pane)
+                heldByPane[pane]?.tick(at: heldNow, ready: takesTyping(pane), waitsForScreen: attachment.map(awaitsPaint) ?? false,
+                                       isLate: attachment?.paintIsLate == true)
+                if waited, !isWaiting(pane) { attachments[pane]?.draining = false }
+            }
+            let expired = attachments.values.filter { awaitsPaint($0) && !$0.paintIsLate && now >= $0.paintDeadline }
+            for attachment in expired where attachment.history == 0 { attachments[attachment.terminal]?.paintIsLate = true }
+            // Compared with what the window was last told: what waits may also have been sent, or dropped by an event of the core.
+            let message = heldMessage
+            let says = message != shownHeldMessage
+            if says { shownHeldMessage = message; dirty = true }
+            return (expired, says)
+        }
+        // The window reads the message with the next surface.
+        if says { wake.signal() }
+        for attachment in expired where attachment.history > 0 {
             let state = lock.withLock { () -> (rect: HerdrRect, cell: (Int, Int), colors: (foreground: TerminalRGB, background: TerminalRGB, cursor: TerminalRGB, ansi: [TerminalRGB])?)? in
-                guard isTerminalPanelVisible, windowFocused == true, tab?.id == wantedTab,
-                      let current = attachments[attachment.terminal], current.channel == attachment.channel
+                guard let current = attachments[attachment.terminal], current.channel == attachment.channel, awaitsPaint(current)
                 else { return nil }
                 return (current.rect, (cellWidth, cellHeight), theme)
             }
             guard let state else { continue }
-            if attachment.history > 0 {
-                try attach(attachment.terminal, rect: state.rect, cell: state.cell,
-                           colors: state.colors, observe: false, history: 0, on: connection)
-                if lock.withLock({ attachments[attachment.terminal]?.channel != attachment.channel }) {
-                    connection.retireInput(generation: attachment.channelGeneration)
-                    connection.discard(channel: attachment.channel, ifActiveGeneration: attachment.channelGeneration)
-                }
-            } else {
-                lock.withLock {
-                    attachments[attachment.terminal]?.initialPaintAborted = true
-                    pendingInputByPane[attachment.terminal] = nil
-                    dirty = true
-                    failure = "Terminal initial paint failed; input was discarded. Reconnect to retry."
-                }
+            try attach(attachment.terminal, rect: state.rect, cell: state.cell,
+                       colors: state.colors, observe: false, history: 0, on: connection)
+            if lock.withLock({ attachments[attachment.terminal]?.channel != attachment.channel }) {
+                connection.retireInput(generation: attachment.channelGeneration)
+                connection.discard(channel: attachment.channel, ifActiveGeneration: attachment.channelGeneration)
             }
         }
     }

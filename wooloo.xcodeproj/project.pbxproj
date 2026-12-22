@@ -167,6 +167,7 @@
 		C70000000000000000000004 /* CrewClaudeAcceptance.swift in Sources */ = {isa = PBXBuildFile; fileRef = C70000000000000000000003 /* CrewClaudeAcceptance.swift */; };
 		E5040000000000000000A002 /* CrewRestart.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5040000000000000000A001 /* CrewRestart.swift */; };
 		E4830000000000000000A002 /* CoreFindWidening.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4830000000000000000A001 /* CoreFindWidening.swift */; };
+		E5590000000000000000A002 /* HeldTerminalInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5590000000000000000A001 /* HeldTerminalInput.swift */; };
 		C44B0000000000000000A002 /* PromptDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = C44B0000000000000000A001 /* PromptDraft.swift */; };
 		E5040000000000000000A006 /* CrewLauncherRestart.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5040000000000000000A005 /* CrewLauncherRestart.swift */; };
 		C9000000000000000000CA02 /* CrewClaudeAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000CA01 /* CrewClaudeAvailability.swift */; };
@@ -432,6 +433,7 @@
 		C9000000000000000000D1DF /* ReviewNoteDeliveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D15F /* ReviewNoteDeliveryTests.swift */; };
 		CA00000000000000000000B1 /* ReviewNoteSanitizerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA00000000000000000000A1 /* ReviewNoteSanitizerTests.swift */; };
 		CA00000000000000000000B2 /* ReviewNoteStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA00000000000000000000A2 /* ReviewNoteStoreTests.swift */; };
+		E5590000000000000000B002 /* HeldTerminalInputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5590000000000000000B001 /* HeldTerminalInputTests.swift */; };
 		C9000000000000000000D1DE /* ReviewNotesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D15E /* ReviewNotesTests.swift */; };
 		C9000000000000000000D1DD /* ReviewViewedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D15D /* ReviewViewedTests.swift */; };
 		C9000000000000000000D1DC /* ReviewLiveUpdatesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D15C /* ReviewLiveUpdatesTests.swift */; };
@@ -747,6 +749,7 @@
 		C70000000000000000000003 /* CrewClaudeAcceptance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewClaudeAcceptance.swift; sourceTree = "<group>"; };
 		E5040000000000000000A001 /* CrewRestart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRestart.swift; sourceTree = "<group>"; };
 		E4830000000000000000A001 /* CoreFindWidening.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreFindWidening.swift; sourceTree = "<group>"; };
+		E5590000000000000000A001 /* HeldTerminalInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeldTerminalInput.swift; sourceTree = "<group>"; };
 		C44B0000000000000000A001 /* PromptDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PromptDraft.swift; sourceTree = "<group>"; };
 		E5040000000000000000A005 /* CrewLauncherRestart.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewLauncherRestart.swift; sourceTree = "<group>"; };
 		C9000000000000000000CA01 /* CrewClaudeAvailability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewClaudeAvailability.swift; sourceTree = "<group>"; };
@@ -1009,6 +1012,7 @@
 		C9000000000000000000D15F /* ReviewNoteDeliveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNoteDeliveryTests.swift; sourceTree = "<group>"; };
 		CA00000000000000000000A1 /* ReviewNoteSanitizerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNoteSanitizerTests.swift; sourceTree = "<group>"; };
 		CA00000000000000000000A2 /* ReviewNoteStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNoteStoreTests.swift; sourceTree = "<group>"; };
+		E5590000000000000000B001 /* HeldTerminalInputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HeldTerminalInputTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D15E /* ReviewNotesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewNotesTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D15D /* ReviewViewedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewViewedTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D15C /* ReviewLiveUpdatesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewLiveUpdatesTests.swift; sourceTree = "<group>"; };
@@ -1191,6 +1195,7 @@
 				C70000000000000000000003 /* CrewClaudeAcceptance.swift */,
 				E5040000000000000000A001 /* CrewRestart.swift */,
 				E4830000000000000000A001 /* CoreFindWidening.swift */,
+				E5590000000000000000A001 /* HeldTerminalInput.swift */,
 				C44B0000000000000000A001 /* PromptDraft.swift */,
 				E5040000000000000000A005 /* CrewLauncherRestart.swift */,
 				C9000000000000000000CA01 /* CrewClaudeAvailability.swift */,
@@ -1502,6 +1507,7 @@
 				C9000000000000000000D15F /* ReviewNoteDeliveryTests.swift */,
 				CA00000000000000000000A1 /* ReviewNoteSanitizerTests.swift */,
 				CA00000000000000000000A2 /* ReviewNoteStoreTests.swift */,
+				E5590000000000000000B001 /* HeldTerminalInputTests.swift */,
 				C9000000000000000000D15E /* ReviewNotesTests.swift */,
 				C9000000000000000000D15D /* ReviewViewedTests.swift */,
 				C9000000000000000000D15C /* ReviewLiveUpdatesTests.swift */,
@@ -1927,6 +1933,7 @@
 				C70000000000000000000004 /* CrewClaudeAcceptance.swift in Sources */,
 				E5040000000000000000A002 /* CrewRestart.swift in Sources */,
 				E4830000000000000000A002 /* CoreFindWidening.swift in Sources */,
+				E5590000000000000000A002 /* HeldTerminalInput.swift in Sources */,
 				C44B0000000000000000A002 /* PromptDraft.swift in Sources */,
 				E5040000000000000000A006 /* CrewLauncherRestart.swift in Sources */,
 				C9000000000000000000CA02 /* CrewClaudeAvailability.swift in Sources */,
@@ -2221,6 +2228,7 @@
 				C9000000000000000000D1DF /* ReviewNoteDeliveryTests.swift in Sources */,
 				CA00000000000000000000B1 /* ReviewNoteSanitizerTests.swift in Sources */,
 				CA00000000000000000000B2 /* ReviewNoteStoreTests.swift in Sources */,
+				E5590000000000000000B002 /* HeldTerminalInputTests.swift in Sources */,
 				C9000000000000000000D1DE /* ReviewNotesTests.swift in Sources */,
 				C9000000000000000000D1DD /* ReviewViewedTests.swift in Sources */,
 				C9000000000000000000D1DC /* ReviewLiveUpdatesTests.swift in Sources */,
