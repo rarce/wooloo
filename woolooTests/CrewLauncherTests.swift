@@ -211,6 +211,7 @@ final class CrewLauncherTests: XCTestCase {
             },
             shell: { "/bin/zsh" })
         tools.timing = CrewLauncher.Timing(shellWait: 1, readyWait: 2, exitGrace: 0.05, poll: 0.001, lockWait: 0.3, fetch: 20, worktree: 20)
+        tools.timing.machineRead = 0.5
         return Harness(root: try XCTUnwrap(realpath(root, nil).map { String(cString: $0) }), connection: connection, core: core,
                        cli: cli, runtime: URL(fileURLWithPath: base + "/runtime"), tools: tools, gitCalls: gitCalls)
     }
@@ -3178,7 +3179,10 @@ extension CrewLauncherTests {
                 h.core.update { [text] core in core.onCall = { method, params in
                     if method == "terminal.run", params["on"] == nil { self.edit(h, to: text) }
                 } }
-                XCTAssertThrowsError(try startRemote(h, plan), "\(old) \(name)")
+                XCTAssertThrowsError(try startRemote(h, plan), "\(old) \(name)") {
+                    // The role is up where it was, on the hub that ended: only a Claude in front counts.
+                    XCTAssertTrue($0.localizedDescription.hasSuffix(old == .idle ? ". Up now: fx-dev." : ". Up now: none."), "\(old) \(name): \($0.localizedDescription)")
+                }
                 XCTAssertEqual(h.core.callsTo("terminal.kill").count, kills, "\(old) \(name)")
                 XCTAssertEqual(h.terminals().first { $0.address == role }?.state, old == .ended ? "finished" : "live", "\(old) \(name)")
                 XCTAssertEqual(remoteRuns(h), 1, "\(old) \(name)")
@@ -3190,6 +3194,60 @@ extension CrewLauncherTests {
                 XCTAssertEqual(remoteRuns(h), 2, "\(old) \(name)")
             }
         }
+    }
+
+    /// What a stopped start says is up when the role's machine stops answering meanwhile: core refuses the read, does not answer it, or leaves the
+    /// machine out of its list; and when another core launched what runs there. It changes with the last read before the hosts file is compared: earlier, only that role is given up.
+    func testAStoppedStartSaysWhatItCannotTellOfAMachine() throws {
+        let unread = ". Up now on this Mac: none. Whether fx-dev is up on build-box could not be read."
+        let ways: [(name: String, says: String, change: (FakeCore) -> Void)] = [
+            ("refused", unread, { $0.lostMachines = ["build-box"] }),
+            ("hangs", unread, { $0.silentGets = ["build-box/t2"] }),
+            ("unreachable", unread, { $0.unreachableMachines = ["build-box"] }),
+            ("left out of the list only", ". Up now: fx-dev.", { $0.slowMachines = ["build-box"] }),
+            ("gone", ". Up now: none.", { core in core.terminals.removeAll { $0.address == "build-box/t2" } }),
+            ("another core's", ". Up now: none.", { core in
+                if let index = core.terminals.firstIndex(where: { $0.address == "build-box/t2" }) { core.relabel(index, ["crew.hub.server": "another-core"]) }
+            }),
+        ]
+        let other = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/srv/other").encode()
+        for (name, says, change) in ways {
+            let (h, role, _) = try remoteWithoutHub(.idle)
+            XCTAssertEqual(role, "build-box/t2")
+            let plan = try planAgain(h)
+            h.core.update { core in core.onCall = { [weak core] method, params in
+                if method == "terminal.read", params["terminal"] as? String == role, let core { change(core); self.edit(h, to: other) }
+            } }
+            let began = Date()
+            XCTAssertThrowsError(try startRemote(h, plan), name) {
+                XCTAssertTrue($0.localizedDescription.hasSuffix(says), "\(name): \($0.localizedDescription)")
+            }
+            XCTAssertLessThan(Date().timeIntervalSince(began), 8, name)
+        }
+    }
+
+    /// The machine did not answer when the plan was made either: its role was left alone, and a start that fails for another reason cannot tell of it.
+    func testAStartThatFailsSaysThatAMachineWhichNeverAnsweredCouldNotBeRead() throws {
+        for (down, says) in [(true, ". Up now on this Mac: none. Whether fx-dev is up on build-box could not be read."), (false, ". Up now: none.")] {
+            let h = try remoteHarness()
+            if down { h.core.update { $0.unreachableMachines = ["build-box"] } }
+            let plan = try h.plan()
+            h.core.update { $0.overrides["terminal.run"] = { _ in nil } }
+            XCTAssertThrowsError(try startRemote(h, plan)) {
+                XCTAssertTrue($0.localizedDescription.hasSuffix(says), $0.localizedDescription)
+            }
+        }
+    }
+
+    /// A file that could not be read when the Revoke was confirmed either has not changed: the hub is ended.
+    func testARevokeWhoseHostsFileWasAlreadyBrokenStillEndsTheHub() throws {
+        let h = try remoteStarted()
+        h.screen("fx-dev", Self.emptyPrompt)
+        edit(h, to: "{\"format\":")
+        let revocation = try revocation(h)
+        _ = try? revoke(h, confirmed: revocation.fingerprint)
+        XCTAssertNotEqual(h.terminals().first { $0.address == "t1" }?.state, "live")
+        XCTAssertTrue(h.core.callsTo("terminal.kill").contains { $0.params["terminal"] as? String == "t1" })
     }
 
     /// The one moment left, between the end of the old terminal and the run of the new one: the conversation is kept beyond both.
@@ -3257,7 +3315,9 @@ extension CrewLauncherTests {
             let revocation = try revocation(h)
             h.core.update { [text] core in core.onCall = { method, _ in if method == "machine.exec" { self.edit(h, to: text) } } }
             XCTAssertThrowsError(try revoke(h, confirmed: revocation.fingerprint), name) {
-                XCTAssertTrue($0.localizedDescription.contains("was changed since you confirmed the Revoke: nothing was ended"), "\(name): \($0.localizedDescription)")
+                XCTAssertTrue($0.localizedDescription.contains(name == "half a file" ? "cannot be read any more. Nothing was ended" : "was changed since you confirmed the Revoke. Nothing was ended"),
+                              "\(name): \($0.localizedDescription)")
+                XCTAssertTrue($0.localizedDescription.contains("the machines can still reach the hub"), "\(name): \($0.localizedDescription)")
             }
             XCTAssertEqual(h.core.callsTo("terminal.kill").count, 0, name)
             XCTAssertEqual(h.terminals().first { $0.address == "t1" }?.state, "live", name)

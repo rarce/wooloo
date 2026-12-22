@@ -236,9 +236,16 @@ extension CrewLauncher {
                                            isCancelled: { cancellation?.isCancelled == true })
             defer { lock.release() }
             // The confirmation was read before the lock, which another command may have held for long.
-            let held = CrewHostsStore.read(path: CrewBoardPath.join(commonDirectory, CrewHosts.file))
-            if let changed = dry.hosts.firstChange(in: held, of: dry.manifest.roles.map(\.name)) {
-                throw Failure("\(changed) was changed since you confirmed the Revoke: nothing was ended. Preview it again and confirm it.")
+            // One that could not be read then either is no change: the access is cut all the same.
+            let held = CrewHostsStore.load(path: CrewBoardPath.join(commonDirectory, CrewHosts.file))
+            var now = CrewHosts()
+            if case .hosts(let hosts) = held { now = hosts }
+            if let changed = dry.hosts.firstChange(in: now, of: dry.manifest.roles.map(\.name)) {
+                // The person wanted to cut access: it is still open.
+                let open = "Nothing was ended, so the machines can still reach the hub."
+                throw Failure(held == .unreadable
+                    ? "\(CrewHosts.file) cannot be read any more. \(open) Move it aside or fix it, then preview the Revoke again and confirm it."
+                    : "\(changed) was changed since you confirmed the Revoke. \(open) Preview it again and confirm it.")
             }
             try noteOrigins(of: revocation, in: dry, commonDirectory: commonDirectory, session: session)
             // Every terminal that is a hub, not the first: the purpose is to cut access, so none is left.

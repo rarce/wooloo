@@ -145,6 +145,8 @@ final class FakeCore: @unchecked Sendable {
     var killAnswersWithoutTheRecord = false
     /// `terminal.get` of these addresses fails (a read that does not answer), whatever the terminal is.
     var failingGets: Set<String> = []
+    /// `terminal.get` of these addresses is never answered: their machine hangs.
+    var silentGets: Set<String> = []
     /// Takes the next id, counting the terminals the core already holds as before. Called under the lock.
     fileprivate func takeTerminalID() -> Int {
         nextTerminalID = max(nextTerminalID, terminals.count + 1)
@@ -545,6 +547,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
         }
         core.trace.append("call:\(method):\(params["history"] ?? "")")
         core.onCall?(method, params)
+        if method == "terminal.get", let address = params["terminal"] as? String, core.silentGets.contains(address) { return }
         var errorKind = "refused"
         let result: Any?
         if let override = core.overrides[method] {

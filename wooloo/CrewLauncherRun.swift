@@ -867,13 +867,15 @@ extension CrewLauncher {
             var message = Self.describe(error)
             while message.hasSuffix(".") { message.removeLast() }
             guard let read = try? terminals() else { return message + "." }
-            let state = CrewPlanner.state(space: place, terminals: CrewPlanner.crewTerminals(read, crew: crew))
+            let onMachines = rolesOnMachines(listed: read)
+            let state = CrewPlanner.state(space: place, terminals: CrewPlanner.crewTerminals(read, crew: crew) + onMachines.up)
             let names = Set(state.agents.compactMap(\.name))
             let up = names.filter { manifest.sessionOrder($0) != nil }.sorted {
                 let (a, b) = (manifest.sessionOrder($0)!, manifest.sessionOrder($1)!)
                 return (a.index, a.instance) < (b.index, b.instance)
             }
-            return message + ". Up now: " + (up.isEmpty ? "none" : up.joined(separator: ", ")) + "."
+            let unread = onMachines.unread.map { " Whether \($0.role) is up on \($0.machine) could not be read." }.joined()
+            return message + (up.isEmpty && !unread.isEmpty ? ". Up now on this Mac: none" : ". Up now: " + (up.isEmpty ? "none" : up.joined(separator: ", "))) + "." + unread
         }
     }
 
@@ -907,6 +909,11 @@ extension CrewLauncher.Run {
         var abandoned: Set<String> = []
         /// The roles whose tab this start has still to make, on this Mac or on a machine (`checkPlacements`).
         var toPlace: [String] = []
+        /// This crew's live terminals on machines when the start began, and those it ended since.
+        var known: [String] = []
+        var ended: Set<String> = []
+        /// The roles whose machine did not say, as the start began, whether they run there.
+        var untold: Set<String> = []
     }
 
     func isRemote(_ role: String) -> Bool { remote.hosts.machine(of: role) != nil }
@@ -923,6 +930,35 @@ extension CrewLauncher.Run {
             return remote.abandoned.contains(name)
         default: return false
         }
+    }
+
+    /// The terminals of this crew's roles that are live on their machines now, and the roles of which that could not be told: core leaves the terminals
+    /// of a machine that does not answer out of its list with no error, so each one this start knows of is asked for by its address.
+    func rolesOnMachines(listed: [CrewPlanTerminal]) -> (up: [CrewPlanTerminal], unread: [(role: String, machine: String)]) {
+        let here = CrewRemotePlan.Here(core: remote.server, session: session)
+        func ours(_ terminals: [CrewPlanTerminal], on machine: String) -> [CrewPlanTerminal] {
+            CrewPlanner.crewTerminals(CrewPlanner.fromHere(terminals, hosts: remote.hosts, here: here), crew: crew, machines: [machine])
+                .filter { $0.address.contains("/") }
+        }
+        var up: [CrewPlanTerminal] = [], unread: [(role: String, machine: String)] = []
+        for (machine, placement) in remote.hosts.sorted {
+            var addresses = ours(listed, on: machine).map(\.address)
+            for address in remote.known + [panes[placement.role]].compactMap({ $0 })
+            where CrewPlanner.machine(of: address) == machine && !addresses.contains(address) && !remote.ended.contains(address) {
+                addresses.append(address)
+            }
+            if addresses.isEmpty, remote.untold.contains(placement.role) { unread.append((placement.role, machine)) }
+            for address in addresses {
+                do {
+                    up += ours([try connection.call("terminal.get", ["terminal": address], as: CrewPlanTerminal.self, timeout: tools.timing.machineRead)], on: machine)
+                } catch CoreProtocolError.remote(let kind, _) where kind == "not_found" {} catch {
+                    // The machine's other terminals would take as long again.
+                    unread.append((placement.role, machine))
+                    break
+                }
+            }
+        }
+        return (up, unread)
     }
 
     /// The roles that `plan` makes a tab for.
@@ -998,6 +1034,7 @@ extension CrewLauncher.Run {
                 throw CrewLauncher.Failure("could not end \(role) on \(replacement.machine): \(Self.describe(error))")
             }
         }
+        remote.ended.insert(address)
         // The record goes once the program has: a live terminal is refused by `rm`.
         for attempt in 0..<5 {
             do {
