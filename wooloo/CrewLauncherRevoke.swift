@@ -235,6 +235,11 @@ extension CrewLauncher {
             let lock = try CrewProjectLock(commonDirectory: commonDirectory, wait: tools.timing.lockWait,
                                            isCancelled: { cancellation?.isCancelled == true })
             defer { lock.release() }
+            // The confirmation was read before the lock, which another command may have held for long.
+            let held = CrewHostsStore.read(path: CrewBoardPath.join(commonDirectory, CrewHosts.file))
+            if let changed = dry.hosts.firstChange(in: held, of: dry.manifest.roles.map(\.name)) {
+                throw Failure("\(changed) was changed since you confirmed the Revoke: nothing was ended. Preview it again and confirm it.")
+            }
             try noteOrigins(of: revocation, in: dry, commonDirectory: commonDirectory, session: session)
             // Every terminal that is a hub, not the first: the purpose is to cut access, so none is left.
             for hub in revocation.hubs {

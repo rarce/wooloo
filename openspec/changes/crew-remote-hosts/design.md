@@ -87,7 +87,11 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    in front leaves it alone in the plan, and just before the drop the machine is asked (`CrewMachines.occupantsLine`) whether the shell is at its prompt with no
    job of its own, in the background or suspended; a question, a job or no answer (a process list that fails, or lacks the shell itself, is none) leaves it alone with the reason. A process that the shell's files
    detached (the helper of a prompt theme) does not count. Accepted limits: a line half typed at the prompt is lost with the tab, and so is what is started between the last check
-   and the end; a shell started with `exec` counts as the tab's own. The other parts of 4.1 (machine line down, a hub that is a
+   and the end; a shell started with `exec` counts as the tab's own. **The hosts file is read again** (the project's lock does not stop a person's
+   editor) before the start's first change, before each tab is made and just before an old terminal is ended (`checkPlacements`): when the machine or the root of a role
+   still to be placed, or the hub, is not what the plan was made from, or the file cannot be read, the whole start stops, since the plan that was approved is no longer true. The
+   check that notes the launch stays just before the run. An edit in the moment between the end of the old terminal and the run of the new one leaves the role down; its
+   conversation is recorded before the old terminal ends, so the next start resumes it. A Revoke compares the file with what was confirmed once it has the lock, before it ends the hub. The other parts of 4.1 (machine line down, a hub that is a
    shell, the `wooloo-crew send` warning) stay in phase 4.
 3. **Revoke = replace the hub's terminals, then Bring Up.** `CrewLauncher.revoke(...)`: **sweep** (R5) every record on the hub's core that may hold
    the grant of a machine: the live hub (kill, then `rm`) and every finished record with this crew's `crew.project` that carries the hub mark
