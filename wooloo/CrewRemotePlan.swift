@@ -82,8 +82,10 @@ enum CrewRemotePlan {
 
     /// What the plan was told about the world.
     struct Facts: Equatable, Sendable {
-        /// `machine.list`; nil when it could not be read.
+        /// `machine.list`; nil when it could not be read (`machinesUnread`), and when nothing in the plan needed it, so it was not asked for.
         var machines: [CrewMachines.Machine]?
+        /// Whether it was asked for and failed: only then may the plan say that it could not be read.
+        var machinesUnread: Bool
         /// `server.status` of the hub's core; nil when it could not be read.
         var hubVersion: String?
         var hub: Hub
@@ -94,8 +96,9 @@ enum CrewRemotePlan {
         var presence: [String: CrewMachines.Presence]
 
         init(machines: [CrewMachines.Machine]?, hubVersion: String?, hub: Hub, probes: [String: Probed] = [:],
-             presence: [String: CrewMachines.Presence] = [:]) {
+             presence: [String: CrewMachines.Presence] = [:], machinesUnread: Bool = false) {
             self.machines = machines
+            self.machinesUnread = machinesUnread
             self.hubVersion = hubVersion
             self.hub = hub
             self.probes = probes

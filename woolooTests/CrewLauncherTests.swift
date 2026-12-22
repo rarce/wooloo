@@ -4773,6 +4773,42 @@ extension CrewLauncherTests {
         }
     }
 
+    /// The condition of Move Anyway: with the role at work on its new machine nothing is started, and the plan still asks core for its machines, since only
+    /// they tell a copy from the role on a renamed machine. "Could not be read" is said only when that failed.
+    func testAnOldCopyIsSaidWhileTheRoleWorksOnAnotherMachine() throws {
+        let h = try remoteStarted()
+        h.core.update { $0.machines.append(["name": "other-box", "state": "connected", "version": "0.1.23"]); $0.unreachableMachines = ["build-box"] }
+        func move(_ accepted: CrewPlacementChange.Unanswered?) throws -> CrewPlacementChange.Outcome {
+            try CrewPlacementChange.save("fx-dev", from: "build-box", to: .init(machine: "other-box", root: "/home/ci/wooloo"), accepted: accepted, root: h.root,
+                                         session: "crew-test", core: .asking(h.connection), stateDirectory: h.runtime.appendingPathComponent("no-state"))
+        }
+        guard case .unanswered(let unanswered) = try move(nil) else { return XCTFail("moved") }
+        guard case .saved = try move(unanswered) else { return XCTFail("not moved") }
+        _ = try startRemote(h, try planAgain(h))
+        XCTAssertTrue(h.terminals().contains { $0.labels["crew.tab"] == "fx-dev" && $0.address.hasPrefix("other-box/") && $0.state == "live" })
+        guard case .hosts(let hosts) = CrewHostsStore.load(path: h.common + "/" + CrewHosts.file) else { return XCTFail("no hosts file") }
+        XCTAssertEqual(hosts.placement(on: "other-box")?.core, "core-of-other-box", "a launch notes the machine's id")
+        // The old machine is back. A refresh says the same.
+        h.core.update { $0.unreachableMachines = [] }
+        let seen = "build-box has a terminal that says it is fx-dev (build-box/t2)"
+        for look in ["first", "refreshed"] {
+            let lists = h.core.callsTo("machine.list").count, plan = try planAgain(h)
+            XCTAssertEqual(plan.actions.map(\.action), ["running", "running"], "\(look): \(plan.warnings)")
+            XCTAssertEqual(plan.warnings.filter { $0.hasPrefix(seen + ", and ") && $0.contains("hc kill build-box/t2") }.count, 1, "\(look): \(plan.warnings)")
+            XCTAssertFalse(plan.warnings.contains { $0.contains("could not read") }, "\(look): \(plan.warnings)")
+            XCTAssertEqual(h.core.callsTo("machine.list").count, lists + 1, look)
+        }
+        h.core.overrides["machine.list"] = { _ in ["machines": 5] }
+        let unread = try planAgain(h).warnings
+        XCTAssertEqual(unread.filter { $0.hasPrefix(seen + ". wooloo could not read the machines of this core") }.count, 1, "\(unread)")
+        XCTAssertFalse(unread.contains { $0.contains("hc kill") }, "\(unread)")
+        // With no copy in sight nothing is asked.
+        h.core.update { core in core.terminals.removeAll { $0.address == "build-box/t2" } }
+        let lists = h.core.callsTo("machine.list").count
+        XCTAssertFalse(try planAgain(h).warnings.contains { $0.contains("could not read") })
+        XCTAssertEqual(h.core.callsTo("machine.list").count, lists)
+    }
+
     // MARK: Messages on their way (4.1g)
 
     /// A send holds its role's lock while the project's is free. A start neither ends the terminal it goes to nor types there.

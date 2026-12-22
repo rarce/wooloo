@@ -65,13 +65,12 @@ struct CrewRosterStar: Equatable, Sendable {
         case .hosts(let read): hosts = read
         }
         let known = hosts.isEmpty ? nil : machines()
-        let input = CrewRemotePlan.Input(here: here, hosts: hosts, facts: .init(machines: known, hubVersion: nil, hub: .absent), terminals: terminals)
+        let input = CrewRemotePlan.Input(here: here, hosts: hosts, facts: .init(machines: known, hubVersion: nil, hub: .absent, machinesUnread: known == nil && !hosts.isEmpty),
+                                         terminals: terminals)
         for role in roles {
             guard let claim = CrewPlanner.claim(of: role, resuming: nil, crew: crew, in: input) else { continue }
-            // A noted id and no list: the machine may be the role's own, under another name.
-            let isUnread = known == nil && hosts.machine(of: role).flatMap(hosts.placement(on:))?.core != nil
             let origin: Copy.Origin = switch claim.origin {
-            case .here: isUnread ? .mayBeTheRole : .ours
+            case .here: claim.mayBeOn == nil ? .ours : .mayBeTheRole
             case .anotherCore: .anotherCore
             case .anotherSession, .unsaid: .unproved
             }

@@ -53,9 +53,15 @@ enum CrewRemoteFacts {
             }
             if isOrphan { replaced.insert(machine) }
         }
-        // Nothing is started: no core is asked.
-        if absent.isEmpty, replaced.isEmpty { return input }
+        // A terminal elsewhere that says it is a placed role is a copy, or the role itself on its machine under another name: only the list tells.
+        let hasCopy = hosts.machines.values.contains { $0.core != nil && CrewPlanner.claim(of: $0.role, resuming: nil, crew: crew, in: input)?.origin == .here }
+        // Nothing is started and nothing is in doubt: no core is asked.
+        if absent.isEmpty, replaced.isEmpty, !hasCopy { return input }
         let machines = try? CrewMachines.list(on: connection)
+        if absent.isEmpty, replaced.isEmpty {
+            (input.facts.machines, input.facts.machinesUnread) = (machines, machines == nil)
+            return input
+        }
         var probes: [String: CrewRemotePlan.Probed] = [:], presence: [String: CrewMachines.Presence] = [:]
         let listed = terminals.map { CrewMachines.Listed(address: $0.address, isLive: $0.state == "live", tab: $0.label("crew.tab")) }
         for (machine, placement) in hosts.sorted where absent.contains(machine) || replaced.contains(machine) {
@@ -75,7 +81,7 @@ enum CrewRemoteFacts {
             }
         }
         input.facts = CrewRemotePlan.Facts(machines: machines, hubVersion: try? CrewMachines.hubVersion(on: connection), hub: .absent,
-                                           probes: probes, presence: presence)
+                                           probes: probes, presence: presence, machinesUnread: machines == nil)
         return input
     }
 
