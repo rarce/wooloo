@@ -17,9 +17,13 @@ final class CrewRemotePlanTests: XCTestCase {
     }
 
     private func facts(machines: [CrewMachines.Machine]?? = nil, hubVersion: String? = "0.1.23", hub: CrewRemotePlan.Hub = .live,
-                       probes: [String: CrewRemotePlan.Probed]? = nil) -> CrewRemotePlan.Facts {
-        .init(machines: machines ?? [machine()], hubVersion: hubVersion, hub: hub,
-              probes: probes ?? ["build-box": .answered(probe)])
+                       probes: [String: CrewRemotePlan.Probed]? = nil,
+                       presence: [String: CrewMachines.Presence]? = nil) -> CrewRemotePlan.Facts {
+        // Every machine says that its role is absent, unless a test says otherwise.
+        let probes = probes ?? ["build-box": .answered(probe)]
+        let known = Set((machines ?? [machine()])?.map(\.name) ?? [])
+        return .init(machines: machines ?? [machine()], hubVersion: hubVersion, hub: hub, probes: probes,
+                     presence: presence ?? Dictionary(uniqueKeysWithValues: known.map { ($0, .absent) }))
     }
 
     private func verdict(_ hosts: CrewHosts, facts: CrewRemotePlan.Facts, roles: [CrewRemotePlan.Role]? = nil,
@@ -52,6 +56,48 @@ final class CrewRemotePlanTests: XCTestCase {
         XCTAssertTrue(through.ready)
         XCTAssertEqual(through.resolvedRoot, "/srv/real/wooloo")
         XCTAssertEqual(CrewHostsPath.compare(root: "/home/ci/wooloo", resolvedRoot: through.resolvedRoot, reported: "/srv/real/wooloo"), .same)
+    }
+
+    // MARK: Whether it runs there
+
+    func testOnlyAnAbsentRoleIsReadyAndOneThatWasNotAskedIsNot() throws {
+        func problems(_ presence: [String: CrewMachines.Presence], listed: Set<String> = []) throws -> [CrewRemotePlan.Problem] {
+            CrewRemotePlan.verdicts(hosts: try hosts(), writer: "lead", roles: roles, facts: facts(probes: [:], presence: presence), listed: listed)[0].problems
+        }
+        XCTAssertEqual(try problems([:]), [.terminalsUnreadable], "Not asked is no answer")
+        XCTAssertEqual(try problems(["build-box": .unknown(.unanswered)]), [.terminalsUnreadable])
+        XCTAssertEqual(try problems(["build-box": .unlisted]), [.terminalUnlisted], "and nothing is said of `hc`, which was not asked")
+        XCTAssertEqual(try problems(["build-box": .absent]), [.machineUnanswered], "Absent: the prerequisites are next")
+        XCTAssertEqual(try problems([:], listed: ["dev"]), [.machineUnanswered], "A role the list shows, to be replaced, needs no answer")
+        XCTAssertEqual(CrewRemotePlan.Problem.terminalsUnreadable.message(role: "dev", machine: "build-box"),
+                       "dev: the terminals of build-box could not be read, so nothing says whether it runs there; its role is left as it is")
+        XCTAssertEqual(CrewRemotePlan.Problem.terminalUnlisted.message(role: "dev", machine: "build-box"),
+                       "dev: build-box has a terminal of this crew that this core did not list; its role is left as it is. Preview again")
+    }
+
+    func testAMachineWithoutHcSaysThatAndNotThatItsTerminalsCouldNotBeRead() throws {
+        func problems(_ presence: CrewMachines.Presence, _ probe: CrewRemotePlan.Probed?) throws -> [CrewRemotePlan.Problem] {
+            try XCTUnwrap(verdict(try hosts(), facts: facts(probes: probe.map { ["build-box": $0] } ?? [:], presence: ["build-box": presence]))).problems
+        }
+        let bare = CrewMachines.Probe(hc: false, physicalRoot: "/home/ci/wooloo", claude: true)
+        XCTAssertEqual(try problems(.unknown(.unusable), .answered(bare)), [.hcMissing])
+        XCTAssertEqual(try problems(.unknown(.unusable), .answered(.init(hc: false, physicalRoot: nil, claude: false))),
+                       [.hcMissing, .claudeMissing, .rootMissing("/home/ci/wooloo")], "and all it lacks, as before")
+        XCTAssertEqual(try problems(.unknown(.unusable), .answered(probe)), [.terminalsUnreadable], "`hc` is there: its answer is what failed")
+        XCTAssertEqual(try problems(.unknown(.unusable), .unanswered), [.terminalsUnreadable])
+        XCTAssertEqual(try problems(.unknown(.unusable), nil), [.terminalsUnreadable])
+        XCTAssertEqual(try problems(.unlisted, .answered(bare)), [.terminalUnlisted], "a terminal that was seen is never explained away")
+    }
+
+    func testAMachineThatCannotBeAskedSaysWhy() {
+        func problem(_ machines: [CrewMachines.Machine]?) -> CrewRemotePlan.Problem? {
+            CrewRemotePlan.presenceProblem(on: "build-box", facts: .init(machines: machines, hubVersion: nil, hub: .live))
+        }
+        XCTAssertEqual(problem(nil), .machinesUnreadable)
+        XCTAssertEqual(problem([]), .unknownMachine)
+        XCTAssertEqual(problem([machine(state: "unreachable", why: "refused")]), .machineNotConnected(state: "unreachable", why: "refused"))
+        XCTAssertEqual(problem([machine()]), .terminalsUnreadable)
+        XCTAssertNil(CrewRemotePlan.presenceProblem(on: "build-box", facts: facts()))
     }
 
     // MARK: The role

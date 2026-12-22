@@ -2325,7 +2325,10 @@ extension CrewLauncherTests {
         XCTAssertEqual(plan.consents?.map(\.machine), ["build-box"])
         XCTAssertEqual(plan.consents?.first?.hub, "fx-lead")
         XCTAssertNotNil(plan.consentsFingerprint)
-        XCTAssertEqual(h.core.callsTo("machine.exec").count, 1, "One question to the machine: hc, claude and the root")
+        // Two questions to the machine: whether the crew has a terminal there, and then hc, claude and the root.
+        let lines = h.core.callsTo("machine.exec").map { $0.params["line"] as? String }
+        XCTAssertEqual(lines, [CrewMachines.terminalsLine(crew: CrewPlanner.crewID(root: h.root)), CrewMachines.probeLine(root: "/home/ci/wooloo")])
+        XCTAssertTrue(h.core.callsTo("machine.exec").allSatisfy { $0.params["on"] as? String == "build-box" })
         XCTAssertEqual(h.runs().count, 0)
     }
 
@@ -2336,8 +2339,9 @@ extension CrewLauncherTests {
             XCTAssertTrue($0.localizedDescription.contains("Running a role on build-box needs your confirmation"), $0.localizedDescription)
         }
         XCTAssertEqual(h.runs().count, 0)
-        // The plan asked the machine once, and so did the start's own plan, which it compares with the one the person confirmed.
-        XCTAssertEqual(h.core.callsTo("machine.exec").count, 2)
+        // The plan asked the machine its two questions, and so did the start's own plan, which it compares with the one the person confirmed.
+        let questions = [CrewMachines.terminalsLine(crew: CrewPlanner.crewID(root: h.root)), CrewMachines.probeLine(root: "/home/ci/wooloo")]
+        XCTAssertEqual(h.core.callsTo("machine.exec").map { $0.params["line"] as? String }, questions + questions)
         XCTAssertTrue(h.core.callsTo("machine.exec").allSatisfy { ($0.params["line"] as? String)?.contains("cat >") != true },
                       "Nothing was written on the machine")
     }
@@ -2386,11 +2390,15 @@ extension CrewLauncherTests {
         // What launched it is kept with its placement, and what the person accepted is not asked again.
         let hosts = CrewHostsStore.read(path: h.common + "/" + CrewHosts.file)
         XCTAssertEqual(hosts.placement(on: "build-box")?.session, "crew-test")
-        // The plan and the start's own plan each asked the machine (`hc`, `claude`, the root), the start asked how it names the hub
-        // (`hc get` of the role's own terminal) and wrote the prompt.
+        // The plan and the start's own plan each asked the machine (the crew's terminals there, then `hc`, `claude` and the root), the start
+        // asked how it names the hub (`hc get` of the role's own terminal) and wrote the prompt.
         let (execs, lists, statuses) = (h.core.callsTo("machine.exec").count, h.core.callsTo("machine.list").count,
                                         h.core.callsTo("server.status").count)
-        XCTAssertEqual(execs, 2 + 1 + writes.count)
+        let lines = h.core.callsTo("machine.exec").compactMap { $0.params["line"] as? String }
+        XCTAssertEqual(lines.filter { $0 == CrewMachines.terminalsLine(crew: CrewPlanner.crewID(root: h.root)) }.count, 2)
+        XCTAssertEqual(lines.filter { $0 == CrewMachines.probeLine(root: "/home/ci/wooloo") }.count, 2)
+        XCTAssertEqual(lines.filter { $0.contains("hc --json get") }.count, 1)
+        XCTAssertEqual(execs, 2 + 2 + 1 + writes.count, "and nothing else")
         let again = try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, on: h.connection, host: h.tools.host,
                                               hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
         XCTAssertNil(again.consents)
@@ -2771,7 +2779,7 @@ extension CrewLauncherTests {
         h.core.update { $0.listOmitsFacts = true }
         let reachable = try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, on: h.connection, host: h.tools.host,
                                                   hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
-        h.core.update { $0.unreachableMachines = ["build-box"] }
+        h.core.update { $0.lostMachines = ["build-box"] }
         let down = try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, on: h.connection, host: h.tools.host,
                                              hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
         XCTAssertEqual(down.actions.map(\.role), ["fx-lead", "fx-dev"])

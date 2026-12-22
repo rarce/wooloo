@@ -78,12 +78,17 @@ enum CrewRemotePlan {
         var hub: Hub
         /// By machine name; a machine that was not asked has no entry.
         var probes: [String: Probed]
+        /// By machine name, for a placed role that the core's list does not show there. One with no entry was not asked, which is no
+        /// answer: the role is not started.
+        var presence: [String: CrewMachines.Presence]
 
-        init(machines: [CrewMachines.Machine]?, hubVersion: String?, hub: Hub, probes: [String: Probed] = [:]) {
+        init(machines: [CrewMachines.Machine]?, hubVersion: String?, hub: Hub, probes: [String: Probed] = [:],
+             presence: [String: CrewMachines.Presence] = [:]) {
             self.machines = machines
             self.hubVersion = hubVersion
             self.hub = hub
             self.probes = probes
+            self.presence = presence
         }
     }
 
@@ -102,6 +107,10 @@ enum CrewRemotePlan {
         case machineCoreOld(String)
         case hubNotRunning(String)
         case hubUnknown(String)
+        /// The core's list does not show the role on the machine, and the machine did not say whether it runs there.
+        case terminalsUnreadable
+        /// The machine has a live terminal of the crew that the core's list does not show.
+        case terminalUnlisted
         /// It was not asked, or it did not answer.
         case machineUnanswered
         case hcMissing
@@ -137,6 +146,10 @@ enum CrewRemotePlan {
                 "the hub \(hub) is not running, and nothing in this plan starts it, so \(role) would have nothing to call back to"
             case .hubUnknown(let hub):
                 "could not tell whether the hub \(hub) is running"
+            case .terminalsUnreadable:
+                "\(role): the terminals of \(machine) could not be read, so nothing says whether it runs there; its role is left as it is"
+            case .terminalUnlisted:
+                "\(role): \(machine) has a terminal of this crew that this core did not list; its role is left as it is. Preview again"
             case .machineUnanswered:
                 "\(machine) did not answer the check of its `hc`, `claude` and checkout, so \(role) cannot be started there"
             case .hcMissing:
@@ -169,9 +182,25 @@ enum CrewRemotePlan {
         hosts.hubRole(writer: writer, roles: roles.map(\.name))
     }
 
+    /// Why the role placed on `machine`, which the core's list does not show there, may not be started: nil only when the machine
+    /// answered that it does not run there (`CrewMachines.Presence.absent`). A machine without `hc` cannot say it, and that is the reason then.
+    static func presenceProblem(on machine: String, facts: Facts) -> Problem? {
+        switch facts.presence[machine] ?? .unknown(CrewMachines.doubt(about: machine, in: facts.machines) ?? .unanswered) {
+        case .absent: nil
+        case .unlisted: .terminalUnlisted
+        case .unknown(.machinesUnreadable): .machinesUnreadable
+        case .unknown(.unknownMachine): .unknownMachine
+        case .unknown(.notConnected(let state, let why)): .machineNotConnected(state: state, why: why)
+        case .unknown(.unanswered): .terminalsUnreadable
+        case .unknown(.unusable):
+            if case .answered(let probe)? = facts.probes[machine], !probe.hc { .hcMissing } else { .terminalsUnreadable }
+        }
+    }
+
     /// A verdict for each role the hosts file places, in the crew's order of roles (roles it names that the crew
-    /// does not have come last, in machine order). Nothing for a crew with no placed role.
-    static func verdicts(hosts: CrewHosts, writer: String, roles: [Role], facts: Facts) -> [Verdict] {
+    /// does not have come last, in machine order). Nothing for a crew with no placed role. `listed` are the roles whose terminal the
+    /// core's list shows on their machine (one that is replaced): any other is ready only if its machine says that it is absent.
+    static func verdicts(hosts: CrewHosts, writer: String, roles: [Role], facts: Facts, listed: Set<String> = []) -> [Verdict] {
         guard !hosts.isEmpty else { return [] }
         let hub = hubRole(hosts: hosts, writer: writer, roles: roles) ?? ""
         let placed = hosts.machines.sorted { $0.key < $1.key }
@@ -217,8 +246,12 @@ enum CrewRemotePlan {
             // A root wooloo cannot put in a command is not probed (see `CrewRemoteFacts`) and has nothing to check.
             if !CrewHostsPath.shellSafe(placement.root) { problems.append(.unsafeRoot) }
 
-            // What the machine said about `hc`, `claude` and the checkout; only a machine that is there can be asked.
+            // What the machine said about the role, and then about `hc`, `claude` and the checkout; only a machine that is there can
+            // be asked. When it did not say that the role is absent, that is the reason, unless it has no `hc`: then what it lacks is said.
             if known?.isConnected == true, CrewHostsPath.shellSafe(placement.root) {
+                if !listed.contains(placement.role), let problem = presenceProblem(on: machine, facts: facts), problem != .hcMissing {
+                    return Verdict(role: placement.role, machine: machine, problems: problems + [problem], resolvedRoot: nil)
+                }
                 switch facts.probes[machine] ?? .unanswered {
                 case .unanswered: problems.append(.machineUnanswered)
                 case .answered(let probe):

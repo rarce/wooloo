@@ -212,6 +212,11 @@ enum CrewPlanner {
                     plan.steps.append(.warn("\(role.name): \(why)"))
                     continue
                 case .replace(let replacement):
+                    if let why = remoteRefusal(role.name, crew: crew, in: remote) {
+                        plan.verdicts.append((role.name, .leaveAlone(why)))
+                        plan.steps.append(.warn(why))
+                        continue
+                    }
                     deferred.append((role, replacement.session, replacement))
                     continue
                 }
@@ -233,9 +238,21 @@ enum CrewPlanner {
                     let why = "\(machine) could not be reached; its role is left as it is"
                     plan.verdicts.append((role.name, .leaveAlone(why)))
                     plan.steps.append(.warn("\(role.name): \(why)"))
+                } else if let remote, let why = remoteRefusal(role.name, crew: crew, in: remote) {
+                    // Resuming the tab that is here would open the conversation twice if the role runs on its machine.
+                    plan.verdicts.append((role.name, .leaveAlone(why)))
+                    plan.steps.append(.warn(why))
                 } else {
                     stoppedTab(manifest, role, tabs: sameTabs, workspace: workspace, environment: e, into: &plan)
                 }
+                continue
+            }
+            // A machine holds one role of a crew: another one that still runs there is said before anything else.
+            if let remote, let machine = remote.hosts.machine(of: role.name),
+               otherRole(than: role.name, on: machine, crew: crew, in: remote.terminals) != nil,
+               let why = remoteRefusal(role.name, crew: crew, in: remote) {
+                plan.verdicts.append((role.name, .leaveAlone(why)))
+                plan.steps.append(.warn(why))
                 continue
             }
             if let first = foreign.first {

@@ -105,8 +105,16 @@ final class FakeCore: @unchecked Sendable {
     /// The `foreground.cwd` a terminal started `on` a machine reports, by machine: the process's physical directory,
     /// which is the run's `cwd` unless a link was written there.
     var reportedCwd: [String: String] = [:]
-    /// Machines whose terminals `terminal.get` cannot read (the line is down), though `terminal.list` still shows them.
+    /// Machines whose line is down: as core 0.1.23 does, `machine.list` says so, `terminal.list` leaves their terminals out with no
+    /// error, and neither `terminal.get` nor `machine.exec` reaches them.
     var unreachableMachines: Set<String> = []
+    /// Machines that `machine.list` calls connected and whose terminals `terminal.list` leaves out with no error, as core 0.1.23 does with
+    /// one that did not answer within 3 s. `machine.exec` still answers for them (`terminalsAnswer` replaces the answer).
+    var slowMachines: Set<String> = []
+    /// Machines whose line drops after `terminal.list` showed their terminals: `terminal.get` cannot read them.
+    var lostMachines: Set<String> = []
+    /// What a machine says to `hc --json ls`, by machine; without an entry it lists its own live terminals with the labels asked for.
+    var terminalsAnswer: [String: (code: Int, stdout: String, stderr: String)] = [:]
     private(set) var connections: [FakeCoreServer] = []
 
     // MARK: Records that outlive a kill (herdr-core's `kept`/`finished`, phase 2b)
@@ -258,6 +266,31 @@ final class FakeCore: @unchecked Sendable {
         if inWord { words.append(word) }
         return words
     }
+
+    /// The terminals `terminal.list` shows. Called under the lock.
+    fileprivate func listed(all: Bool) -> [CoreTerminal] {
+        terminals.filter { terminal in
+            let machine = terminal.address.firstIndex(of: "/").map { String(terminal.address[..<$0]) }
+            return !(machine.map { unreachableMachines.contains($0) || slowMachines.contains($0) } ?? false)
+                && (!keepsFinished || all || terminal.state == "live")
+        }
+    }
+
+    /// What `machine`'s own core prints for `hc --json ls [--label k=v]…` in `line`, nil for another line: its addresses have no
+    /// machine and its rows no labels. Called under the lock.
+    fileprivate func terminalsSaid(by machine: String, to line: String) -> (code: Int, stdout: String, stderr: String)? {
+        let outer = Self.shellWords(line)
+        let words = outer.first == "/bin/sh" && outer.count == 3 ? Self.shellWords(outer[2]) : outer
+        guard words.prefix(3) == ["hc", "--json", "ls"] else { return nil }
+        if let answer = terminalsAnswer[machine] { return answer }
+        let asked = words.indices.filter { words[$0] == "--label" && $0 + 1 < words.count }.map { words[$0 + 1] }
+        let rows = terminals.filter { terminal in
+            terminal.address.hasPrefix(machine + "/") && terminal.state == "live"
+                && asked.allSatisfy { pair in terminal.labels.contains { "\($0.key)=\($0.value)" == pair } }
+        }.map { "{\"address\":\"\($0.address.dropFirst(machine.count + 1))\",\"state\":\"live\"}" }
+        return (0, "{\"hidden_finished\":0,\"terminals\":[" + rows.joined(separator: ",") + "]}\n", "")
+    }
+
     func update(_ change: (FakeCore) -> Void) { lock.withLock { change(self) } }
 }
 
@@ -449,7 +482,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
         } else {
             switch method {
             case "terminal.list":
-                let shown = core.keepsFinished && params["all"] as? Bool != true ? core.terminals.filter { $0.state == "live" } : core.terminals
+                let shown = core.listed(all: params["all"] as? Bool == true)
                 result = ["terminals": core.facts.isEmpty || core.listOmitsFacts ? try encoded(shown) : try shown.map(core.raw),
                           "hidden_finished": 0, "machines": []]
             case "terminal.get":
@@ -457,7 +490,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                     errorKind = "unavailable"
                     result = nil
                 } else if let machine = (params["terminal"] as? String).flatMap({ address in address.firstIndex(of: "/").map { String(address[..<$0]) } }),
-                   core.unreachableMachines.contains(machine) {
+                   core.unreachableMachines.contains(machine) || core.lostMachines.contains(machine) {
                     errorKind = "unavailable"
                     result = nil
                 } else if let address = params["terminal"] as? String, core.terminals.contains(where: { $0.address == address }) {
@@ -513,10 +546,17 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 let physical = machine.flatMap { core.reportedCwd[$0] } ?? terminal.cwd
                 if core.tracksShells { core.facts[terminal.address] = ["pid": pid, "argv": params["argv"] ?? [], "foreground": ["pid": pid, "argv": ["/bin/zsh", "-l"], "cwd": physical]] }
                 result = try encoded(terminal)
-            case "machine.list": result = ["machines": core.machines]
+            case "machine.list":
+                result = ["machines": core.machines.map { machine in
+                    core.unreachableMachines.contains(machine["name"] as? String ?? "")
+                        ? machine.merging(["state": "unreachable", "why": "timed out"]) { $1 } : machine
+                }]
             case "server.status": result = ["core": ["id": core.coreID, "name": "fake"], "version": core.version, "pid": 1, "uptime_ms": 1]
+            case "machine.exec" where core.unreachableMachines.contains(params["on"] as? String ?? ""):
+                errorKind = "unavailable"
+                result = nil
             case "machine.exec":
-                let answered = core.inputAnswer(params) ?? core.machineExec?(params) ?? (code: 0, stdout: "", stderr: "")
+                let answered = core.inputAnswer(params) ?? core.terminalsSaid(by: params["on"] as? String ?? "", to: params["line"] as? String ?? "") ?? core.machineExec?(params) ?? (code: 0, stdout: "", stderr: "")
                 result = ["code": answered.code, "stdout": Data(answered.stdout.utf8).base64EncodedString(),
                           "stderr": Data(answered.stderr.utf8).base64EncodedString(), "truncated": false, "timed_out": false, "ms": 1]
             case "terminal.kill":

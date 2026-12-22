@@ -154,7 +154,7 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
     private var devArgv: [String] { ["claude", "--resume", devSession, "-n", "fx-dev-\(devSession)"] }
 
     func testATerminalWhoseMachineLineIsDownIsUnreachableAndDoesNotStopTheOthers() throws {
-        core.update { $0.unreachableMachines = ["build-box"] }
+        core.update { $0.lostMachines = ["build-box"] }
         let output = run(["peer", "fx-dev"])
         XCTAssertEqual(output.status, 1)
         XCTAssertEqual(refusedStatus(output), "unreachable")
@@ -180,7 +180,7 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
     func testAnUnreachableTerminalOfTheRecipientsRoleStillMakesItAmbiguous() throws {
         try addClaimant("t4", like: "build-box/t2")
         for down in [false, true] {
-            core.update { $0.unreachableMachines = down ? ["build-box"] : [] }
+            core.update { $0.lostMachines = down ? ["build-box"] : [] }
             for output in [run(["peer", "fx-dev"]), send(token: "bbbbbbbbbbbbbbbb:\(devSession)")] {
                 XCTAssertEqual(refusedStatus(output), "ambiguous", "down: \(down) \(detail(output))")
                 XCTAssertTrue(detail(output).contains("t4") && detail(output).contains("build-box/t2"), detail(output))
@@ -194,7 +194,7 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         environment["HC_TERMINAL_ID"] = "t4"
         environment["WOOLOO_CREW_INSTANCE"] = "bbbbbbbbbbbbbbbb"
         for down in [false, true] {
-            core.update { $0.unreachableMachines = down ? ["build-box"] : [] }
+            core.update { $0.lostMachines = down ? ["build-box"] : [] }
             let output = run(["peer", "fx-qa"])
             XCTAssertEqual(refusedStatus(output), "ambiguous", "down: \(down) \(detail(output))")
         }
