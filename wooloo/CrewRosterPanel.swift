@@ -485,6 +485,19 @@ struct CrewRosterPanel: View {
             : "Open the terminal for \(row.name)"
     }
 
+    /// The dot of an agent's state. A role that is not seen on its machine has a question mark instead: a dot, also an empty one, would say
+    /// something of it that isn't known.
+    @ViewBuilder private func stateMark(_ row: CrewRosterRow) -> some View {
+        if let place = row.place, !row.live {
+            AgentStatusDot(state: nil).hidden().overlay {
+                Image(systemName: "questionmark.circle").font(.system(size: typography.caption, weight: .semibold))
+                    .foregroundStyle(place.isWarning ? theme.warningText : theme.subtext)
+            }
+        } else {
+            AgentStatusDot(state: row.state)
+        }
+    }
+
     /// A role: its state mark and name, and what the board says it is doing. Clicking opens its
     /// terminal; editing the role is in its context menu.
     private func roleRow(_ row: CrewRosterRow) -> some View {
@@ -492,7 +505,7 @@ struct CrewRosterPanel: View {
             if let address = row.addresses.first { open(address, for: row.name) } else { manage(false, row.name) }
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
-                AgentStatusDot(state: row.state)
+                stateMark(row)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
@@ -522,9 +535,11 @@ struct CrewRosterPanel: View {
                         let text = Text(line)
                             .font(.system(size: typography.caption))
                         if let place = row.place {
-                            text.foregroundStyle(place.isWarning ? theme.warningText : theme.subtext)
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                if place.isWarning { Image(systemName: "exclamationmark.triangle").font(.system(size: typography.caption)) }
+                                text.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                            }
+                            .foregroundStyle(place.isWarning ? theme.warningText : theme.subtext)
                         } else {
                             text.dimForeground().lineLimit(1)
                         }
