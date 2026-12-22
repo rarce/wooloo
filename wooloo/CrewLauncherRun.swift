@@ -501,7 +501,7 @@ extension CrewLauncher {
             case .unread: warnUnread(name, pane)
             case .exited: throw Failure(Self.exited(name, pane))
             }
-            try recordVersion(name: name, pane: pane)
+            recordVersion(name: name, pane: pane)
             remember(name: name, session: conversation)
         }
 
@@ -547,7 +547,7 @@ extension CrewLauncher {
                 warnings.append("\(name): session \(conversation) had no saved conversation in this folder; started a new one in \(pane)"
                     + (waiting ? ", where it waits for an answer" : ""))
             }
-            try recordVersion(name: name, pane: pane)
+            recordVersion(name: name, pane: pane)
             remember(name: name, session: conversation)
         }
 
@@ -571,7 +571,7 @@ extension CrewLauncher {
             case .unread: warnUnread(name, pane)
             case .exited: throw Restart.CouldNotResume(session: conversation)
             }
-            try recordVersion(name: name, pane: pane)
+            recordVersion(name: name, pane: pane)
             remember(name: name, session: conversation)
         }
 
@@ -691,20 +691,21 @@ extension CrewLauncher {
         /// Notes on the terminal the version of the Claude the last launch put in front and its pid, so that the roster can
         /// tell a role that runs an older one (`CrewRestart.startedVersion`). Nothing is noted without both; not being
         /// able to is no failure of the launch. A role on a machine runs that machine's `claude`, never this Mac's.
-        private func recordVersion(name: String, pane: String) throws {
+        private func recordVersion(name: String, pane: String) {
             guard let pid = launchedPid, pid >= 0 else { return }
             let found: String?
             if let machine = CrewPlanner.machine(of: pane) { found = CrewMachines.claudeVersion(on: connection, machine: machine) } else { found = currentVersion() }
-            guard let version = found.flatMap(CrewClaudeAvailability.Version.init(parsing:))?.description else {
+            let labels: [String: String]
+            if let version = found.flatMap(CrewClaudeAvailability.Version.init(parsing:))?.description {
+                labels = [CrewRestart.versionLabel: version, CrewRestart.pidLabel: String(pid)]
+            } else {
                 // The one noted is that of the Claude that was there before.
-                if let old = try? facts(of: pane, for: name).labels[CrewRestart.versionLabel], !old.isEmpty { try label(pane, [CrewRestart.versionLabel: ""], for: name) }
-                return
+                guard let old = try? facts(of: pane, for: name).labels[CrewRestart.versionLabel], !old.isEmpty else { return }
+                labels = [CrewRestart.versionLabel: ""]
             }
-            // No cancellation check: the agent is in front already, and a Cancel here would call a role that runs "stopped".
+            // Neither a refusal nor a Cancel stops here: the agent is in front already, and either would call a role that runs "stopped".
             do {
-                _ = try connection.call("terminal.label", ["terminal": pane, "labels": [CrewRestart.versionLabel: version,
-                                                                                        CrewRestart.pidLabel: String(pid)]],
-                                        as: CrewLauncher.Accepted.self)
+                _ = try connection.call("terminal.label", ["terminal": pane, "labels": labels], as: CrewLauncher.Accepted.self)
             } catch {
                 warnings.append("could not note the version of claude that \(name) runs (\(Self.describe(error)))")
             }
