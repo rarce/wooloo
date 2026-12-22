@@ -43,7 +43,7 @@ A new find's deeper attach (#483), same Mac, core 0.1.23, 2026-12-22 (`scripts/f
 | find-history-200x60 | 204 KB | 1046.5 / 1086.4 µs | 2274.7 µs | 909.4 µs | 4381.4 µs (225 fps) |
 | find-history-80x24 | 510 KB | 1062.6 / 1128.3 µs | 660.9 µs | 279.0 µs | 2050.7 µs (474 fps) |
 
-`emulate` writes the whole paint at once, so its max is the longest the presentation lock would be held: far below a 16 ms frame, and the candidate is not fed in slices.
+`emulate` writes the whole paint at once, so its max is the longest the presentation lock would be held: far below a 16 ms frame, and the candidate is not fed in slices. These are the paints of a core with the default `history_mb`; a larger one gives a larger paint and a longer hold, which was not measured.
 
 ## Core E2E protocol (Phase 0)
 
