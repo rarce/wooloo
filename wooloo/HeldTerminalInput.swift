@@ -29,8 +29,8 @@ struct HeldTerminalInput<Item> {
     /// When the last key that reached the terminal was typed.
     private var lastReached: TimeInterval?
     /// `lastKey`: the last one that was dropped or refused. `awaitsScreen`: the pause counts from when the screen is there, since keys may
-    /// have been typed meanwhile that wooloo never saw.
-    private var refusal: (lastKey: TimeInterval, partSent: Bool, reason: HeldTerminalInputLoss, awaitsScreen: Bool)?
+    /// have been typed meanwhile that wooloo never saw. `silent`: nobody is known to have typed, so there is nothing to say.
+    private var refusal: (lastKey: TimeInterval, partSent: Bool, reason: HeldTerminalInputLoss, awaitsScreen: Bool, silent: Bool)?
     private var notice: (start: TimeInterval, partSent: Bool, reason: HeldTerminalInputLoss)?
     /// No click waits that is older than this.
     private var oldestClick: TimeInterval?
@@ -59,15 +59,25 @@ struct HeldTerminalInput<Item> {
             self.notice = nil
         }
         dropOldClicks(at: now)
-        guard refusal == nil else { refusal?.lastKey = now; return false }
+        guard refusal == nil else {
+            refusal?.lastKey = now
+            refusal?.silent = false
+            return false
+        }
         return true
     }
 
     /// A key came that can't go for `reason`, and neither can the rest of its run.
     mutating func refuse(_ reason: HeldTerminalInputLoss, at now: TimeInterval) {
         lose(reason, at: now, withSent: true, awaitsScreen: true)
-        refusal = (now, refusal?.partSent ?? false, reason, true)
+        refusal = (now, refusal?.partSent ?? false, reason, true, false)
         notice = nil
+    }
+
+    /// Without a connection the window shows no terminal, so nobody sees what is typed at it: a key in the first `pause` after the screen
+    /// may be the end of a command, and is refused.
+    mutating func mayMissKeys(at now: TimeInterval) {
+        if refusal == nil { refusal = (now, false, .connection, true, true) }
     }
 
     /// What waits is for a connection or a program that is gone: all of it goes, and the rest of its run is refused. `withSent`: a run that
@@ -83,7 +93,7 @@ struct HeldTerminalInput<Item> {
             if reason != .events { refusal?.reason = reason }
             if awaitsScreen { refusal?.awaitsScreen = true }
         } else if let lastKey {
-            refusal = (lastKey, partSent, reason, awaitsScreen)
+            refusal = (lastKey, partSent, reason, awaitsScreen, false)
             notice = nil
         }
     }
@@ -145,6 +155,7 @@ struct HeldTerminalInput<Item> {
 
     func message(ready: Bool, connected: Bool = true) -> HeldTerminalInputMessage? {
         if let refusal {
+            if refusal.silent { return nil }
             guard connected else { return .noConnection(partSent: refusal.partSent) }
             return ready ? .pause(partSent: refusal.partSent, reason: refusal.reason) : .noScreen(partSent: refusal.partSent, reason: refusal.reason)
         }
@@ -169,7 +180,7 @@ struct HeldTerminalInput<Item> {
         guard let last = entries.lastIndex(where: \.typed) else { return }
         let partSent = isCut
         if refusing || now - entries[last].at < times.pause {
-            refusal = (entries[last].at, partSent, .tooLate, false)
+            refusal = (entries[last].at, partSent, .tooLate, false, false)
             notice = nil
             entries = []
         } else {
@@ -195,6 +206,7 @@ struct HeldTerminalInput<Item> {
         }
         guard let refusal, !refuses(at: now, ready: ready) else { return }
         self.refusal = nil
+        if refusal.silent { return }
         // The screen does not take the news with it: the person gets the time to read that text was lost.
         notice = (now, refusal.partSent, refusal.reason)
     }

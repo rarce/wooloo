@@ -2869,11 +2869,14 @@ final class HeldTerminalInputs: @unchecked Sendable {
     }
 
     /// The window's connection for events and the tree, without which it shows no terminal.
-    func setHasEvents(_ value: Bool) {
+    /// `keyboard`: the terminal that had it until now.
+    func setHasEvents(_ value: Bool, keyboard: String? = nil) {
         lock.withLock {
             guard hasEvents != value else { return }
             hasEvents = value
-            if !value { loseLocked(.connection, in: nil, withSent: true, awaitsScreen: true) }
+            guard !value else { return }
+            loseLocked(.connection, in: nil, withSent: true, awaitsScreen: true)
+            if let keyboard { storedPanes[keyboard, default: .init(times: storedTimes)].mayMissKeys(at: Self.clock()) }
         }
     }
 

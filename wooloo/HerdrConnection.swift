@@ -1012,7 +1012,8 @@ final class HerdrStore: ObservableObject {
                     if case HerdrSocketError.notRunning = error { stopped = true } else { stopped = false }
                     await MainActor.run {
                         guard store.generation == currentGeneration else { return }
-                        store.coreBackend?.heldInputs.setHasEvents(false)
+                        let typesInTerminal = store.snapshot != nil && store.terminalFocused == true && store.isTerminalPanelVisible
+                        store.coreBackend?.heldInputs.setHasEvents(false, keyboard: typesInTerminal ? store.selectedPaneID : nil)
                         store.actionEpoch = UUID()
                         store.snapshot = nil
                         store.publishInputError()

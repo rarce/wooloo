@@ -214,6 +214,25 @@ final class HeldTerminalInputTests: XCTestCase {
         XCTAssertEqual(held.message(ready: false, connected: false), .noConnection(partSent: false))
     }
 
+    /// Typed blind while the window showed no terminal: a key right after the screen is refused, and who types nothing sees nothing.
+    func testKeysThatNobodySawMayHaveBegunTheRun() {
+        for types in [true, false] {
+            var held = Held(), reached: [String] = []
+            held.mayMissKeys(at: 0)
+            held.tick(at: 5, ready: true, waitsForScreen: false, isLate: false)
+            XCTAssertNil(held.message(ready: true))
+            if types {
+                type("d", at: 5.5, into: &held, ready: true, open: true, reached: &reached)
+                XCTAssertEqual(held.message(ready: true), .pause(partSent: false, reason: .connection))
+            }
+            let end = types ? 6.5 : 6
+            held.tick(at: end, ready: true, waitsForScreen: false, isLate: false)
+            XCTAssertEqual(held.message(ready: true), types ? .discarded(partSent: false, reason: .connection) : nil)
+            type("ls", at: end, into: &held, ready: true, open: true, reached: &reached)
+            XCTAssertEqual(reached, ["ls"])
+        }
+    }
+
     /// Lost events break what waits; keys that go straight on are not touched by them. A program that ends breaks both.
     func testLostEventsAndAProgramThatEnded() {
         for (reason, withSent) in [(HeldTerminalInputLoss.events, false), (.program, true)] {
@@ -257,7 +276,7 @@ final class HeldTerminalInputTests: XCTestCase {
             var random = Generator(state: UInt64(seed))
             var held = Held(), reached: [String] = [], runs: [[String]] = []
             var now = 0.0, lastKey = -100.0, ready = Bool.random(using: &random), front = true, late = false, known = Set<Int>()
-            var connected = true, runWasSeen = false
+            var connected = true
             for step in 0..<Int.random(in: 5...80, using: &random) {
                 // Mostly fast typing, at times a pause, rarely an absence.
                 switch Int.random(in: 0..<20, using: &random) {
@@ -272,7 +291,7 @@ final class HeldTerminalInputTests: XCTestCase {
                     connected.toggle()
                     ready = false
                     late = false
-                    if !connected { held.lose(.connection, at: now, withSent: true, awaitsScreen: true) }
+                    if !connected { held.lose(.connection, at: now, withSent: true, awaitsScreen: true); held.mayMissKeys(at: now) }
                 case 17: held.lose(.program, at: now, withSent: true)
                 case 18: held.lose(.events, at: now, withSent: false)
                 case 2: front.toggle(); if front { ready = false; late = false }
@@ -281,15 +300,14 @@ final class HeldTerminalInputTests: XCTestCase {
                 case 5, 6: if ready && front { send(&held, at: now, most: Int.random(in: 1...6, using: &random), reached: &reached) }
                 default:
                     let key = "\(step)"
-                    if now - lastKey >= held.times.pause { runs.append([]); runWasSeen = false }
+                    if now - lastKey >= held.times.pause { runs.append([]) }
                     lastKey = now
                     runs[runs.count - 1].append(key)
                     // Without a connection the window may show no terminal, and then nobody sees the key.
                     if !connected {
-                        if !runWasSeen || Bool.random(using: &random) { held.refuse(.connection, at: now); runWasSeen = true }
+                        if Bool.random(using: &random) { held.refuse(.connection, at: now) }
                     } else {
                         type(key, at: now, into: &held, ready: ready, open: ready && front, reached: &reached)
-                        runWasSeen = true
                     }
                 }
                 checkCuts(seed)

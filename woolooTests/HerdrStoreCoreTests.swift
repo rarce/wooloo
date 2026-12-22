@@ -2113,6 +2113,25 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertNil(store.inputError)
     }
 
+    /// A command begun at the "Disconnected" view, where nobody sees its keys: its end does not reach the terminal that comes back.
+    func testACommandBegunWithoutATerminalDoesNotEndInOne() async throws {
+        core.initialPaint = screen()
+        useHeldInput(minimum: 60, pause: 4)
+        await startTerminal()
+        await waitUntil("attached") { attachedServer() != nil }
+        for server in core.connections { server.close() }
+        await waitUntil("no terminal") { !store.isConnected }
+        await waitUntil("the terminal is back") { store.isConnected && store.surface?.paneIDs == ["t1"] }
+        XCTAssertNil(store.inputError)
+        store.sendText("end", to: "t1")
+        await waitUntil("says it") { store.inputError != nil }
+        await waitUntil("typing works again") {
+            store.inputError == CoreTerminalPresentation.text(of: .discarded(partSent: false, reason: .connection))
+        }
+        store.sendText("ls", to: "t1")
+        await waitUntil("the next command goes") { allTyped == "ls" }
+    }
+
     /// Another core answers after the reconnect, with a terminal at the same address: it gets nothing of the command.
     func testAnotherCoreGetsNothingOfTheCommand() async throws {
         core.initialPaint = screen()
