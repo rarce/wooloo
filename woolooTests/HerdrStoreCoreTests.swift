@@ -272,6 +272,11 @@ final class HerdrStoreCoreTests: XCTestCase {
     /// watches. A window coming back to the front sends its size again.
     func testABackgroundWindowDoesNotSizeTheTerminal() async throws {
         let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        // The third attach is the first active one at 50 columns: its picture says that its stream is installed.
+        core.initialPaintForAttach = { params in
+            let isThird = params["observe"] as? Bool == false && params["cols"] as? Int == 50
+            return Data(("\u{18}\u{1b}[!p" + (isThird ? "THIRD" : "") + "\u{1b}[?9001l").utf8)
+        }
         store.requiresSurfaceForInput = true
         store.updateTerminalHost(theme: theme, focused: true)
         store.connect(toCore: "wooloo-ui-test")
@@ -315,12 +320,8 @@ final class HerdrStoreCoreTests: XCTestCase {
         // Returning to the key window always takes an authoritative fresh paint.
         let current = try XCTUnwrap(core.lock.withLock { server.attachChannels.last })
         // The fake counts that attach when it reads the request. Until its stream is installed, a focus that goes and comes back is served by it
-        // (`testAFocusThatGoesAndComesBackDuringAnAttachIsServedByIt`). A new size is always sent, and only on a stream that is installed.
-        store.resizeSurface(cols: 52, rows: 12, cellWidth: 8, cellHeight: 16)
-        let newSize = CoreFrame.resize(cols: 52, rows: 12, channel: current).payload
-        await waitUntil("active stream installed") {
-            server.recordedFrames().contains { $0.channel == current && $0.kind == .resize && $0.payload == newSize }
-        }
+        // (`testAFocusThatGoesAndComesBackDuringAnAttachIsServedByIt`), and a size that changes makes the app ask again. So wait for its picture.
+        await waitUntil("active stream shown") { store.surface.map { $0.cells.row(0).prefix(5).map(\.symbol).joined() } == "THIRD" }
         store.updateTerminalHost(theme: theme, focused: false)
         store.updateTerminalHost(theme: theme, focused: true)
         await waitUntil("authoritative attach") { core.callsTo("terminal.attach").count == 4 }
