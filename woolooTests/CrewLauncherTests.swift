@@ -3682,7 +3682,7 @@ extension CrewLauncherTests {
                 }
                 XCTAssertThrowsError(try revoke(h, confirmed: revocation.ends.confirmation), what) {
                     let said = $0.localizedDescription
-                    XCTAssertTrue(said.hasPrefix("Revoked t1: the hub and "), "\(what): \(said)")
+                    XCTAssertTrue(said.hasPrefix("Revoked t1: the hub was ended"), "\(what): \(said)")
                     let why = name == "half a file" ? Self.unreadable : "\(name == manifest ? CrewManifest.file : CrewHosts.file) was changed since you confirmed the Revoke."
                     XCTAssertTrue(said.contains("The crew did not start again: \(why) Press Bring Up to finish."), "\(what): \(said)")
                 }
@@ -4111,7 +4111,7 @@ extension CrewLauncherTests {
         let runs = h.runs().count
         let reply = try revoke(h, confirmed: try revocation(h).ends.confirmation, startsAgain: false)
         XCTAssertEqual(reply.warnings.count, 1)
-        XCTAssertTrue(reply.warnings.first?.hasPrefix("Revoked t1: the hub and ") == true, "\(reply.warnings)")
+        XCTAssertTrue(reply.warnings.first?.hasPrefix("Revoked t1: the hub was ended") == true, "\(reply.warnings)")
         XCTAssertTrue(reply.warnings.first?.contains(" The crew was not started again; Bring Up starts it, and gives access to the machines that still have a role.") == true, "\(reply.warnings)")
         XCTAssertEqual(h.runs().count, runs)
         XCTAssertNil(h.terminals().first { $0.address == "t1" })
@@ -4134,7 +4134,7 @@ extension CrewLauncherTests {
         mark(h, "t10", ["crew.project": "another-crew"])
         let reply = try revoke(h, confirmed: revocation.ends.confirmation, startsAgain: false)
         let said = try XCTUnwrap(reply.warnings.first)
-        XCTAssertTrue(said.hasPrefix("Revoked t1, t9: the hub and "), said)
+        XCTAssertTrue(said.hasPrefix("Revoked t1, t9: the hubs were ended"), said)
         XCTAssertTrue(said.contains(" t9 was also a hub, made after the preview. It was ended too."), said)
         XCTAssertTrue(said.contains(" t5 is now marked as a hub too. It was not ended. Revoke again to end it."), said)
         XCTAssertNil(h.terminals().first { $0.address == "t9" })
@@ -4355,7 +4355,7 @@ extension CrewLauncherTests {
         let confirmed = try revocation(h).ends.confirmation, connection = h.connection
         h.core.update { $0.repliesTooLarge = { $0.params["terminal"] as? String == "t1" && $0.method != "terminal.rm" } }
         let reply = try revoke(h, confirmed: confirmed)
-        XCTAssertTrue(reply.warnings.first?.hasPrefix("Revoked t1: the hub and 0 kept record(s) were removed.") == true, "\(reply.warnings)")
+        XCTAssertTrue(reply.warnings.first?.hasPrefix("Revoked t1: the hub was ended.") == true, "\(reply.warnings)")
         XCTAssertNil(h.terminals().first { $0.address == "t1" })
         XCTAssertNotNil(liveAddress(h, "fx-lead"), "it started again, on a connection that works")
         XCTAssertTrue(connection.isClosed)
@@ -4745,6 +4745,27 @@ extension CrewLauncherTests {
         XCTAssertEqual(Array(reply.warnings.dropFirst()), ["A message to fx-dev on build-box is still being sent: it may be typed there after this"])
     }
 
+    /// The messages and the other commands share that wait: what one took, the other doesn't have.
+    func testARevokeWaitsOnceForTheMessagesAndTheOtherCommandsTogether() throws {
+        let h = try remoteStarted()
+        h.tools.timing.revokeWait = 1.5
+        h.tools.timing.lockWait = 0.1
+        let confirmed = try revocation(h).ends.confirmation
+        let send = try CrewSendLock(commonDirectory: h.common, role: "fx-dev", wait: 0), other = try CrewProjectLock(commonDirectory: h.common)
+        defer {
+            send.release()
+            other.release()
+        }
+        let began = ProcessInfo.processInfo.systemUptime
+        XCTAssertThrowsError(try revoke(h, confirmed: confirmed, startsAgain: false)) {
+            XCTAssertTrue($0.localizedDescription.contains("another command was still changing this crew"), $0.localizedDescription)
+        }
+        let waited = ProcessInfo.processInfo.systemUptime - began
+        XCTAssertGreaterThanOrEqual(waited, 1.5)
+        XCTAssertLessThan(waited, 2.7, "with 1.5 s for each it would be 3")
+        XCTAssertNil(h.terminals().first { $0.address == "t1" })
+    }
+
     /// A cancel ends that wait as its limit does: the hub has ended, and the message can still arrive.
     func testARevokeCancelledWhileItWaitsForAMessageStillTellsOfIt() throws {
         for startsAgain in [true, false] {
@@ -4950,7 +4971,7 @@ extension CrewLauncherTests {
         XCTAssertEqual(revocation.hubs, [])
         XCTAssertEqual(revocation.ends.records.map(\.address), ["t1"])
         let reply = try revoke(h, confirmed: revocation.ends.confirmation)
-        XCTAssertEqual(reply.warnings.first, "Revoked: 1 kept record(s) were removed.")
+        XCTAssertEqual(reply.warnings.first, "Revoked: 1 record of an ended terminal was removed.")
         XCTAssertNil(h.terminals().first { $0.address == "t1" })
         XCTAssertNotNil(liveAddress(h, "fx-lead"))
     }

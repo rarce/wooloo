@@ -190,7 +190,9 @@ struct CrewRevokeSheet: View {
                     }
                 }
             }
-            Text(CrewRevokeWords.removing).foregroundStyle(theme.subtext).fixedSize(horizontal: false, vertical: true)
+            if !revocation.ends.isEmpty || !revocation.says.isEmpty {
+                Text(CrewRevokeWords.removing).foregroundStyle(theme.subtext).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -205,7 +207,7 @@ struct CrewRevokeSheet: View {
                 if outcome.failed { Button("Look Again") { Task { await model.look(work) } } }
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             case .looking, .ready:
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(model.revocation?.ends.isEmpty == true ? "Done" : "Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 if model.problem != nil { Button("Try Again") { Task { await model.look(work) } } }
                 if let ends = model.revocation?.ends, !ends.isEmpty {
                     // Not the default button: Return must not end a conversation.

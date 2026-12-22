@@ -708,8 +708,9 @@ extension CrewLauncher {
 
         /// What was done, once it is "Revoked".
         var revoked: String {
-            let records = "\(removed.count) kept record(s) were removed."
-            var text = ended.isEmpty ? "Revoked: \(records)" : "Revoked \(ended.joined(separator: ", ")): the hub and \(records)"
+            let hub = ended.isEmpty ? nil : ended.count == 1 ? "the hub was ended" : "the hubs were ended"
+            let did = [hub, removed.isEmpty ? nil : removedRecords].compactMap { $0 }
+            var text = "Revoked\(ended.isEmpty ? "" : " " + ended.joined(separator: ", ")): \(did.isEmpty ? "no live hub was left" : did.joined(separator: ", and "))."
             text += new.map { " \($0) was also a hub, made after the preview. It was ended too." }.joined()
             let hubsGone = gone.filter { address in ends.hubs.contains { $0.address == address } }
             if !hubsGone.isEmpty { text += " \(hubsGone.joined(separator: ", ")) was already gone." }
@@ -727,7 +728,10 @@ extension CrewLauncher {
         }
         private var hasEnded: String {
             if !ended.isEmpty { return alive.isEmpty && unsure.isEmpty ? "The hub was ended." : "\(ended.joined(separator: ", ")) was ended." }
-            return !removed.isEmpty ? "\(removed.count) kept record(s) were removed." : "Nothing was ended yet."
+            return !removed.isEmpty ? "\(removedRecords)." : "Nothing was ended yet."
+        }
+        private var removedRecords: String {
+            removed.count == 1 ? "1 record of an ended terminal was removed" : "\(removed.count) records of ended terminals were removed"
         }
         private var notEnded: String {
             alive.sorted { $0.key < $1.key }.map { " \($0.key) could not be ended (\($0.value)), so the machines may still reach it." }.joined()
