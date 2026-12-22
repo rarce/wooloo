@@ -3279,15 +3279,70 @@ extension CrewLauncherTests {
         }
     }
 
-    /// A file that could not be read when the Revoke was confirmed either has not changed: the hub is ended.
-    func testARevokeWhoseHostsFileWasAlreadyBrokenStillEndsTheHub() throws {
+    /// The words of a hosts file that is there and cannot be read.
+    private static let unreadable = "wooloo-crew-hosts.json cannot be read, so wooloo doesn't know which roles run on other machines. Move it aside or fix it."
+
+    /// A broken file is not "no role runs on a machine": the plan and the start refuse, instead of starting here the conversation that runs there.
+    func testAHostsFileThatCannotBeReadStopsThePlanAndTheStart() throws {
         let h = try remoteStarted()
+        let file = h.common + "/" + CrewHosts.file, was = try String(contentsOfFile: file, encoding: .utf8)
         h.screen("fx-dev", Self.emptyPrompt)
+        _ = try h.connection.call("terminal.kill", ["terminal": "t1"], as: CrewLauncher.Accepted.self)
+        let plan = try planAgain(h)
+        let before = h.terminals().map { "\($0.address) \($0.state)" }, runs = h.runs().count
+        for broken in ["{\"format\":", "", String(repeating: " ", count: CrewHosts.maxFile + 1)] {
+            edit(h, to: broken)
+            XCTAssertThrowsError(try planAgain(h)) { XCTAssertEqual($0.localizedDescription, Self.unreadable) }
+            XCTAssertThrowsError(try startRemote(h, plan)) { XCTAssertEqual($0.localizedDescription, Self.unreadable) }
+        }
+        XCTAssertEqual(h.terminals().map { "\($0.address) \($0.state)" }, before)
+        XCTAssertEqual(h.runs().count, runs)
+        edit(h, to: was)
+        _ = try startRemote(h, try planAgain(h))
+        XCTAssertEqual(h.terminals().filter { $0.labels["crew.tab"] == "fx-dev" && $0.state == "live" }.map { String($0.address.prefix(10)) }, ["build-box/"])
+    }
+
+    /// A Revoke is there to cut access: it ends the hub it was confirmed for whenever the file broke, and starts nothing, since a role of a machine
+    /// would start here. The next Bring Up, with the file fixed, does the rest.
+    func testARevokeWithAHostsFileThatCannotBeReadEndsTheHubAndStartsNothing() throws {
+        for when in ["before it", "while it reads", "before its preview"] {
+            let h = try remoteStarted()
+            let session = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+            let file = h.common + "/" + CrewHosts.file, was = try String(contentsOfFile: file, encoding: .utf8)
+            h.screen("fx-dev", Self.emptyPrompt)
+            if when == "before its preview" { edit(h, to: "{\"format\":") }
+            let revocation = try revocation(h)
+            if when == "before it" { edit(h, to: "{\"format\":") }
+            if when == "while it reads" {
+                h.core.update { core in core.onCall = { method, _ in if method == "machine.exec" { self.edit(h, to: "{\"format\":") } } }
+            }
+            let runs = h.runs().count
+            XCTAssertThrowsError(try revoke(h, confirmed: revocation.fingerprint), when) {
+                XCTAssertTrue($0.localizedDescription.hasPrefix("Revoked t1: "), "\(when): \($0.localizedDescription)")
+                XCTAssertTrue($0.localizedDescription.contains("did not start again: \(Self.unreadable) Press Bring Up to finish."), "\(when): \($0.localizedDescription)")
+            }
+            XCTAssertNil(h.terminals().first { $0.address == "t1" }, when)
+            XCTAssertEqual(h.runs().count, runs, when)
+            XCTAssertEqual(h.terminals().first { $0.address == "build-box/t2" }?.state, "live", when)
+
+            h.core.update { $0.onCall = nil }
+            edit(h, to: was)
+            _ = try startRemote(h, try planAgain(h))
+            XCTAssertEqual(h.terminals().filter { $0.labels["crew.tab"] == "fx-dev" && $0.state == "live" }.map { $0.labels["crew.session"] }, [session], when)
+        }
+    }
+
+    /// With a file that cannot be read only what ends is compared, and it must be what was confirmed.
+    func testARevokeOfAnotherHubWithAHostsFileThatCannotBeReadEndsNothing() throws {
+        let h = try remoteStarted()
         edit(h, to: "{\"format\":")
-        let revocation = try revocation(h)
-        _ = try? revoke(h, confirmed: revocation.fingerprint)
-        XCTAssertNotEqual(h.terminals().first { $0.address == "t1" }?.state, "live")
-        XCTAssertTrue(h.core.callsTo("terminal.kill").contains { $0.params["terminal"] as? String == "t1" })
+        let other = CrewLauncher.Revocation(hubs: ["t9"], remove: [], lead: "create", replaceIfIdle: [], strays: [])
+        for confirmed in [other.fingerprint, "", nil] {
+            XCTAssertThrowsError(try revoke(h, confirmed: confirmed)) {
+                XCTAssertTrue($0.localizedDescription.contains("cannot be read, and the hub is not the one you confirmed. Nothing was ended"), $0.localizedDescription)
+            }
+        }
+        XCTAssertEqual(h.core.callsTo("terminal.kill").count, 0)
     }
 
     /// The one moment left, between the end of the old terminal and the run of the new one: the conversation is kept beyond both.
@@ -3349,13 +3404,13 @@ extension CrewLauncherTests {
 
     /// The file is edited while the Revoke reads what it will do, or waits for the project's lock: it refuses, with the hub and the role as they were.
     func testARevokeWhoseHostsFileChangesBeforeItBeginsEndsNothing() throws {
-        for (name, text) in try edits() {
+        for (name, text) in try edits() where name != "half a file" {
             let h = try remoteStarted()
             h.screen("fx-dev", Self.emptyPrompt)
             let revocation = try revocation(h)
             h.core.update { [text] core in core.onCall = { method, _ in if method == "machine.exec" { self.edit(h, to: text) } } }
             XCTAssertThrowsError(try revoke(h, confirmed: revocation.fingerprint), name) {
-                XCTAssertTrue($0.localizedDescription.contains(name == "half a file" ? "cannot be read any more. Nothing was ended" : "was changed since you confirmed the Revoke. Nothing was ended"),
+                XCTAssertTrue($0.localizedDescription.contains("was changed since you confirmed the Revoke. Nothing was ended"),
                               "\(name): \($0.localizedDescription)")
                 XCTAssertTrue($0.localizedDescription.contains("the machines can still reach the hub"), "\(name): \($0.localizedDescription)")
             }
@@ -3695,8 +3750,11 @@ extension CrewLauncherTests {
     }
 
     private func revoke(_ h: Harness, confirmed: String?) throws -> CrewReply {
-        try CrewLauncher.revoke(root: h.root, space: "space-1", appSpace: nil, confirmed: confirmed,
-                                acceptedOptions: try planAgain(h).claude?.fingerprint, on: h.connection, hc: "/usr/local/bin/hc",
+        // Not from a plan, which a hosts file that cannot be read refuses.
+        let manifest = try CrewPlanner.load(root: h.root).manifest
+        let options = try CrewPlanInputs.environment(for: manifest, host: h.tools.host, freshRoles: []).claude
+        return try CrewLauncher.revoke(root: h.root, space: "space-1", appSpace: nil, confirmed: confirmed,
+                                acceptedOptions: options.fingerprint, on: h.connection, hc: "/usr/local/bin/hc",
                                 session: "crew-test", crewCLI: h.cli, runtimeRoot: h.runtime, cancellation: nil, tools: h.tools)
     }
 

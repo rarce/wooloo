@@ -19,6 +19,8 @@ extension CrewPlanner {
         let hosts: CrewHosts
         /// What the plan knew of the roles on machines, nil when there was nothing to know.
         let remote: CrewRemotePlan.Input?
+        /// The hosts file is there and cannot be read (only with `revoking`): `hosts` is empty, and what runs on machines is not known.
+        let hostsUnreadable: Bool
         /// The conversation recorded for each role beyond its terminal, that the plan would resume.
         let recorded: [String: String]
     }
@@ -32,7 +34,12 @@ extension CrewPlanner {
         guard manifest.isEditable else { throw Failure(unsupported) }
         let crew = crewID(root: root)
         // A crew whose hosts file places no role reads, asks and plans exactly as it did.
-        let hosts = CrewHostsStore.read(root: root, host: host)
+        // One that cannot be read refuses the plan, except a Revoke's, which only tells the hubs from it.
+        var hosts = CrewHosts(), unreadable = false
+        do { hosts = try CrewHostsStore.readable(root: root, host: host) } catch let error as CrewHostsStore.Unreadable {
+            guard revoking else { throw error }
+            unreadable = true
+        }
         let machines = Set(hosts.machines.keys)
         var terminals = try CrewPlanTerminal.read(on: connection, crew: crew, machines: machines)
         let hubRole = CrewRemotePlan.hubRole(hosts: hosts, writer: manifest.board.writer,
@@ -59,7 +66,7 @@ extension CrewPlanner {
             return environment
         }
         return Bundle(manifest: manifest, text: text, preview: preview, crew: crew, hubRole: hubRole, hubs: hubs, seen: seen, hosts: hosts,
-                      remote: remote, recorded: recorded)
+                      remote: remote, hostsUnreadable: unreadable, recorded: recorded)
     }
 
     static func crewOf(_ terminal: CrewPlanTerminal, is id: String) -> Bool {
@@ -111,7 +118,12 @@ extension CrewLauncher {
                 + replaceIfIdle.map { "replace if idle \($0.role) on \($0.machine) (\($0.address)): \(CrewRemoteHub.conversation($0.session))" }
                 + strays.map { "stray \($0)" }
         }
-        var fingerprint: String { CrewManifestStore.revision(of: lines.joined(separator: "\n")) }
+        /// Of what ends, then of everything: with a hosts file that broke since, only the first can still be compared.
+        var fingerprint: String { endsFingerprint + "." + CrewManifestStore.revision(of: lines.joined(separator: "\n")) }
+        private var endsFingerprint: String { CrewManifestStore.revision(of: hubs.joined(separator: "\n")) }
+
+        /// Whether `confirmed` is a fingerprint of a Revocation that ends the same hubs.
+        func endsWhat(_ confirmed: String?) -> Bool { confirmed?.hasPrefix(endsFingerprint + ".") == true }
     }
 
     /// The Revocation of the crew, nil when it has no hub terminal. The plan it reads is that of the world without the hubs.
@@ -220,7 +232,12 @@ extension CrewLauncher {
             let names = dry.preview.consents.map(\.machine).joined(separator: ", ")
             throw Failure("Running a role on \(names) needs your confirmation first: nothing was changed. Bring Up asks for it.")
         }
-        guard let confirmed, confirmed == revocation.fingerprint else {
+        // With a hosts file that cannot be read the crew does not start again, so only what ends has to be what was confirmed.
+        if dry.hostsUnreadable, !revocation.endsWhat(confirmed) {
+            throw Failure("\(CrewHosts.file) cannot be read, and the hub is not the one you confirmed. Nothing was ended, so the machines can still reach the hub. "
+                + "Move it aside or fix it, then preview the Revoke again and confirm it.")
+        }
+        guard dry.hostsUnreadable || confirmed == revocation.fingerprint else {
             throw Failure("Revoking \(revocation.hubs.joined(separator: ", ")) needs your confirmation of what it will do: nothing was changed. Preview it again and confirm it.")
         }
         if let claude = dry.preview.claude, acceptedOptions != claude.fingerprint {
@@ -236,18 +253,18 @@ extension CrewLauncher {
                                            isCancelled: { cancellation?.isCancelled == true })
             defer { lock.release() }
             // The confirmation was read before the lock, which another command may have held for long.
-            // One that could not be read then either is no change: the access is cut all the same.
+            // One that cannot be read stops nothing: the access is cut, and the plan after it refuses, so that no role of a machine starts here.
             let held = CrewHostsStore.load(path: CrewBoardPath.join(commonDirectory, CrewHosts.file))
-            var now = CrewHosts()
-            if case .hosts(let hosts) = held { now = hosts }
-            if let changed = dry.hosts.firstChange(in: now, of: dry.manifest.roles.map(\.name)) {
-                // The person wanted to cut access: it is still open.
-                let open = "Nothing was ended, so the machines can still reach the hub."
-                throw Failure(held == .unreadable
-                    ? "\(CrewHosts.file) cannot be read any more. \(open) Move it aside or fix it, then preview the Revoke again and confirm it."
-                    : "\(changed) was changed since you confirmed the Revoke. \(open) Preview it again and confirm it.")
+            if held != .unreadable {
+                var now = CrewHosts()
+                if case .hosts(let hosts) = held { now = hosts }
+                if let changed = dry.hosts.firstChange(in: now, of: dry.manifest.roles.map(\.name)) {
+                    // The person wanted to cut access: it is still open.
+                    throw Failure("\(changed) was changed since you confirmed the Revoke. Nothing was ended, so the machines can still reach the hub. "
+                        + "Preview it again and confirm it.")
+                }
+                try noteOrigins(of: revocation, in: dry, commonDirectory: commonDirectory, session: session)
             }
-            try noteOrigins(of: revocation, in: dry, commonDirectory: commonDirectory, session: session)
             // Every terminal that is a hub, not the first: the purpose is to cut access, so none is left.
             for hub in revocation.hubs {
                 do { try endAndRemove(hub, on: connection, kill: true, sleep: tools.sleep, poll: tools.timing.poll) } catch {
@@ -282,7 +299,8 @@ extension CrewLauncher {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw Failure("\(removed), but the crew did not start again: \(error.localizedDescription) Press Bring Up to finish.")
+            let left = unremoved.isEmpty ? "" : " Could not remove \(unremoved.joined(separator: ", ")): the machines may still read them until they are removed."
+            throw Failure("\(removed), but the crew did not start again: \(error.localizedDescription) Press Bring Up to finish.\(left)")
         }
     }
 }

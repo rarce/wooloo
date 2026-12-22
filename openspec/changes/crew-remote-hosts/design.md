@@ -92,7 +92,9 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    still to be placed, or the hub, is not what the plan was made from, or the file cannot be read, the whole start stops, since the plan that was approved is no longer true. The
    check that notes the launch stays just before the run. An edit in the moment between the end of the old terminal and the run of the new one leaves the role down; its
    conversation is recorded before the old terminal ends, so the next start resumes it. A Revoke compares the file with what was confirmed once it has the lock, before it ends the hub, and its refusal says that
-   the machines can still reach the hub. What a stopped start says is up counts this session's roles on machines, each asked for by its address with a short limit; one that cannot be read is named as such. The other parts of 4.1 (machine line down, a hub that is a
+   the machines can still reach the hub. **A hosts file that is there and cannot be read is not "no role on a machine"**: a plan and a start refuse (`CrewHostsStore.readable`), because
+   a role of a machine would start on this Mac under the conversation that runs there. A Revoke still ends the hub that was confirmed (its fingerprint says apart what ends) and starts
+   nothing: the lead's prompt says where the roles run, which is not known. The next Bring Up does the rest. What a stopped start says is up counts this session's roles on machines, each asked for by its address with a short limit; one that cannot be read is named as such. The other parts of 4.1 (machine line down, a hub that is a
    shell, the `wooloo-crew send` warning) stay in phase 4.
 3. **Revoke = replace the hub's terminals, then Bring Up.** `CrewLauncher.revoke(...)`: **sweep** (R5) every record on the hub's core that may hold
    the grant of a machine: the live hub (kill, then `rm`) and every finished record with this crew's `crew.project` that carries the hub mark

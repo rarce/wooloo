@@ -5,12 +5,30 @@ import Foundation
 ///
 /// **Reading creates nothing and takes no lock**: a crew with no remote roles has no such file, and looking for
 /// it must not leave one (or `herdr-crew.lock`) behind. A file that is missing, a link, not a regular file,
-/// larger than `CrewHosts.maxFile` or not exactly the format is **absent** when read: an empty `CrewHosts`. An update
+/// larger than `CrewHosts.maxFile` or not exactly the format is **absent** for `read`: an empty `CrewHosts`. `readable`, for what may start a role, and an update
 /// **refuses** to write over such a file instead (`CrewPlanSessions.WriteFailure`), so that nothing it says is lost.
 /// Writing takes the project lock (`CrewProjectLock`, which the main checkout, its worktrees, herdr-crew and wooloo
 /// share), replaces the file by rename so a reader never sees half of it, and removes the file when nothing is
 /// placed any more.
 enum CrewHostsStore {
+    /// The file is there and cannot be read, which is not "no role runs on a machine": what would start here may be running there.
+    struct Unreadable: LocalizedError, Equatable {
+        var errorDescription: String? {
+            "\(CrewHosts.file) cannot be read, so wooloo doesn't know which roles run on other machines. Move it aside or fix it."
+        }
+    }
+
+    /// The hosts of the project at `root` for what may start a role: absent when there is no file, and refused (`Unreadable`) when it cannot be read.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func readable(root: String, host: CrewBoardHost) throws -> CrewHosts {
+        guard let common = try? host.git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) else { return CrewHosts() }
+        switch load(path: CrewBoardPath.join(common, CrewHosts.file)) {
+        case .missing: return CrewHosts()
+        case .hosts(let hosts): return hosts
+        case .unreadable: throw Unreadable()
+        }
+    }
+
     /// The hosts of the project at `root`, absent when Git cannot say where its common directory is.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func read(root: String, host: CrewBoardHost) -> CrewHosts {

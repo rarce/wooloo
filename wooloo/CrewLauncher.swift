@@ -113,7 +113,8 @@ enum CrewLauncher {
         guard manifest.isEditable else { throw Failure(CrewPlanner.unsupported) }
         let crew = CrewPlanner.crewID(root: root)
         // A crew whose hosts file places no role on a machine reads, asks and starts exactly as it did.
-        let hosts = CrewHostsStore.read(root: root, host: tools.host)
+        // One that cannot be read stops it: a role of a machine would start here under the conversation that runs there.
+        let hosts = try CrewHostsStore.readable(root: root, host: tools.host)
         let machines = Set(hosts.machines.keys)
         let remoteAcceptance = hostsAcceptance ?? .files(in: CrewHostsAcceptance.directory(in: runtimeRoot))
         let terminals = try CrewPlanTerminal.read(on: connection, crew: crew, machines: machines)
