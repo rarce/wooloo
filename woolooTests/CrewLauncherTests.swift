@@ -3552,6 +3552,43 @@ extension CrewLauncherTests {
         }
     }
 
+    /// A file edited by hand may place the hub on a machine, before the restart or while it waits: the hub runs here, so no machine is asked and its prompt
+    /// is written here, with the roles that the file places elsewhere.
+    func testARestartOfTheHubThatTheFilePlacesOnAMachineIsALocalOne() throws {
+        for alone in [true, false] {
+            for during in [false, true] {
+                let what = "alone \(alone), during the wait \(during)"
+                let h = try remoteHarness()
+                h.tools.claudeVersion = { "2.1.69" }
+                _ = try startRemote(h, try h.plan())
+                h.tools.claudeVersion = { "2.1.70" }
+                h.screen("fx-lead", Self.emptyPrompt)
+                // As the real core does: it has no terminal with an empty name.
+                h.core.update { core in core.machineExec = { params in
+                    (params["line"] as? String)?.contains("hc --json get") == true ? (7, "", "not found") : (0, "", "")
+                } }
+                var hosts = try CrewHosts().placing(role: "fx-lead", on: "other-box", root: "/home/ci/wooloo")
+                if !alone { hosts = try hosts.placing(role: "fx-dev", on: "build-box", root: "/home/ci/wooloo") }
+                hosts.hub = "fx-lead"
+                let text = try hosts.encode()
+                if during {
+                    h.core.update { core in core.onCall = { method, params in
+                        if method == "terminal.send", (params["text"] as? String)?.hasPrefix("/exit") == true { self.edit(h, to: text) }
+                    } }
+                } else { edit(h, to: text) }
+                func asked() -> Int { h.core.callsTo("machine.exec").filter { $0.params["on"] != nil }.count }
+                let before = asked(), prompt = h.root + "/.herdr/prompts/fx-lead.txt"
+                let report = try h.restart(["fx-lead"])
+                XCTAssertEqual(report.entries.map(\.outcome), [.restarted(.init(parsing: "2.1.70"))], what)
+                XCTAssertEqual(asked(), before, "\(what): no machine is asked")
+                let elsewhere = try String(contentsOfFile: prompt, encoding: .utf8).components(separatedBy: "\n").filter { $0.hasPrefix("Roles on other machines") }
+                XCTAssertEqual(elsewhere.count, alone ? 0 : 1, what)
+                XCTAssertEqual(elsewhere.first?.contains("fx-dev"), alone ? nil : true, what)
+                XCTAssertNotEqual(elsewhere.first?.contains("other-box"), true, what)
+            }
+        }
+    }
+
     /// With a file that cannot be read only what ends is compared, and it must be what was confirmed.
     func testARevokeOfAnotherHubWithAHostsFileThatCannotBeReadEndsNothing() throws {
         let h = try remoteStarted()

@@ -93,7 +93,10 @@ extension CrewLauncher {
         let roles = manifest.roles.map { CrewRemotePlan.Role(name: $0.name, worktree: $0.worktree) }
         func remote(_ hosts: CrewHosts) -> Run.Remote? {
             let hub = CrewRemotePlan.hubRole(hosts: hosts, writer: manifest.board.writer, roles: roles)
-            return !hosts.isEmpty && hub == role ? Run.Remote(hosts: hosts, hub: hub) : nil
+            guard hub == role else { return nil }
+            // A file edited by hand may place the hub itself, which a plan refuses. It runs here all the same: its prompt is a local one, that names the others.
+            let others = hosts.removing(role: role)
+            return others.isEmpty ? nil : Run.Remote(hosts: others, hub: hub)
         }
         var hubRemote: Run.Remote?
         switch CrewHostsStore.load(path: hostsPath) {
