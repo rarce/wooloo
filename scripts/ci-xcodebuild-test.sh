@@ -22,6 +22,7 @@ tests=()
 while IFS= read -r argument; do tests+=("$argument"); done <<<"$selection"
 
 mkdir -p build
+status=0
 xcodebuild test \
     -project wooloo.xcodeproj -scheme wooloo -configuration Debug \
     -destination 'platform=macOS' -derivedDataPath build/DerivedData \
@@ -32,4 +33,10 @@ xcodebuild test \
     -resultBundlePath build/wooloo.xcresult \
     "${settings[@]}" \
     CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
-    2>&1 | tee build/test.log
+    2>&1 | tee build/test.log || status=$?
+
+# With parallel testing the log only names the failed tests: say where and why, which is in the result bundle.
+if [ "$status" -ne 0 ] && [ -d build/wooloo.xcresult ]; then
+    xcrun xcresulttool get test-results summary --path build/wooloo.xcresult | python3 scripts/ci_tests.py failures || true
+fi
+exit "$status"

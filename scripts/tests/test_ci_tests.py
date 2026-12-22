@@ -1,9 +1,11 @@
 import contextlib
 import io
+import json
 from pathlib import Path
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import ci_tests as tests
@@ -75,6 +77,21 @@ class ListTests(unittest.TestCase):
         strict, slow = tests.choose(mean, 1.5, 0.5)
         self.assertEqual((strict, slow), (["B"], {"A/testSlow": 2}), "a class goes to the strict job whole")
         self.assertEqual(tests.parse(tests.render(1.5, strict, slow)), (["B"], ["A/testSlow"]))
+
+
+class FailureTests(unittest.TestCase):
+    def test_each_failure_is_one_annotation_with_its_place(self):
+        summary = json.dumps({"result": "Failed", "testFailures": [
+            {"testIdentifierString": "A/testOne()", "testName": "testOne()", "failureText": "A.swift:19: 1% off\nmore"},
+            {"testName": "testTwo()", "failureText": "Crash"}]})
+        with patch.object(sys, "stdin", io.StringIO(summary)), contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(tests.main(["failures"]), 0)
+        self.assertEqual(output.getvalue().splitlines(), [
+            "::error::A/testOne(): A.swift:19: 1%25 off%0Amore", "::error::testTwo(): Crash"])
+
+    def test_a_summary_it_cannot_read_is_reported(self):
+        with patch.object(sys, "stdin", io.StringIO("")), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(tests.main(["failures"]), 1)
 
 
 class ScriptTests(unittest.TestCase):

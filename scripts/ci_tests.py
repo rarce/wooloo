@@ -7,6 +7,7 @@ test always runs.
 """
 import argparse
 from collections import defaultdict
+import json
 from pathlib import Path
 import re
 import sys
@@ -99,11 +100,19 @@ def render(cut, strict, slow):
     return "\n".join(lines) + "\n"
 
 
+def failures(summary):
+    """One line for each failure of `xcresulttool get test-results summary`, with its file and line."""
+    found = json.loads(summary).get("testFailures", [])
+    return [f"{item.get('testIdentifierString') or item.get('testName', '?')}: {item.get('failureText', '')}"
+            for item in found]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("arguments", help="print one job's xcodebuild arguments").add_argument(
         "job", choices=("plain", "strict", "full"))
+    commands.add_parser("failures", help="read a result bundle's summary and print why each test failed")
     update = commands.add_parser("update", help="rewrite the list from the logs of full runs")
     update.add_argument("logs", type=Path, nargs="+")
     update.add_argument("--cut", type=float, required=True, help="seconds from which a test is slow")
@@ -114,6 +123,11 @@ def main(argv=None):
             # The full run must not depend on the list, whatever it says.
             lists = ([], []) if args.job == "full" else parse(LIST.read_text(encoding="utf-8"))
             print("\n".join(arguments(args.job, *lists)))
+            return 0
+        if args.command == "failures":
+            for line in failures(sys.stdin.read()):
+                # One annotation each on the run's page; GitHub ends one at a newline.
+                print("::error::" + line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
             return 0
         mean = times(path.read_text(encoding="utf-8", errors="replace") for path in args.logs)
         if not mean:
