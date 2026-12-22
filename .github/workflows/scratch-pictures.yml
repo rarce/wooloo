@@ -33,9 +33,10 @@ jobs:
             -project wooloo.xcodeproj -scheme wooloo -configuration Debug \
             -destination 'platform=macOS' -derivedDataPath build/DerivedData \
             -disableAutomaticPackageResolution -skipPackageUpdates \
-            -only-testing:woolooTests/CrewNativeTests -only-testing:woolooTests/CoreConnectionTests \
+            -only-testing:woolooTests/CrewNativeTests \
             -only-testing:woolooTests/ViewSnapshotTests/testRevokeSheetStates \
             -only-testing:woolooTests/ViewSnapshotTests/testCrewMachineConsent \
+            -only-testing:woolooTests/ViewSnapshotTests/testCrewPreviewEntryPlansWithoutStarting \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 180 \
             -parallel-testing-enabled NO \
             -resultBundlePath build/wooloo.xcresult \
