@@ -31,6 +31,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     let imageBox = CoreImageStoreBox()
     /// How long a presentation keeps typed input for a screen that is late. Set only by tests, before it runs.
     var heldInputLimit = CoreTerminalPresentation.heldInputLimit
+    var droppedNoticeTime = CoreTerminalPresentation.droppedNoticeTime
     private let layoutStoreProvider: @Sendable () -> CoreLayoutStore
     private let makeTransport: @Sendable (CoreTarget) throws -> CoreTransport
     private let now: @Sendable () -> Date

@@ -16,10 +16,18 @@ final class HerdrStoreCoreTests: XCTestCase {
         core.terminals = [CoreTerminal(address: "t1", argv: ["/bin/zsh"], cols: 100, rows: 30, cwd: "/src/app")]
         core.screens["t1"] = "$ make\nok\n"
         savedFactory = HerdrStore.makeCoreBackend
-        HerdrStore.makeCoreBackend = { [core] session, _ in
-            CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in core!.connect() })
-        }
+        useHeldInput()
         store = HerdrStore()
+    }
+
+    /// How long typed text waits and how long its loss is said. Long by default, so that a slow machine drops nothing by itself.
+    private func useHeldInput(limit: TimeInterval = 60, notice: TimeInterval = 60) {
+        HerdrStore.makeCoreBackend = { [core] session, _ in
+            let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in core!.connect() })
+            backend.heldInputLimit = limit
+            backend.droppedNoticeTime = notice
+            return backend
+        }
     }
 
     override func tearDown() async throws {
@@ -1664,13 +1672,9 @@ final class HerdrStoreCoreTests: XCTestCase {
     }
 
     /// Starts a terminal whose pictures do not come by themselves, and waits for its second attach, which is made without history.
-    private func startWithoutScreen(limit: TimeInterval = CoreTerminalPresentation.heldInputLimit, typing: () -> Void = {}) async throws -> (FakeCoreServer, UInt32) {
+    private func startWithoutScreen(limit: TimeInterval = 60, notice: TimeInterval = 60, typing: () -> Void = {}) async throws -> (FakeCoreServer, UInt32) {
         core.initialPaint = nil
-        HerdrStore.makeCoreBackend = { [core] session, _ in
-            let backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in core!.connect() })
-            backend.heldInputLimit = limit
-            return backend
-        }
+        useHeldInput(limit: limit, notice: notice)
         await startTerminal()
         typing()
         await waitUntil("second stream") { attachedServer().map { server, _ in core.lock.withLock { server.attachChannels.count } } == 2 }
@@ -1715,13 +1719,67 @@ final class HerdrStoreCoreTests: XCTestCase {
         store.sendKey("enter", to: "t1")
         XCTAssertEqual(store.inputError, CoreTerminalPresentation.droppedForScreen)
         server.send(screen(), on: second)
-        await waitUntil("the message goes away by itself") { store.inputError == nil }
-        try await Task.sleep(for: .milliseconds(100))
+        await waitUntil("says that typing works again") { store.inputError == CoreTerminalPresentation.droppedNotice }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(store.inputError, CoreTerminalPresentation.droppedNotice, "The picture does not wipe the notice")
         XCTAssertTrue(typed(server).isEmpty)
         store.sendText("after", to: "t1")
+        XCTAssertNil(store.inputError, "The next key ends the notice")
         await waitUntil("typing works") { !typed(server).isEmpty }
         XCTAssertEqual(typed(server).map(\.text), ["after"])
         XCTAssertEqual(core.callsTo("terminal.attach").count, 2)
+    }
+
+    func testTheNoticeOfLostTextGoesAwayByItself() async throws {
+        let (server, second) = try await startWithoutScreen(limit: 0.8, notice: 1) { store.sendText("lost", to: "t1") }
+        await waitUntil("dropped") { store.inputError == CoreTerminalPresentation.droppedForScreen }
+        server.send(screen(), on: second)
+        await waitUntil("notice") { store.inputError == CoreTerminalPresentation.droppedNotice }
+        await waitUntil("nothing to say") { store.inputError == nil }
+        XCTAssertTrue(typed(server).isEmpty)
+    }
+
+    /// The limit counts wherever the person is: a "y" and a Return go after a short absence, and never after a long one, although the
+    /// new picture comes at once.
+    func testTextLeftWaitingInATerminalIsKeptForAShortAbsenceAndDroppedAfterALongOne() async throws {
+        let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        for changesTab in [true, false] {
+            for kept in [true, false] {
+                let name = "\(changesTab ? "tab" : "focus"), \(kept ? "short" : "long")"
+                try await tearDown()
+                try await setUp()
+                useHeldInput(limit: kept ? 60 : 0.5)
+                core.terminals += [CoreTerminal(address: "t2", cols: 120, rows: 40)]
+                let whole = screen()
+                core.initialPaintForAttach = { $0["terminal"] as? String == "t2" ? whole : nil }
+                await startTerminal()
+                let (server, _) = try XCTUnwrap(attachedServer())
+                store.sendText("y", to: "t1")
+                store.sendKey("enter", to: "t1")
+                if changesTab {
+                    store.select(tabID: "tab-t2")
+                    await waitUntil("\(name): B shown") { store.surface?.paneIDs == ["t2"] }
+                } else {
+                    store.updateTerminalHost(theme: theme, focused: false)
+                }
+                try await Task.sleep(for: .milliseconds(700))
+                XCTAssertTrue(typed(server).isEmpty, name)
+                core.update { $0.initialPaintForAttach = { _ in whole } }
+                if changesTab { store.select(tabID: "tab-t1") } else { store.updateTerminalHost(theme: theme, focused: true) }
+                if kept {
+                    await waitUntil("\(name): sent") { typed(server).count == 2 }
+                    XCTAssertEqual(typed(server).map(\.text), ["y", "\r"], name)
+                } else {
+                    await waitUntil("\(name): says that text was lost") { store.inputError == CoreTerminalPresentation.droppedNotice }
+                    try await Task.sleep(for: .milliseconds(300))
+                    XCTAssertEqual(store.inputError, CoreTerminalPresentation.droppedNotice, name)
+                    XCTAssertTrue(typed(server).isEmpty, name)
+                    store.sendText("new", to: "t1")
+                    await waitUntil("\(name): typing works at once") { typed(server).map(\.text) == ["new"] }
+                }
+                await waitUntil("\(name): nothing to say") { store.inputError == nil }
+            }
+        }
     }
 
     /// The focus goes and comes back after the drop: the new attach has no picture either, so the rest of the command is still refused.
@@ -1748,8 +1806,8 @@ final class HerdrStoreCoreTests: XCTestCase {
 
     /// A picture that is only late says nothing until someone types.
     func testALatePictureSaysNothingWhileNobodyTypes() async throws {
-        let (server, second) = try await startWithoutScreen(limit: 1)
-        try await Task.sleep(for: .milliseconds(1200))
+        let (server, second) = try await startWithoutScreen(limit: 2)
+        try await Task.sleep(for: .milliseconds(2200))
         XCTAssertNil(store.inputError)
         store.sendText("x", to: "t1")
         XCTAssertEqual(store.inputError, CoreTerminalPresentation.waitingForScreen, "The limit counts from the first key that waits")
