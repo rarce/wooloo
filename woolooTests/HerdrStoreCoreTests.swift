@@ -1775,7 +1775,7 @@ final class HerdrStoreCoreTests: XCTestCase {
         core.terminals += [CoreTerminal(address: "t2", cols: 120, rows: 40)]
         let whole = screen()
         core.initialPaintForAttach = { $0["terminal"] as? String == "t2" ? whole : nil }
-        useHeldInput(limit: 3, pause: 1)
+        useHeldInput(limit: 3, minimum: 60, pause: 1)
         await startTerminal()
         let (server, _) = try XCTUnwrap(attachedServer())
         store.sendText("y", to: "t1")
@@ -1824,20 +1824,21 @@ final class HerdrStoreCoreTests: XCTestCase {
     /// The focus goes while what waited is being sent, and comes back after the limit: the rest is dropped, and the window says that a part went.
     func testASendingCutByTheFocusSaysThatAPartWasSent() async throws {
         let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
-        let keys = 5000
+        let keys = 400
         let (server, second) = try await startWithoutScreen(limit: 4, pause: 1) {
             for index in 0..<keys { store.sendText("\(index),", to: "t1") }
         }
         let whole = screen()
+        // The line is slow: sending all of it takes 8 s, so that the focus goes in the middle on any machine.
+        core.update { $0.writeDelay = 0.02 }
         server.send(whole, on: second)
-        // Without giving the main thread away: the focus has to go before the last key does.
-        let start = Date()
-        while typed(server).isEmpty, Date().timeIntervalSince(start) < 3 { usleep(100) }
+        await waitUntil("the sending began") { !typed(server).isEmpty }
         store.updateTerminalHost(theme: theme, focused: false)
         try await Task.sleep(for: .milliseconds(200))
+        core.update { $0.writeDelay = 0 }
         let sent = typed(server).count
-        try XCTSkipIf(sent == keys, "All of it went before the focus did")
         XCTAssertGreaterThan(sent, 0)
+        XCTAssertLessThan(sent, keys)
         try await Task.sleep(for: .milliseconds(4200))
         core.update { $0.initialPaintForAttach = { _ in whole } }
         store.updateTerminalHost(theme: theme, focused: true)
