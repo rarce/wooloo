@@ -165,7 +165,7 @@ struct CrewRevokeSheet: View {
             }
         case .ready:
             if let problem = model.problem {
-                Text(problem).foregroundStyle(theme.errorText).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                lines([problem], failed: true)
             } else if let revocation = model.revocation {
                 ready(revocation)
             }
@@ -225,11 +225,32 @@ struct CrewRevokeSheet: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func lines(_ lines: [String]) -> some View {
+    /// `failed`: the first line says what went wrong, and the rest is what to do.
+    private func lines(_ lines: [String], failed: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                Text(line).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            ForEach(Array(lines.flatMap(CrewRevokeWords.parts).enumerated()), id: \.offset) { at, part in
+                switch part {
+                case .text(let line):
+                    Text(line).foregroundStyle(failed && at == 0 ? theme.errorText : theme.text)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                case .command(let command): self.command(command)
+                }
             }
         }
+    }
+
+    private func command(_ command: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(command).font(.system(size: typography.secondary, design: .monospaced))
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button("Copy") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(command, forType: .string)
+            }
+            .controlSize(.small)
+            .accessibilityLabel("Copy \(command)")
+        }
+        .padding(.leading, 16)
     }
 }

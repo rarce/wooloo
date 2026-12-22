@@ -557,7 +557,7 @@ final class CrewNativeTests: XCTestCase {
         XCTAssertEqual(CrewPlanWords.missing(asksOptions: false, options: false, machines: [], access: false), [])
         XCTAssertEqual(CrewPlanWords.missing(asksOptions: true, options: true, machines: ["build-box"], access: true), [])
         XCTAssertEqual(CrewPlanWords.missing(asksOptions: true, options: false, machines: ["build-box", "studio"], access: false),
-                       ["To start, tick “\(CrewPlanWords.allowsOptions)” below.", "To start, tick “I allow build-box, studio to have this access” below."])
+                       ["To start, tick “\(CrewPlanWords.allowsOptions)” below.", "To start, tick “I allow build-box and studio to have this access” below."])
     }
 
     func testAPlanThatStartsANewConversationSaysSo() {

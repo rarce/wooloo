@@ -156,6 +156,8 @@ extension CrewLauncher {
                 CrewRemotePlan.hubRole(hosts: hosts, writer: manifest.board.writer, roles: manifest.roles.map { .init(name: $0.name, worktree: $0.worktree) })
             }
         }
+        /// How a person is told of the hub: by its role, which is what they know it by.
+        var lead: String { hubRole ?? "the lead" }
         var unreadable: [String] { (hosts == nil ? [CrewHosts.file] : []) + (manifest == nil ? [CrewManifest.file] : []) }
     }
 
@@ -171,11 +173,11 @@ extension CrewLauncher {
             if let note = notes.read(crew, core) {
                 let ends = CrewRevokeEnds(noted: note, crew: crew, hubRole: files.hubRole, core: core, root: root, hosts: files.hosts,
                                           manifest: files.text.map(CrewManifestStore.revision(of:)))
-                return (ends, ["wooloo could not read the terminals of herdr-core (\(CrewLauncher.reason(error))). This is the hub as it noted it when it last "
+                return (ends, ["wooloo could not read the terminals of herdr-core (\(CrewLauncher.reason(error))). This is \(files.lead)'s terminal as wooloo noted it when it last "
                     + "started a role on a machine; whether another terminal gives access too is only known after this one is ended."] + stillPlaced(files))
             }
-            throw Failure("wooloo could not read the terminals of herdr-core (\(CrewLauncher.reason(error))), so it doesn't know what to revoke. Nothing was "
-                + "ended: the machines can still reach the hub. \(cutByHand(files.hosts, session: session))")
+            throw Failure("Nothing was ended: the machines can still reach \(files.lead)'s terminal. wooloo could not read the terminals of herdr-core "
+                + "(\(CrewLauncher.reason(error))), so it doesn't know what to revoke.\n\(cutByHand(files, session: session))")
         }
         let ends = CrewRevokeEnds(terminals: terminals, crew: crew, hubRole: files.hubRole, core: connection.hello?.core.id ?? "", root: root, hosts: files.hosts,
                                   manifest: files.text.map(CrewManifestStore.revision(of:)))
@@ -184,9 +186,9 @@ extension CrewLauncher {
             // The writer's terminal is a hint and is not offered: it may be an ordinary one, and only the mark tells the hub now.
             let writer = files.manifest?.board.writer
             let usual = terminals.first { CrewStarHealth.isLiveHub($0.star, crew: crew, hubRole: writer) }
-            says.append("\(files.unreadable.joined(separator: " and ")) cannot be read and no terminal of this crew is marked as the hub, so wooloo doesn't know "
-                + "of one to end." + (usual.map { " It is usually \(writer ?? "")'s (\($0.address))." } ?? "")
-                + " Fix the file and revoke again: then the hub's role is known. If you know which terminal it is, close its tab: no machine can type in it "
+            says.append("\(files.unreadable.joined(separator: " and ")) cannot be read and no terminal of this crew is marked as one that a machine can reach, so wooloo "
+                + "doesn't know of one to end." + (usual.map { " It is usually \(writer ?? "")'s (\($0.address))." } ?? "")
+                + " Fix the file and revoke again: then wooloo knows whose terminal it is. If you know which terminal it is, close its tab: no machine can type in it "
                 + "then, but one may still read what was on its screen until you do that.")
         }
         return (ends, ends.isEmpty ? says : says + stillPlaced(files))
@@ -195,7 +197,7 @@ extension CrewLauncher {
     /// The machines that get access again when the crew starts after a Revoke.
     private static func stillPlaced(_ files: RevokeFiles) -> [String] {
         (files.hosts?.sorted ?? []).map { machine, placement in
-            "\(placement.role) is still placed on \(machine), so it gets access to the new \(files.hubRole ?? "hub"). "
+            "\(placement.role) is still placed on \(machine), so it gets access to \(files.lead)'s new terminal. "
                 + "To keep \(machine) out, take \(placement.role) off it first."
         }
     }
@@ -209,13 +211,19 @@ extension CrewLauncher {
     /// What ends an access when core's list cannot be read, as with labels that make it larger than a connection takes: `hc` reads less of each terminal.
     /// With a machine's own terminals that large `hc ls` may fail too. Removing the machine takes its terminals off the list, and it reaches nothing until
     /// it is added again.
-    private static func cutByHand(_ hosts: CrewHosts?, session: String) -> String {
+    /// Lines of their own: what a person does, and each command alone between backticks (`CrewRevokeWords.parts`).
+    private static func cutByHand(_ files: RevokeFiles, session: String) -> String {
         func hc(_ words: String) -> String { CrewMachines.advised(words, session: session) }
-        let machines = hosts?.machines.keys.sorted() ?? []
-        return "To end an access now, use a terminal of this Mac: \(hc("ls")) shows the terminals and their addresses, and \(hc("kill")) and then \(hc("rm")), each with the "
-            + "address, end the hub's. If that list fails too, "
-            + (machines.isEmpty ? "\(hc("machine rm")) with a machine's name" : machines.map { hc("machine rm \($0)") }.joined(separator: ", "))
-            + " keeps that machine out until it is added again: revoke before that. A terminal with very large labels may be why: once it is removed, Revoke works again."
+        let machines = files.hosts?.machines.keys.sorted() ?? []
+        return ([
+            "To end the access by hand, use a terminal of this Mac:",
+            "1. Find the address of \(files.lead)'s terminal in the list:", hc("ls"),
+            "2. End that terminal, with its address after the command:", hc("kill"),
+            "3. Remove its record, with the same address:", hc("rm"),
+            "If the list fails too, this keeps \(machines.isEmpty ? "a machine out, with its name after the command" : machines.count == 1 ? "\(machines[0]) out" : "each machine out") "
+                + "until it is added again. Revoke before you add it:",
+        ] + (machines.isEmpty ? [hc("machine rm")] : machines.map { hc("machine rm \($0)") })
+            + ["A terminal with very large labels may be why the list can't be read. Once it is removed, Revoke works again."]).joined(separator: "\n")
     }
 
     /// The same with what the crew would do afterwards, which asks the machines. The plan it reads is that of the world without the hubs; when there
@@ -312,7 +320,7 @@ extension CrewLauncher {
         let crew = ends.crew
         guard running.begin(core: core, crew: crew) else { throw Failure("A Revoke of this crew is already running.") }
         defer { running.end(core: core, crew: crew) }
-        guard !ends.isEmpty else { throw Failure("There is no hub terminal to revoke: nothing was changed. Bring Up starts the crew.") }
+        guard !ends.isEmpty else { throw Failure("No terminal of this crew gives a machine access: nothing was changed. Bring Up starts the crew.") }
         if cancellation?.isCancelled == true { throw CancellationError() }
 
         let line = CoreLine(connection, core: core, reconnect: reconnect)
@@ -354,13 +362,13 @@ extension CrewLauncher {
                     + "although that is not what was confirmed")
             }
             // Who has access now, in so many words: a machine that is still placed gets it again.
-            let hub = work.hubRole ?? "hub"
+            let lead = work.hubRole ?? "the lead"
             for instance in reply.instances {
                 guard let machine = CrewPlanner.machine(of: instance.address), placed.machine(of: instance.role) == machine else { continue }
                 if !work.seen.contains(where: { $0.address == instance.address }) {
-                    reply.warnings.append("\(instance.role) was started again on \(machine), which has access to the new \(hub).")
+                    reply.warnings.append("\(instance.role) was started again on \(machine), which has access to \(lead)'s new terminal.")
                 } else if work.namesAnEndedHub(instance.address) {
-                    reply.warnings.append("\(instance.role) was left alone on \(machine): it still names the \(hub) that was ended, and has no access to the new one.")
+                    reply.warnings.append("\(instance.role) was left alone on \(machine): it still calls \(lead)'s terminal that was ended, and has no access to the new one.")
                 }
             }
             return reply
@@ -518,11 +526,11 @@ extension CrewLauncher {
                     var why = "another command was still changing this crew and may have given access again", advice = ""
                     if !isListed {
                         why = "wooloo could not read what else herdr-core has (\(CrewLauncher.reason(error))), so another terminal may still give access"
-                        advice = " " + CrewLauncher.cutByHand(RevokeFiles(root: root, commonDirectory: commonDirectory).hosts, session: here.session)
+                        advice = "\n" + CrewLauncher.cutByHand(RevokeFiles(root: root, commonDirectory: commonDirectory), session: here.session)
                     } else if !(error is CancellationError), error as? CrewSaveError != .busy {
                         why = "wooloo could not look again for what else gives access (\(CrewLauncher.reason(error)))"
                     }
-                    throw Failure("\(hasEnded.dropLast()), but \(why). Revoke again.\(notEnded)\(advice)\(unclaimable)\(openMessagesNow)")
+                    throw Failure("\(hasEnded.dropLast()), but \(why). Revoke again.\(notEnded)\(unclaimable)\(openMessagesNow)\(advice)")
                 }
             }
             noteOrigins(holdingTheLock: true)
@@ -708,17 +716,19 @@ extension CrewLauncher {
 
         /// What was done, once it is "Revoked".
         var revoked: String {
-            let hub = ended.isEmpty ? nil : ended.count == 1 ? "the hub was ended" : "the hubs were ended"
+            let hub = ended.isEmpty ? nil : ended.count == 1 ? "\(lead)'s terminal was ended" : "\(ended.count) terminals of \(lead) were ended"
             let did = [hub, removed.isEmpty ? nil : removedRecords].compactMap { $0 }
-            var text = "Revoked\(ended.isEmpty ? "" : " " + ended.joined(separator: ", ")): \(did.isEmpty ? "no live hub was left" : did.joined(separator: ", and "))."
-            text += new.map { " \($0) was also a hub, made after the preview. It was ended too." }.joined()
+            // One is known by its role; several need their addresses.
+            var text = "Revoked\(ended.count > 1 ? " " + ended.joined(separator: ", ") : ""): \(did.isEmpty ? "\(lead) had no live terminal" : did.joined(separator: ", and "))."
+            text += new.map { " \($0) was made after the preview and gave access too. It was ended." }.joined()
             let hubsGone = gone.filter { address in ends.hubs.contains { $0.address == address } }
             if !hubsGone.isEmpty { text += " \(hubsGone.joined(separator: ", ")) was already gone." }
             return text + othersNow + markedNow + keptNow
         }
 
+        private var lead: String { ends.hubRole ?? "the lead" }
         private var markedNow: String {
-            markedSince.map { " \($0) is now marked as a hub too. It was not ended. Revoke again to end it." }.joined()
+            markedSince.map { " \($0) gives access now too. It was not ended. Revoke again to end it." }.joined()
         }
         private var othersNow: String {
             others.filter { !markedSince.contains($0) }.map { " \($0) is another terminal than the one you confirmed. It was not ended." }.joined()
@@ -727,7 +737,7 @@ extension CrewLauncher {
             kept.isEmpty ? "" : " Could not remove \(kept.sorted().joined(separator: ", ")): the machines may still read them until they are removed."
         }
         private var hasEnded: String {
-            if !ended.isEmpty { return alive.isEmpty && unsure.isEmpty ? "The hub was ended." : "\(ended.joined(separator: ", ")) was ended." }
+            if !ended.isEmpty { return alive.isEmpty && unsure.isEmpty ? "\(ends.hubRole ?? "The lead")'s terminal was ended." : "\(ended.joined(separator: ", ")) was ended." }
             return !removed.isEmpty ? "\(removedRecords)." : "Nothing was ended yet."
         }
         private var removedRecords: String {

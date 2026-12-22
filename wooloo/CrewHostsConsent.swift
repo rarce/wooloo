@@ -8,14 +8,15 @@ import Foundation
 /// their own account. This is the model only: the text, when it is required and what a decision means. The
 /// confirmation itself, and where the decision is kept, belong to the phase that has the editor and the launch.
 enum CrewHostsConsent {
-    /// What the access is, in the words of the confirmation, for a hub terminal and the machine the role
-    /// runs on. The one sentence of the design's §4, so a change to the scope changes it here and in the test.
+    /// What the access is, in the words of the confirmation, for a hub terminal and the machine the role runs on: one line for what the person agrees to,
+    /// and one for each thing more that they should know. The design's §4, so a change to the scope changes it here and in the test.
     static func text(machine: String, hub: String) -> String {
-        "Any process of that account on \(machine) can type into \(hub)’s terminal as if it were you, read its screen "
-            + "and scrollback, and read its record (the command line, with the conversation’s id). That access survives "
-            + "restarts of the core and of \(hub)’s agent in the same terminal, and removing the machine only suspends it. "
-            + "It ends only when \(hub)’s terminal is replaced by a new one: the Revoke button does that, and closing "
-            + "\(hub)’s tab deletes its record, which ends it too."
+        [
+            "Programs of your account on \(machine) can type into \(hub)’s terminal and read it, as if they were you.",
+            "They can read its screen, its scrollback and its record: the command line, with the conversation’s id.",
+            "The access stays when herdr-core restarts, and when \(hub)’s agent restarts in the same terminal. Removing \(machine) only suspends it.",
+            "It ends only when \(hub)’s terminal is replaced by a new one, which the Revoke button does, or when you close \(hub)’s tab, which deletes its record.",
+        ].joined(separator: "\n")
     }
 
     /// What the confirmation asks for, apart from its words.

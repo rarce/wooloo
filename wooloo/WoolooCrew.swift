@@ -617,7 +617,7 @@ extension CoreSessionBackend {
 enum CrewPlanWords {
     /// The two ticks that a plan can ask for. `missing` says them with the same words, so that the person finds them.
     static let allowsOptions = "I reviewed these options and allow this crew to start with them"
-    static func allowsAccess(_ machines: [String]) -> String { "I allow \(machines.joined(separator: ", ")) to have this access" }
+    static func allowsAccess(_ machines: [String]) -> String { "I allow \(list(machines)) to have this access" }
 
     /// What has to be ticked before a plan can start: empty when nothing is, as in a plan that asks for nothing.
     static func missing(asksOptions: Bool, options: Bool, machines: [String], access: Bool) -> [String] {
