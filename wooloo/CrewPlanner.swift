@@ -225,7 +225,8 @@ enum CrewPlanner {
             }
             plan.verdicts.append((role, .leaveAlone(claim.why)))
             plan.steps.append(.warn(claim.why))
-            plan.freshStartsIt.insert(role)
+            // A new conversation is no way out while that terminal may be the role itself.
+            if claim.mayBeOn == nil { plan.freshStartsIt.insert(role) }
             return true
         }
         for role in manifest.roles {

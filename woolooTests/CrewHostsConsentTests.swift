@@ -7,19 +7,19 @@ final class CrewHostsConsentTests: XCTestCase {
     private let text = CrewHostsConsent.text(machine: "build-box", hub: "lead")
 
     func testTheTextStatesTheScopeTheUserAccepted() {
-        XCTAssertEqual(text, "Any process of that account on build-box can type into lead’s terminal as if it were you, read its "
-            + "screen and scrollback, and read its record (the command line, with the conversation’s id). That access survives "
-            + "restarts of the core and of lead’s agent in the same terminal, and removing the machine only suspends it. "
-            + "It ends only when lead’s terminal is replaced by a new one: the Revoke button does that, and closing "
-            + "lead’s tab deletes its record, which ends it too.")
+        XCTAssertEqual(text, """
+        Programs of your account on build-box can type into lead’s terminal and read it, as if they were you.
+        They can read its screen, its scrollback and its record: the command line, with the conversation’s id.
+        The access stays when herdr-core restarts, and when lead’s agent restarts in the same terminal. Removing build-box only suspends it.
+        It ends only when lead’s terminal is replaced by a new one, which the Revoke button does, or when you close lead’s tab, which deletes its record.
+        """)
     }
 
     /// Each part of the accepted scope, so that dropping one is a failing test and not a quiet edit.
     func testEveryPartOfTheScopeIsInTheText() {
-        for part in ["type into", "as if it were you", "read its screen and scrollback", "read its record",
-                     "the command line, with the conversation’s id", "survives restarts of the core", "of lead’s agent in the same terminal",
-                     "removing the machine only suspends it", "only when lead’s terminal is replaced by a new one",
-                     "the Revoke button", "closing lead’s tab deletes its record"] {
+        for part in ["type into", "as if they were you", "its screen", "its scrollback", "its record", "the command line, with the conversation’s id",
+                     "stays when herdr-core restarts", "lead’s agent restarts in the same terminal", "Removing build-box only suspends it",
+                     "only when lead’s terminal is replaced by a new one", "the Revoke button", "close lead’s tab, which deletes its record"] {
             XCTAssertTrue(text.contains(part), part)
         }
         XCTAssertTrue(text.contains("build-box") && text.contains("lead"))

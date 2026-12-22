@@ -751,9 +751,11 @@ struct CrewSpaceView: View {
     private func machineAccess(_ consents: [CrewHostsConsent.Request]) -> some View {
         groupHeading("Access from other machines")
         ForEach(consents, id: \.machine) { consent in
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(consent.machine).font(.system(size: typography.emphasis, weight: .semibold))
-                Text(consent.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                ForEach(Array(consent.text.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
+                    Text(line).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
             }
             .accessibilityElement(children: .combine)
         }

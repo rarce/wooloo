@@ -189,9 +189,18 @@ enum CrewRemoteMessaging {
 
     private static func placeAgain(_ role: String) -> String { ". If it no longer runs there, place \(role) again, there or elsewhere" }
 
+    private static func wayOut(_ doubt: CrewMachines.Doubt, role: String) -> String {
+        switch doubt {
+        case .anotherMachine: placeAgain(role)
+        case .renamed(let now): ". To go on with it, the person has to place \(role) on \(now), in the same folder"
+        default: ""
+        }
+    }
+
     /// What is known of a machine that did not say what runs on it, after its name. Never why it is not connected, which holds what `ssh`
     /// printed, and so what the machine's startup files say; its state is one of core's words, and any other is left out.
     private static func clause(_ doubt: CrewMachines.Doubt) -> String {
+        if case .renamed(let now) = doubt { return "which is now called \(now)" }
         guard case .notConnected(let state, _) = doubt else { return "whose terminals could not be read now" }
         return "which is not connected" + (CrewMachines.states.contains(state) ? " (\(state))" : "")
     }
@@ -218,7 +227,7 @@ enum CrewRemoteMessaging {
         case .absent: return "No live role on \(machine) (the crew places \(role) there)"
         case .unlisted: return "The crew places \(role) on \(machine), which has a terminal of this crew that this core did not list" + end
         case .unknown(.anotherMachine): return "\(role) was started on another machine that was called \(machine)" + end + placeAgain(role)
-        case .unknown(let doubt): return "The crew places \(role) on \(machine), \(clause(doubt))" + end
+        case .unknown(let doubt): return "The crew places \(role) on \(machine), \(clause(doubt))" + end + wayOut(doubt, role: role)
         }
     }
 
@@ -235,10 +244,10 @@ enum CrewRemoteMessaging {
             let another = doubt == .anotherMachine
             if asSender {
                 let place = another ? "\(role) was started on another machine that was called \(machine)" : "The crew places \(role) on \(machine), \(clause(doubt))"
-                return ("unreachable", place + ", so this terminal cannot be taken for it" + (another ? placeAgain(role) : ""))
+                return ("unreachable", place + ", so this terminal cannot be taken for it" + wayOut(doubt, role: role))
             }
             let place = another ? "it was started on another machine that was called \(machine)" : "the crew places it on \(machine), \(clause(doubt))"
-            return ("unreachable", "\(address) claims \(role) here, but \(place)" + end + (another ? placeAgain(role) : ""))
+            return ("unreachable", "\(address) claims \(role) here, but \(place)" + end + wayOut(doubt, role: role))
         }
     }
 }

@@ -269,7 +269,7 @@ final class ViewSnapshotTests: XCTestCase {
                 CrewRevokeEnds(terminals: hubs.map { CrewPlanTerminal(address: $0, state: "live", labels: ["crew.project": "crew-1", "crew.remote": "1"]) },
                                crew: "crew-1", hubRole: lead, core: "core-1", root: space.root, hosts: nil, manifest: nil)
             }
-            let placed = "\(dev) is still placed on \(machine), so it gets access to the new \(lead). To keep \(machine) out, take \(dev) off it first."
+            let placed = "\(dev) is still placed on \(machine), so it gets access to \(lead)'s new terminal. To keep \(machine) out, take \(dev) off it first."
             let first = CrewLauncher.Revocation(ends: ends(["t3"]), says: [placed])
             var whole = first
             whole.lead = "resume (session 1)"
@@ -277,7 +277,7 @@ final class ViewSnapshotTests: XCTestCase {
             whole.strays = [long ? "old-laptop-that-nobody-uses-any-more" : "old-laptop"]
             let done = CrewReply.native(root: space.root)
             var revoked = done
-            revoked.warnings = ["Revoked t3: the hub was ended, and 1 record of an ended terminal was removed.", "\(dev) was started again on \(machine), which has access to the new \(lead)."]
+            revoked.warnings = ["Revoked: \(lead)'s terminal was ended, and 1 record of an ended terminal was removed.", "\(dev) was started again on \(machine), which has access to \(lead)'s new terminal."]
             // What a look that never ends, or a machine that does not answer, leaves on the screen.
             func hang() async throws -> CrewLauncher.Revocation { try await Task.sleep(for: .seconds(3600)); throw CancellationError() }
             @MainActor func show(_ state: String, _ work: CrewRevokeModel.Work, confirming: Bool = false,
@@ -409,7 +409,7 @@ final class ViewSnapshotTests: XCTestCase {
             let machines = [CrewMachines.Machine(name: box, state: "unreachable", id: "box-1"), .init(name: studio, state: "connected", id: "studio-1")]
             let place = CrewPlacementChange.Place(machine: studio, root: "/srv/review")
             let moved = try CrewHosts().placing(role: dev, on: studio, root: "/srv/review")
-            let question = CrewPlacementChange.Unanswered(role: dev, machine: box, why: .silent, canBeSeen: true, hub: lead)
+            let question = CrewPlacementChange.Unanswered(role: dev, machine: box, now: box, why: .silent, hub: lead)
             @MainActor func show(_ state: String, role: String, hosts: CrewHosts, choosing: Bool = false, _ outcome: CrewPlacementChange.Outcome? = nil,
                                  until ready: @escaping @MainActor (CrewPlacementModel) -> Bool) throws {
                 let model = CrewPlacementModel(), facts = CrewPlacementFacts(hosts: .hosts(hosts), machines: machines, writer: lead, roles: [lead, dev])
@@ -576,6 +576,7 @@ final class ViewSnapshotTests: XCTestCase {
                            ready: { FileManager.default.fileExists(atPath: ready) })
         let output = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("build/mobile-remote-settings.png")
+        try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
         try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: output)
         try assertSnapshot(image, named: "settings-remote-access")
         try skipIfRecorded()

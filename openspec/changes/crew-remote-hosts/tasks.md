@@ -87,7 +87,7 @@
 
 ## 4. Star health
 
-- [ ] 4.1 (design.md "Phase 4" H1-H7) Star health. Each is its own commit with its tests:
+- [x] 4.1 (design.md "Phase 4" H1-H9) Star health. Each is its own commit with its tests:
   - [x] 4.1a The fake core leaves the terminals of a machine that does not answer out of `terminal.list`, as core 0.1.23 does; `CrewMachines.presence`
     (H1): a placed role that is not listed is created or resumed only when its own machine answers that it has no live terminal of the crew (asked by `crew.project`, not by `crew.tab`), in the plan and in the start.
     "Running" is per role and not per machine, in `CrewLauncher`, `planBundle` and the early return of `CrewRemoteFacts.input`; another role of the crew on the machine leaves the placed one alone.

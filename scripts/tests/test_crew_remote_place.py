@@ -35,7 +35,10 @@ class PlaceTests(unittest.TestCase):
     def test_the_words_are_the_ones_the_app_asks_with(self):
         source = (REPO / "wooloo/CrewHostsConsent.swift").read_text(encoding="utf-8")
         body = source.split("static func text(machine: String, hub: String) -> String {")[1].split("\n    }\n")[0]
-        words = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', body)).replace("\\(machine)", "box").replace("\\(hub)", "lead")
+        # One string for each line, and last the newline that joins them.
+        *lines, joint = re.findall(r'"((?:[^"\\]|\\.)*)"', body)
+        self.assertEqual(joint, "\\n")
+        words = "\n".join(lines).replace("\\(machine)", "box").replace("\\(hub)", "lead")
         self.assertEqual(place.consent("box", "lead"), words)
 
     def test_it_writes_the_placement_and_what_was_accepted(self):
