@@ -225,7 +225,8 @@ enum CrewPlanner {
             }
             plan.verdicts.append((role, .leaveAlone(claim.why)))
             plan.steps.append(.warn(claim.why))
-            plan.freshStartsIt.insert(role)
+            // Under another name now, its machine still runs it: nothing is to be started.
+            if claim.renamed == nil { plan.freshStartsIt.insert(role) }
             return true
         }
         for role in manifest.roles {

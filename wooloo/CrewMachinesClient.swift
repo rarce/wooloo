@@ -47,6 +47,31 @@ extension CrewMachines {
                         listed: listed)
     }
 
+    /// The same for several placements, each on a machine of its own, all asked at once: they have until `deadline` (`systemUptime`) in all.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func presences(of placed: [(machine: String, placement: CrewHosts.Placement)], crew: String, machines: [Machine]?, listed: [Listed],
+                          deadline: TimeInterval, connection: CoreConnection) -> [String: Presence] {
+        let answers = Answers(), group = DispatchGroup()
+        for (machine, placement) in placed {
+            group.enter()
+            // A thread for each, as `BlockingWork` has: a machine that hangs must not hold another's answer.
+            Thread {
+                let left = max(0.1, deadline - ProcessInfo.processInfo.systemUptime)
+                answers.set(machine, presence(of: placement, crew: crew, on: machine, machines: machines, listed: listed, limit: left, connection: connection))
+                group.leave()
+            }.start()
+        }
+        group.wait()
+        return answers.all
+    }
+
+    private final class Answers: @unchecked Sendable {
+        private let lock = NSLock()
+        private var held: [String: Presence] = [:]
+        func set(_ machine: String, _ presence: Presence) { lock.withLock { held[machine] = presence } }
+        var all: [String: Presence] { lock.withLock { held } }
+    }
+
     /// Asks `machine` about `root`: nil when the answer cannot be told (it did not run, or printed something else).
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func probe(on connection: CoreConnection, machine: String, root: String) throws -> Probe? {

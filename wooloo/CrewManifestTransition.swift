@@ -102,28 +102,9 @@ enum CrewManifestTransition {
         static func asking(_ connection: CoreConnection, limit: TimeInterval = Remote.limit) -> Remote {
             Remote(core: connection.hello?.core.id ?? "") { placed, crew, listed in
                 let deadline = ProcessInfo.processInfo.systemUptime + limit
-                let machines = try? CrewMachines.list(on: connection, timeout: limit)
-                let answers = Answers(), group = DispatchGroup()
-                for (machine, placement) in placed {
-                    group.enter()
-                    // A thread for each, as `BlockingWork` has: a machine that hangs must not hold another's answer.
-                    Thread {
-                        let left = max(0.1, deadline - ProcessInfo.processInfo.systemUptime)
-                        answers.set(machine, CrewMachines.presence(of: placement, crew: crew, on: machine, machines: machines, listed: listed,
-                                                                   limit: left, connection: connection))
-                        group.leave()
-                    }.start()
-                }
-                group.wait()
-                return answers.all
+                return CrewMachines.presences(of: placed, crew: crew, machines: try? CrewMachines.list(on: connection, timeout: limit), listed: listed,
+                                              deadline: deadline, connection: connection)
             }
-        }
-
-        private final class Answers: @unchecked Sendable {
-            private let lock = NSLock()
-            private var held: [String: CrewMachines.Presence] = [:]
-            func set(_ machine: String, _ presence: CrewMachines.Presence) { lock.withLock { held[machine] = presence } }
-            var all: [String: CrewMachines.Presence] { lock.withLock { held } }
         }
     }
 

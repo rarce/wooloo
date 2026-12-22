@@ -302,6 +302,16 @@ enum CrewMachines {
         return known.id != core
     }
 
+    /// What the machine that `placement`'s role was launched on is called now. **A machine is the id of its core, and its name is only a label**: the one
+    /// with that id, whatever it is called. Without a noted id only the name says it. Nil when core lists no such machine: it was removed, its name
+    /// leads to another one, or the list could not be read.
+    static func name(of placement: CrewHosts.Placement, placedOn machine: String, in machines: [Machine]?) -> String? {
+        guard let core = placement.core else { return machines?.first { $0.name == machine }?.name }
+        let same = (machines ?? []).filter { $0.id == core }
+        // Core can list one machine twice.
+        return (same.first { $0.name == machine } ?? same.first(where: \.isConnected) ?? same.first)?.name
+    }
+
     /// What the answer of `machine` to `terminalsLine` makes of `role` (nil: it could not be asked). A row with a `/` is a terminal of
     /// another machine that this one mirrors. A row that `listed` shows live as another role's is known, and is not this role.
     static func presence(of role: String, on machine: String, answer: Exec?, listed: [Listed]) -> Presence {
