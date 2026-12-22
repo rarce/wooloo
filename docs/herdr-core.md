@@ -25,7 +25,7 @@ Use the [manual test runbook](herdr-core-manual-tests.md) and record results the
 - A background wooloo window can take the terminal size from a viewer in another process if it resizes before Core reports a different size. When another window in the same wooloo process already shows that terminal in front, the background window switches to observing before resizing.
 - Background windows attach new panes as observers. A pane with no active viewer keeps its current size until its window comes to the front. Both cases need Core to expose whether another viewer is attached.
 - Changing focus reattaches each pane, replays its attach history and loses its scrollback position and Find highlight. Preserving these needs an in-place switch between active and observing.
-- A deeper Find history lasts until the pane is attached again: a new ⌘F reaches back to what Core keeps, and a focus change, a resize or a reconnect brings back the usual 2,000 lines.
+- A deeper Find history lasts until the pane is attached again: a new ⌘F reaches back to [what Core keeps](#how-far-find-reaches), and a focus change, a resize or a reconnect brings back the usual 2,000 lines.
 - Without `resize_notifications`, observers can receive a size event after the corresponding output and briefly wrap at the previous width. Cores that send RESIZE frames deliver size and output in order.
 
 ### Mobile migration
@@ -76,7 +76,7 @@ herdr-core keeps terminals, not layout. By default, wooloo shares Spaces, tabs a
 | Typing, paste, key chords | Yes | Yes, encoded for each program's keyboard modes |
 | Mouse reporting to programs | Yes | Yes: clicks, drags and the wheel, encoded for the program's mouse mode |
 | Scrollback | Yes | Yes. The wheel scrolls back through the terminal's last 2,000 lines when you connect (what Core replays is also capped by its own `history_mb`, 5 MB per terminal by default, so on wide terminals the first connect can bring fewer), plus everything since, up to 10 MB of history per terminal (about 5,700 lines of 200 columns, more at narrower widths; the oldest lines go first), and a right-edge indicator shows your position while viewing history. Dragging selects across scrollback with edge autoscroll, **Copy** reads off-screen lines, and **Select All** copies the full buffer lazily. Typing returns to the live screen. In full-screen programs that ask for it (mode 1007), the wheel sends arrow keys. |
-| Find in terminal | Not in wooloo (the TUI has its own) | **Pane → Find in Terminal** (⌘F while no document has the keyboard) searches the screen and scrollback, scrolls to each match and highlights it. Return goes to older matches, Shift-Return to newer ones. |
+| Find in terminal | Not in wooloo (the TUI has its own) | **Pane → Find in Terminal** (⌘F while no document has the keyboard) searches the screen and scrollback, scrolls to each match and highlights it. Return goes to older matches, Shift-Return to newer ones. The first ⌘F in a pane of a local core also fetches the older lines Core keeps: see [How far Find reaches](#how-far-find-reaches). |
 | Inline images | Herdr's images | Kitty graphics protocol images, including PNG, drawn above or below the text as the program asks and cut to their pane |
 | Agent status | Herdr's detection and integrations | Reports from programs that emit OSC 7501. See [desktop validation](#desktop-validation). |
 | Unread and pinned agents | Unread in wooloo | Shared with every Herdr client (`herdr.seen`, `herdr.pinned`) |
@@ -89,6 +89,12 @@ herdr-core keeps terminals, not layout. By default, wooloo shares Spaces, tabs a
 | Files, editor and Git | Yes | Yes, on the connection's machine |
 | Herdroid and wooloo Remote Access | Yes | Pending. Herdr's official mobile app connects to Core over SSH. |
 | Terminals on a core's own machines (`machine/t7`) | — | Hidden. wooloo reaches each host directly, so they would show twice. |
+
+### How far Find reaches
+
+A pane is attached with its last 2,000 lines. The first ⌘F in a pane of a local core attaches it again with everything Core still keeps, and switches to that attachment when it holds more. The note in the find bar says how far the search goes ("Searched the last 2,648 lines").
+
+What this adds depends on Core, not on wooloo. Core keeps `history_mb` of output per terminal, 5 MB by default, and that fills soon: on a Mac with core 0.1.23, after 60,000 lines of about 75 columns, Core kept about 2,650. So ⌘F went from 2,051 lines to 2,648, and older lines gave "No results". To search further back, raise `history_mb` in Core's settings (`~/.config/herdr-core/config.toml`), which counts for terminals started afterwards; wooloo itself keeps up to 10 MB per terminal. Panes of an SSH core keep the usual 2,000 lines, plus what arrives while they are attached.
 
 ## Known limits
 
