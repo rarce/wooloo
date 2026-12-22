@@ -54,7 +54,7 @@ struct MobileSSHPublicKey: Equatable, Sendable {
 
 /// Captures the selected machine and verified account together; a later UI selection cannot
 /// redirect an authorization to another machine. Phone-facing host/port can differ from SSH aliases.
-struct MobileSSHConnection: Sendable {
+struct MobileSSHConnection: Equatable, Sendable {
     let machine: HerdrMachineProfile?
     let hostname: String
     let port: Int
@@ -71,8 +71,9 @@ struct MobileSSHConnection: Sendable {
 
     func link(hostname: String, port: String) -> URL? {
         let host = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPort = port.trimmingCharacters(in: .whitespacesAndNewlines)
         guard host.range(of: #"^(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])$"#, options: .regularExpression) != nil,
-              let number = Int(port), (1...65535).contains(number) else { return nil }
+              let number = Int(trimmedPort), (1...65535).contains(number) else { return nil }
         return RemoteAccessLink.herdroid(hostname: host, user: user, session: session, label: label,
                                         herdrPath: herdrPath, fingerprints: fingerprints,
                                         transport: .ssh, port: number)

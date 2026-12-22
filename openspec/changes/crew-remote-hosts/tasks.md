@@ -87,7 +87,7 @@
 
 ## 4. Star health
 
-- [ ] 4.1 (design.md "Phase 4" H1-H7) Star health. Each is its own commit with its tests:
+- [x] 4.1 (design.md "Phase 4" H1-H9) Star health. Each is its own commit with its tests:
   - [x] 4.1a The fake core leaves the terminals of a machine that does not answer out of `terminal.list`, as core 0.1.23 does; `CrewMachines.presence`
     (H1): a placed role that is not listed is created or resumed only when its own machine answers that it has no live terminal of the crew (asked by `crew.project`, not by `crew.tab`), in the plan and in the start.
     "Running" is per role and not per machine, in `CrewLauncher`, `planBundle` and the early return of `CrewRemoteFacts.input`; another role of the crew on the machine leaves the placed one alone.
@@ -158,7 +158,7 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
   replace the `/` filters marked "declared machine" in §9's table (`CrewPlanLive`, `CrewPlanner:72`,
   `CrewMessaging:301/341`, `CrewSpaceView`, `cachedLiveCrewTerminals`) by the declared-machine rule, and leave
   the ones marked "stays local".
-- [ ] 5.3 Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
+- [ ] 5.3 (the model is done, PR 2: `CrewPlacementChange` and `CoreSessionBackend.placeCrewRole`; the picker is PR 5) Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
   machines, saving to the local state with the consent text. **Before it takes a role off a machine or moves it, it asks the
   old machine**: a role that still runs there refuses, and one that cannot be checked refuses or warns by the rules of T2
   (design.md). That save does not change the roster, so T1 would not ask; without this, a role that still runs there is

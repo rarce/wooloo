@@ -116,6 +116,8 @@ enum CrewRemotePlan {
         case machineNotConnected(state: String, why: String?)
         /// The machine that has the name now is not the one the role was launched on.
         case anotherMachine
+        /// The machine the role was launched on has this name now.
+        case renamed(String)
         /// What a launch notes before it runs (H6) cannot be: this core or the machine's gave no id, or the session's name is not one it can hold.
         case hubCoreUnnamed
         case machineCoreUnnamed
@@ -160,6 +162,8 @@ enum CrewRemotePlan {
             case .anotherMachine:
                 "\(role) was started on another machine that was called \(machine); its role is left as it is. If it no longer runs there, "
                     + "take the role off the machine and place it again"
+            case .renamed(let now):
+                "\(machine) is now called \(now), so \(role) is left as it is: \(CrewMachines.renamedAdvice(role, now: now))"
             case .hubCoreUnnamed:
                 "the hub's herdr-core gave no id, so nothing would say that \(role) is its role on \(machine)"
             case .machineCoreUnnamed:
@@ -236,6 +240,7 @@ enum CrewRemotePlan {
         case .unknown(.unknownMachine): .unknownMachine
         case .unknown(.notConnected(let state, let why)): .machineNotConnected(state: state, why: why)
         case .unknown(.anotherMachine): .anotherMachine
+        case .unknown(.renamed(let now)): .renamed(now)
         case .unknown(.unanswered): .terminalsUnreadable
         case .unknown(.unusable):
             if case .answered(let probe)? = facts.probes[machine], !probe.hc { .hcMissing } else { .terminalsUnreadable }
@@ -263,7 +268,10 @@ enum CrewRemotePlan {
             if role?.worktree == true { problems.append(.worktreeRole) }
             if hub == nil { problems.append(.noRoleHere) } else if placement.role == hub { problems.append(.isTheHub) }
 
-            // The machine itself.
+            // The machine itself: nothing else is wrong with one that only has another name now.
+            if placement.session == here.session, let now = CrewMachines.newName(of: placement, placedOn: machine, in: facts.machines) {
+                return Verdict(role: placement.role, machine: machine, problems: problems + [.renamed(now)], resolvedRoot: nil)
+            }
             let known = facts.machines?.first { $0.name == machine }
             if facts.machines == nil {
                 problems.append(.machinesUnreadable)

@@ -486,6 +486,7 @@ final class ViewSnapshotTests: XCTestCase {
                            ready: { FileManager.default.fileExists(atPath: ready) })
         let output = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("build/mobile-remote-settings.png")
+        try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
         try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: output)
         try assertSnapshot(image, named: "settings-remote-access")
         try skipIfRecorded()
