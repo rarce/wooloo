@@ -31,6 +31,16 @@ extension CrewMachines {
         return reply.exec
     }
 
+    /// Whether the role of `placement` runs on `machine`, for a role that `listed` (the terminals this core lists) does not show there.
+    /// `machines` is what `machine.list` said, nil when it could not be read. A machine that is not connected is not asked.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func presence(of placement: CrewHosts.Placement, crew: String, on machine: String, machines: [Machine]?, listed: [Listed],
+                         connection: CoreConnection) -> Presence {
+        if let doubt = doubt(about: machine, in: machines) { return .unknown(doubt) }
+        return presence(of: placement.role, on: machine,
+                        answer: try? exec(on: connection, machine: machine, line: terminalsLine(crew: crew), timeout: 10), listed: listed)
+    }
+
     /// Asks `machine` about `root`: nil when the answer cannot be told (it did not run, or printed something else).
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func probe(on connection: CoreConnection, machine: String, root: String) throws -> Probe? {

@@ -41,11 +41,10 @@ extension CrewPlanner {
         if !hosts.isEmpty || terminals.contains(where: { $0.address.contains("/") && crewOf($0, is: crew) && CrewRemoteHub.claimed(by: $0.labels) != nil }) {
             seen += CrewPlanTerminal.finishedOnMachines(on: connection, crew: crew)
         }
-        let running = Set(crewTerminals(terminals, crew: crew, machines: machines).compactMap { machine(of: $0.address) })
         let unreached = Set(terminals.filter(\.unread).compactMap { machine(of: $0.address) })
         let preview = try preview(manifest, manifestText: text, terminals: terminals, appSpace: appSpace, machines: machines) {
             var environment = try CrewPlanInputs.environment(for: manifest, host: host, fresh: fresh, freshRoles: freshRoles)
-            environment.remote = CrewRemoteFacts.input(hosts: hosts, crew: crew, on: connection, running: running, unreachable: unreached,
+            environment.remote = CrewRemoteFacts.input(hosts: hosts, crew: crew, on: connection, unreachable: unreached,
                                                        terminals: seen, revoking: revoking ? Set(hubs.map(\.address)) : [], acceptance: hostsAcceptance)
             return environment
         }
