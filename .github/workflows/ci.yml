@@ -31,12 +31,13 @@ jobs:
         run: |
           set -o pipefail
           cp wooloo/WorkspaceFiles+Listing.swift original.swift
-          for kind in never late; do
+          for kind in never late uncut; do
             KIND=$kind python3 - <<'PY'
           import os
           s = open("original.swift").read()
-          a = 'elif [ -e "$t/cut" ]; then exit 255; fi;'
-          b = {"never": "fi;", "late": 'elif [ "$d" -gt 1 ] && [ -e "$t/cut" ]; then exit 255; fi;'}[os.environ["KIND"]]
+          kind = os.environ["KIND"]
+          a = '; : > "$t/cut"; }; ' if kind == "uncut" else 'elif [ -e "$t/cut" ]; then exit 255; fi;'
+          b = {"never": "fi;", "late": 'elif [ "$d" -gt 1 ] && [ -e "$t/cut" ]; then exit 255; fi;', "uncut": "; }; "}[kind]
           assert s.count(a) == 1
           open("wooloo/WorkspaceFiles+Listing.swift", "w").write(s.replace(a, b))
           PY
