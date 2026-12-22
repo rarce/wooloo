@@ -259,7 +259,19 @@ that access.
 
 #### Scenario: The list cannot be read before anything is confirmed
 - **WHEN** core's list of terminals cannot be read for the preview of a Revoke
-- **THEN** wooloo ends nothing, says that the machines can still reach the hub, and names the `hc` commands that end the access.
+- **THEN** wooloo offers to end the hub that the last start noted on this Mac, if it noted one for this crew and this core, says that it is what it noted and that what else gives access is not known yet, and ends it only if the terminal at that address is the one that was noted; with no note it ends nothing, says that the machines can still reach the hub, and names the `hc` commands that end the access.
+
+#### Scenario: The note never goes against the list
+- **WHEN** core's list of terminals can be read
+- **THEN** what a Revoke ends comes only from the list, whatever the note says.
+
+#### Scenario: Where Revoke is offered
+- **WHEN** the hosts file places a role or cannot be read, a terminal of the crew carries the hub's mark, or the list cannot be read and a hub is noted
+- **THEN** the Crew tab offers Revoke Machine Access, whatever a plan says, and also when the crew's file is gone or cannot be read or the connection was lost; a crew of this Mac only is never offered it.
+
+#### Scenario: Confirming before the machines answer
+- **WHEN** the Revoke sheet is open and a machine has not answered
+- **THEN** the sheet already says which terminals end and lets the user confirm, and fills in what happens to the roles when the machines answer; a click confirms only what the sheet showed when it was made.
 
 #### Scenario: A command was running when the hub was revoked
 - **WHEN** another command holds the project's lock while the Revoke ends the hub
@@ -288,6 +300,10 @@ that access.
 #### Scenario: Remove Machine
 - **WHEN** the user removes a machine that has a grant on the hub's terminal
 - **THEN** the confirmation says that access is suspended while the machine is removed, that adding it again restores it without a new launch, and that replacing the hub's terminal is the only revocation.
+
+#### Scenario: The access is accepted before a start gives it
+- **WHEN** the plan would start a role on a machine whose access the user has not accepted
+- **THEN** the Crew sheet shows the whole text of that access for each machine and Start stays off until the user ticks that they allow it; a start without that answer is refused, and one that was accepted is not asked again unless the machine, the hub or the text changes.
 
 ### Requirement: The prompts of a crew with a remote role
 

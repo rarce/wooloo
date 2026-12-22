@@ -606,6 +606,14 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   **The preview.** Today it is a whole plan, about 20 s with a hung machine by the reviewer's times (this PR measures it). `ends` is ready without waiting, so there is a call for it alone: phase 5's button can show at once what ends, let the
   person confirm it, and fill in `expected` when the plan arrives. The offer that a plan carries (`CrewReply.revoke`) has the confirmation of `ends`.
 
+  **The button (phase 5, PR 4).** *Revoke Machine Access…* in the "⋯" menu of the Crew tab, and a link where there is no menu: the crew's file is gone or cannot be read, or the connection was lost, all of which can be caused by typing in the hub.
+  It does not depend on a plan: `crewGivesAccess` reads the hosts file and core's list every 15 s, opens no connection and asks no machine. The sheet shows `ends` at once and can be confirmed then; `expected` is nil until the machines answer. The click carries the
+  `ends` that the button was drawn with, so an answer that arrives under the pointer is not confirmed by it. Return does not confirm. *Start the crew again afterwards* is on.
+
+  **The note.** When a start has marked a hub it keeps its address and `created_ms` in `<Application Support>/wooloo/runtime/crew/hubs/<crew>-<core>.json` (0600), outside the repository and by core, since another core's `t1` is another terminal. It counts only when the
+  list can't be read, as with labels that make it too large; `endConfirmed` compares `created_ms` when core answers for that terminal. `highest` is not known then, so a marked terminal that was not confirmed is said and left alone, never ended as new. A start
+  that cannot write the note goes on and says so. A Revoke that went through forgets it, and the start after it notes the new hub.
+
   **Tests** (fake core; the real one for the times).
   - A machine that never answers: the hub's `terminal.kill` and `terminal.rm` come before any call that names a machine or that waits for one.
   - Relabelled between the preview and the confirmation: the hub ends, and the difference is said. A hosts file or a manifest that changed or cannot be read: the confirmed hub ends in every case.

@@ -49,6 +49,9 @@ private struct DestinationContentView: View {
     @StateObject private var chrome = IntegratedWindowChrome()
     @State private var tabContentWidth: CGFloat = 0
     @State private var boardSpace: CrewSpace?
+    @State private var revokeSpace: CrewSpace?
+    /// The crew Space that was selected last, for a Revoke once the connection is lost.
+    @State private var lastCrew: CrewSpace?
     /// The waiting and finished rows the list reports as not fully in view (#500); `AgentQueues` decides what that shows.
     @State private var agentRowsNotInView: Set<String> = []
     private struct AgentNavigationNotice {
@@ -359,11 +362,16 @@ private struct DestinationContentView: View {
                 guard let live = liveCrew(space), let id = try? await live.backend.crewOwner(of: crew) else { return nil }
                 return CrewOwner(id: id, label: herdr.session?.spaces.first { $0.id == id }?.label ?? "another Space")
             }, goToSpace: { destinations.select(herdr, workspaceID: $0) },
-            startCrew: { startCrew(space, plan: $0, acceptedOptions: $1, freshRoles: $2) },
+            startCrew: { startCrew(space, plan: $0, acceptedOptions: $1, acceptedRemote: $2, freshRoles: $3) },
             requestFresh: crewFreshPlan(for: space), startBusy: crewStart.run != nil,
             showConnections: { window.showsSessionPicker = true })
             .environment(\.woolooTheme, theme)
             .environment(\.woolooTypography, textScale)
+        }
+        .sheet(item: $revokeSpace) { space in
+            CrewRevokeSheet(space: space)
+                .environment(\.woolooTheme, theme)
+                .environment(\.woolooTypography, textScale)
         }
         .sheet(item: $boardSpace) { space in
             Group {
@@ -378,7 +386,10 @@ private struct DestinationContentView: View {
             .environment(\.woolooTheme, theme)
             .environment(\.woolooTypography, textScale)
         }
-        .onChange(of: selectedCrew?.identity) { _, _ in boardSpace = nil }
+        .onChange(of: selectedCrew?.identity, initial: true) { old, new in
+            if old != new { boardSpace = nil }
+            if let space = selectedCrew { lastCrew = space }
+        }
         .onChange(of: crewBoardSettlementKey) { _, _ in
             guard crewApplies, !crewBoardLoading else { return }
             let settled = CrewBoardTabPolicy.fallbackAfterLoad(
@@ -872,6 +883,7 @@ private struct DestinationContentView: View {
                             editing: crewSpace != nil, showsBoardTab: showsCrewBoardTab,
                             boardModel: crewBoard, start: crewStart, restart: crewRestart,
                             restartRoles: { roles in if let space = selectedCrew { restartCrewRoles(space, roles: roles) } },
+                            revoke: { revokeSpace = $0 }, lostSpace: lostCrew,
                             manage: openCrew, focus: focusPane,
                             board: {
                                 if crewBoardActive { agentsTab = .board } else { boardSpace = selectedCrew }
@@ -2166,6 +2178,12 @@ private struct DestinationContentView: View {
         return CrewSpace(id: workspace.id, label: workspace.label, root: root, context: herdr.contextID, backend: backend)
     }
 
+    /// The crew that was here before this connection was lost.
+    private var lostCrew: CrewSpace? {
+        guard !herdr.isConnected, let lastCrew, lastCrew.context == herdr.contextID else { return nil }
+        return lastCrew
+    }
+
     private func liveCrew(_ space: CrewSpace) -> CrewSpace? {
         guard herdr.isConnected, herdr.contextID == space.context, let session = herdr.session,
               let backend = herdr.backend as? CoreSessionBackend,
@@ -2241,7 +2259,7 @@ private struct DestinationContentView: View {
     }
 
     /// Starts the planned crew in the background: the Crew tab shows it, whatever the sheet does.
-    private func startCrew(_ space: CrewSpace, plan: CrewReply, acceptedOptions: String?, freshRoles: Set<String> = []) {
+    private func startCrew(_ space: CrewSpace, plan: CrewReply, acceptedOptions: String?, acceptedRemote: String?, freshRoles: Set<String> = []) {
         guard let token = plan.preview else { return }
         window.showsSidebar = true
         agentsTab = .crew
@@ -2251,7 +2269,7 @@ private struct DestinationContentView: View {
             guard let live = liveCrew(space) else { throw WorkspaceFileError.message("Reconnect to this Space to continue.") }
             return try await live.backend.crew(.start, root: live.root, space: live.id,
                                                revision: plan.revision, preview: token, acceptedOptions: acceptedOptions,
-                                               freshRoles: freshRoles, cancellation: cancellation)
+                                               acceptedRemote: acceptedRemote, freshRoles: freshRoles, cancellation: cancellation)
         }, live: {
             Set(try await space.liveTerminals(crew: plan.crew).compactMap { $0.labels["crew.tab"] })
         })

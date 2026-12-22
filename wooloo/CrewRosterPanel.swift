@@ -10,6 +10,10 @@ struct CrewRosterPanel: View {
     /// Restarts of roles to apply a Claude update (#504); `restartRoles` asks for one.
     @ObservedObject var restart: CrewRestartModel
     var restartRoles: ([String]) -> Void = { _ in }
+    /// Opens the Revoke sheet for a Space.
+    var revoke: (CrewSpace) -> Void = { _ in }
+    /// The crew that was here before the connection was lost: its machines' access can still be ended.
+    var lostSpace: CrewSpace?
     let manage: (Bool, String?) -> Void
     let focus: (String) -> Bool
     /// Opens the crew board (switches to inline Board tab when active, or opens the sheet).
@@ -24,6 +28,8 @@ struct CrewRosterPanel: View {
     @State private var terminals: [CoreTerminal] = []
     @State private var problem: String?
     @State private var retry = 0
+    /// The crew may give a machine access to this Mac.
+    @State private var givesAccess = false
     /// The installed Claude, read again at most every five minutes.
     @State private var installedClaude: CrewClaudeAvailability.Version?
     @Environment(\.woolooTypography) private var typography
@@ -130,7 +136,28 @@ struct CrewRosterPanel: View {
                     .font(.system(size: typography.secondary))
                     .padding(.horizontal, 8)
                 }
-            } else { note(unavailable) }
+            } else {
+                note(unavailable)
+            }
+            // Where there is no "⋯" menu to hold it: the crew's file is gone or can't be read, or the connection is lost. Someone who types in the
+            // hub can do all three.
+            if let target = space ?? lostSpace, givesAccess, manifest == nil || manifest?.exists == false {
+                Button(CrewRosterAction.revoke.title) { revoke(target) }
+                    .buttonStyle(.link)
+                    .font(.system(size: typography.secondary))
+                    .padding(.horizontal, 8)
+                    .help("End what machines can reach in \(target.label).")
+            }
+        }
+        .task(id: [retry, boardModel.manifestVersion, editing ? 1 : 0, terminals.contains { $0.labels[CrewRemoteHub.markLabel] != nil } ? 1 : 0]) {
+            // On its own, so that a crew that can't be read is asked about too. Another app or `git pull` changes the files.
+            guard let target = space ?? lostSpace else { return }
+            while !Task.isCancelled {
+                let gives = await target.givesAccess()
+                guard !Task.isCancelled else { return }
+                if givesAccess != gives { givesAccess = gives }
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            }
         }
         .alert("Terminal unavailable", isPresented: Binding(get: { missingTerminal != nil }, set: { if !$0 { missingTerminal = nil } })) {
             Button("OK") { missingTerminal = nil }
@@ -285,9 +312,14 @@ struct CrewRosterPanel: View {
 
     private func actionsMenu(_ manifest: CrewReply) -> some View {
         Menu {
-            ForEach(CrewRosterAction.actions(exists: manifest.exists, supported: manifest.supported), id: \.self) { action in
+            ForEach(CrewRosterAction.actions(exists: manifest.exists, supported: manifest.supported, givesAccess: givesAccess), id: \.self) { action in
+                if action == .revoke { Divider() }
                 Button(action.title) {
-                    if action == .board { (fullBoard ?? board)() } else { manage(action == .preview, nil) }
+                    switch action {
+                    case .board: (fullBoard ?? board)()
+                    case .revoke: if let space { revoke(space) }
+                    case .setUp, .manage, .preview: manage(action == .preview, nil)
+                    }
                 }
             }
         } label: {
@@ -490,7 +522,7 @@ struct CrewRosterPanel: View {
 /// What the roster offers for the project's crew: "Set Up" as a link while there is none, the
 /// rest in its "⋯" menu.
 enum CrewRosterAction: Hashable {
-    case setUp, manage, preview, board
+    case setUp, manage, preview, board, revoke
 
     var title: String {
         switch self {
@@ -498,12 +530,14 @@ enum CrewRosterAction: Hashable {
         case .manage: "Manage Crew…"
         case .preview: "Start Crew…"
         case .board: "Crew Board…"
+        case .revoke: CrewRevokeWords.action
         }
     }
 
     /// Bring Crew Up is Start Crew…, so only Start Crew… is listed; a crew wooloo can't edit, it can't start.
-    static func actions(exists: Bool?, supported: Bool) -> [CrewRosterAction] {
+    /// Revoke does not depend on a plan: it is there whenever a machine may have access.
+    static func actions(exists: Bool?, supported: Bool, givesAccess: Bool = false) -> [CrewRosterAction] {
         if exists == false { return [.setUp] }
-        return supported ? [.manage, .preview, .board] : [.manage, .board]
+        return (supported ? [.manage, .preview, .board] : [.manage, .board]) + (givesAccess ? [.revoke] : [])
     }
 }

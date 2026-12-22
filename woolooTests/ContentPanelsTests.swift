@@ -639,6 +639,11 @@ final class ContentPanelsTests: XCTestCase {
                        ["Manage Crew…", "Crew Board…"])
         XCTAssertEqual(CrewRosterAction.actions(exists: nil, supported: false).map(\.title),
                        ["Manage Crew…", "Crew Board…"])
+        // Whatever else is offered: a crew wooloo can't edit, or whose plan is refused, can still have a machine that reaches this Mac.
+        for supported in [true, false] {
+            XCTAssertEqual(CrewRosterAction.actions(exists: true, supported: supported, givesAccess: true).last?.title, "Revoke Machine Access…")
+        }
+        XCTAssertEqual(CrewRosterAction.actions(exists: nil, supported: false, givesAccess: true).last, .revoke)
     }
 
     // MARK: Behaviour of the sheet

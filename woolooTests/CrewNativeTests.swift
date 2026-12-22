@@ -561,6 +561,63 @@ final class CrewNativeTests: XCTestCase {
         XCTAssertEqual(CrewPlanWords.result(actions, roles: ["lead"]), "Crew started: 1 started.")
     }
 
+    // MARK: Revoke
+
+    private func hub(_ address: String = "t1", state: String = "live") -> CoreTerminal {
+        CoreTerminal(address: address, cwd: repo, labels: ["crew.project": CrewRoot.crewID(root: repo), "crew.tab": "fx-lead", "crew.remote": "1"], state: state)
+    }
+
+    private func place(_ hosts: CrewHosts) throws { try write(hosts.encode(), to: repo + "/.git/" + CrewHosts.file) }
+
+    func testRevokeIsOfferedFromTheFilesTheListAndTheNote() async throws {
+        func offered() async throws -> Bool { try await backend.crewGivesAccess(root: repo, runtimeRoot: runtime) }
+        var gives = try await offered()
+        XCTAssertFalse(gives, "a crew of this Mac only")
+        XCTAssertEqual(core.lock.withLock { core.calls.count }, 0, "it opens no connection")
+
+        try place(CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/x"))
+        gives = try await offered()
+        XCTAssertTrue(gives, "with no connection either")
+        try write("{", to: repo + "/.git/" + CrewHosts.file)
+        gives = try await offered()
+        XCTAssertTrue(gives, "it may place a role")
+        try place(CrewHosts())
+        gives = try await offered()
+        XCTAssertFalse(gives)
+
+        // The note counts while there is no list.
+        try CrewHubNotes.files(in: CrewHubNotes.directory(in: runtime)).record(.init(address: "t1", createdMs: nil, role: "fx-lead"), CrewRoot.crewID(root: repo), "core-1")
+        gives = try await offered()
+        XCTAssertTrue(gives)
+        _ = try backend.connection()
+        gives = try await offered()
+        XCTAssertFalse(gives, "the list is what core has")
+        core.lock.withLock { core.terminals.append(hub()) }
+        gives = try await offered()
+        XCTAssertTrue(gives, "the last role was taken off its machine, which still reaches the hub")
+    }
+
+    func testARevokeOpensAConnectionWhenThereIsNoneAndLeavesTheCrewStoppedWhenAsked() async throws {
+        core.lock.withLock { core.terminals.append(hub()) }
+        let seen = try await backend.crewRevocation(root: repo, space: "s1", asksMachines: false, runtimeRoot: runtime)
+        XCTAssertEqual(seen.hubs, ["t1"])
+        XCTAssertNil(seen.lead)
+        let whole = try await backend.crewRevocation(root: repo, space: "s1", asksMachines: true, runtimeRoot: runtime)
+        XCTAssertEqual(whole.ends, seen.ends)
+        XCTAssertEqual(core.callsTo("terminal.kill").count, 0, "looking ends nothing")
+
+        let reply = try await backend.revokeCrewAccess(root: repo, space: "s1", confirmed: whole.ends.confirmation, expected: nil, startsAgain: false,
+                                                       crewCLI: crewCLI, runtimeRoot: runtime, cancellation: nil, progress: { _ in })
+        XCTAssertTrue(reply.warnings.first?.contains("The crew was not started again") == true, "\(reply.warnings)")
+        XCTAssertEqual(core.callsTo("terminal.kill").count, 1)
+        XCTAssertNil(core.lock.withLock { core.terminals }.first { $0.address == "t1" && $0.state == "live" })
+        XCTAssertEqual(core.callsTo("terminal.run").count, 0)
+        await assertRefused("needs your confirmation of what it will do") {
+            try await self.backend.revokeCrewAccess(root: self.repo, space: "s1", confirmed: "{}", expected: nil, startsAgain: false, crewCLI: self.crewCLI,
+                                                    runtimeRoot: self.runtime, cancellation: nil, progress: { _ in })
+        }
+    }
+
     // MARK: Support
 
     /// What the plan's availability closure answers; tests change it between plans.

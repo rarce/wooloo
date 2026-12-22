@@ -19,6 +19,9 @@ struct CrewSpace: Identifiable {
         }
     }
 
+    /// Whether the crew may give a machine access, so that Revoke is offered: false when its checkout can't be found.
+    func givesAccess() async -> Bool { (try? await backend.crewGivesAccess(root: root)) ?? false }
+
     func read(_ operation: CrewOperation) async throws -> CrewReply {
         try await backend.crew(operation, root: root, space: id)
     }
@@ -54,8 +57,8 @@ struct CrewSpaceView: View {
     var goToSpace: (String) -> Void = { _ in }
     /// Starts the planned crew outside the sheet, which then closes.
     /// The second value is the fingerprint of the Claude options the person confirmed, if any.
-    /// The third value is the roles the person chose to start a new conversation for.
-    var startCrew: (CrewReply, String?, Set<String>) -> Void = { _, _, _ in }
+    /// The third is that of the access for machines that they accepted, if any, and the last the roles they chose to start a new conversation for.
+    var startCrew: (CrewReply, String?, String?, Set<String>) -> Void = { _, _, _, _ in }
     /// The plan with some roles started on a new conversation, over their recorded one: the manifest's
     /// revision and those roles. Nil when it cannot, and then the plan offers no choice.
     var requestFresh: ((String?, Set<String>) async throws -> CrewReply)?
@@ -78,6 +81,8 @@ struct CrewSpaceView: View {
     @State private var preview: CrewReply?
     /// The person ticked the confirmation of this plan's Claude options.
     @State private var confirmedOptions = false
+    /// The person ticked that the plan's machines may have the access that it says.
+    @State private var acceptedMachines = false
     /// The roles the person chose to start a new conversation for: this plan's, never kept.
     @State private var freshRoles: Set<String> = []
     @State private var manualSetup = false
@@ -217,6 +222,12 @@ struct CrewSpaceView: View {
                                 Divider()
                                 VStack(alignment: .leading, spacing: 8) {
                                     claudeOptions(claude)
+                                }
+                            }
+                            if let consents = preview.consents, !consents.isEmpty {
+                                Divider()
+                                VStack(alignment: .leading, spacing: 8) {
+                                    machineAccess(consents)
                                 }
                             }
                             if !preview.instances.isEmpty {
@@ -421,14 +432,13 @@ struct CrewSpaceView: View {
                             if plan.preview != nil {
                                 if let title = CrewPlanWords.startTitle(plan.actions, roles: plan.roles.map(\.name)) {
                                     Button(title) {
-                                        startCrew(plan, confirmedOptions ? plan.claude?.fingerprint : nil, freshRoles)
+                                        startCrew(plan, confirmedOptions ? plan.claude?.fingerprint : nil, acceptedMachines ? plan.consentsFingerprint : nil, freshRoles)
                                         dismiss()
                                     }
                                     .buttonStyle(.borderedProminent)
                                     .keyboardShortcut(.defaultAction)
-                                    .disabled(ownedElsewhere != nil || startBusy || (plan.claude?.needsConfirmation == true && !confirmedOptions))
-                                    .help(plan.claude?.needsConfirmation == true && !confirmedOptions
-                                          ? "Confirm the Claude options first." : startHelp)
+                                    .disabled(ownedElsewhere != nil || startBusy || missingAnswer(plan) != nil)
+                                    .help(missingAnswer(plan) ?? startHelp)
                                 } else {
                                     Text(CrewPlanWords.idleNote(plan.actions)).foregroundStyle(theme.subtext)
                                 }
@@ -516,7 +526,10 @@ struct CrewSpaceView: View {
             }
         }
         .task(id: previewKey) { await refreshPreview() }
-        .onChange(of: preview?.preview) { confirmedOptions = false }
+        .onChange(of: preview?.preview) {
+            confirmedOptions = false
+            acceptedMachines = false
+        }
         .onChange(of: preview == nil) { _, none in if none { freshRoles = [] } }
         .onChange(of: connected) { _, online in
             connectionGeneration += 1
@@ -664,6 +677,31 @@ struct CrewSpaceView: View {
         } else if claude.hasSensitive {
             Text("You confirmed these options on this Mac.").foregroundStyle(theme.subtext)
         }
+    }
+
+    /// What each machine gets access to, in the words that are kept once the person accepts them (`CrewHostsConsent`).
+    @ViewBuilder
+    private func machineAccess(_ consents: [CrewHostsConsent.Request]) -> some View {
+        groupHeading("Access from other machines")
+        ForEach(consents, id: \.machine) { consent in
+            VStack(alignment: .leading, spacing: 2) {
+                Text(consent.machine).font(.system(size: typography.emphasis, weight: .semibold))
+                Text(consent.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+        }
+        Toggle("I allow \(consents.map(\.machine).joined(separator: ", ")) to have this access", isOn: $acceptedMachines)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.warningText.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.warningText.opacity(0.3)))
+    }
+
+    /// What the person has to answer before this plan can start; nil when nothing is missing.
+    private func missingAnswer(_ plan: CrewReply) -> String? {
+        if plan.claude?.needsConfirmation == true, !confirmedOptions { return "Confirm the Claude options first." }
+        if plan.consents?.isEmpty == false, !acceptedMachines { return "Accept the access from other machines first." }
+        return nil
     }
 
     /// Why the options file cannot be edited, when it cannot.

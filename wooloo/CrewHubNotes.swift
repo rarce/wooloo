@@ -16,7 +16,10 @@ struct CrewHubNotes: Sendable {
     /// Forgets the note when it is of one of `addresses`: a later start may have made another.
     var forget: @Sendable (_ addresses: [String], _ crew: String, _ core: String) -> Void
 
-    static let none = CrewHubNotes(read: { _, _ in nil }, record: { _, _, _ in }, forget: { _, _, _ in })
+    /// Whether a hub of the crew is noted for any core: which core it is may not be known while the connection is lost.
+    var isNoted: @Sendable (_ crew: String) -> Bool
+
+    static let none = CrewHubNotes(read: { _, _ in nil }, record: { _, _, _ in }, forget: { _, _, _ in }, isNoted: { _ in false })
     static let maxBytes = 4 << 10
 
     static func directory(in supportRoot: URL) -> URL { supportRoot.appendingPathComponent("crew/hubs", isDirectory: true) }
@@ -57,6 +60,12 @@ struct CrewHubNotes: Sendable {
             forget: { addresses, crew, core in
                 guard let note = read(crew, core), addresses.contains(note.address), let path = path(crew, core, in: directory) else { return }
                 try? FileManager.default.removeItem(atPath: path)
+            },
+            isNoted: { crew in
+                guard CrewClaudeAcceptance.valid(crew: crew) else { return false }
+                return ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).contains {
+                    $0.hasPrefix(crew + "-") && $0.hasSuffix(".json") && read(crew, String($0.dropFirst(crew.count + 1).dropLast(5))) != nil
+                }
             })
     }
 }

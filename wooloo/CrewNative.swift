@@ -149,6 +149,70 @@ extension CoreSessionBackend {
         }
     }
 
+    /// The connection for a Revoke. Unlike a plan it opens one when the shared one is gone: a list of terminals that is too large ends the
+    /// connection that asked for it, and the machines' access would then be the one thing that can't be ended.
+    private func revokeConnection() throws -> (connection: CoreConnection, isOwn: Bool) {
+        if let open = try? connectedCrewSession() { return (open, false) }
+        return (try connect(), true)
+    }
+
+    /// Whether the crew of `directory` may give a machine access, from core's list and this Mac's files. It opens no connection and asks no machine.
+    func crewGivesAccess(root directory: String, runtimeRoot: URL = HerdrRuntimePaths.supportRoot) async throws -> Bool {
+        try checkLocalCrewTarget()
+        return try await BlockingWork.run {
+            let root = try CrewManifest.mainRootBlocking(of: directory)
+            let crew = CrewRoot.crewID(root: root), hosts = try? CrewHostsStore.readable(root: root, host: .live)
+            // Ended ones too: a machine reads a hub's record until it is removed.
+            let terminals = try? CrewPlanTerminal.known(on: self.connectedCrewSession())
+            let marked = terminals?.contains {
+                !$0.address.contains("/") && $0.labels["crew.project"] == crew && $0.labels[CrewRemoteHub.markLabel] != nil
+            } ?? false
+            return CrewRevokeWords.offers(hosts: hosts, marked: marked, listed: terminals != nil,
+                                          noted: CrewHubNotes.files(in: CrewHubNotes.directory(in: runtimeRoot)).isNoted(crew))
+        }
+    }
+
+    /// What a Revoke would do. `asksMachines` false says only what it ends, which this Mac's core tells at once; true adds what the crew does
+    /// afterwards, and waits for the machines.
+    func crewRevocation(root directory: String, space: String, asksMachines: Bool,
+                        runtimeRoot: URL = HerdrRuntimePaths.supportRoot) async throws -> CrewLauncher.Revocation {
+        try checkLocalCrewTarget()
+        let session = target.arguments[2], notes = CrewHubNotes.files(in: CrewHubNotes.directory(in: runtimeRoot))
+        // Unlimited: a machine that hangs would hold one of this Mac's places.
+        return try await BlockingWork.run(limited: false) {
+            let root = try CrewManifest.mainRootBlocking(of: directory)
+            let (connection, isOwn) = try self.revokeConnection()
+            defer { if isOwn { connection.close() } }
+            guard asksMachines else {
+                let (ends, says) = try CrewLauncher.revokeEnds(root: root, session: session, on: connection, host: .live, notes: notes)
+                return .init(ends: ends, says: says)
+            }
+            return try CrewLauncher.revocation(root: root, appSpace: self.appSpaceID(of: space), session: session, on: connection, host: .live,
+                                               hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: runtimeRoot)), notes: notes)
+        }
+    }
+
+    /// Ends what the person confirmed (`CrewLauncher.revoke`), and starts the crew again unless they chose not to. Nothing of the layout is read
+    /// before the end: it needs core's list.
+    func revokeCrewAccess(root directory: String, space: String, confirmed: String, expected: [CrewLauncher.Revocation.Role]?, startsAgain: Bool,
+                          crewCLI: URL = CrewRuntime.bundledCLI, runtimeRoot: URL = HerdrRuntimePaths.supportRoot, cancellation: ProcessCancellation?,
+                          tools: CrewLauncher.Tools = .live, progress: @escaping @Sendable (String) -> Void) async throws -> CrewReply {
+        try checkLocalCrewTarget()
+        let session = target.arguments[2]
+        return try await BlockingWork.run(limited: false) {
+            let root = try CrewManifest.mainRootBlocking(of: directory)
+            let (connection, isOwn) = try self.revokeConnection()
+            defer { if isOwn { connection.close() } }
+            let reply = try CrewLauncher.revoke(root: root, space: space, appSpace: self.appSpaceID(of: space), confirmed: confirmed, expected: expected,
+                                                startsAgain: startsAgain, on: connection, hc: self.target.executable, session: session, crewCLI: crewCLI,
+                                                runtimeRoot: runtimeRoot, cancellation: cancellation, tools: tools, reconnect: { try self.connect() },
+                                                progress: progress)
+            // Files the terminals it made; reconciliation does it too, when the app connects again.
+            try? self.mutate { _, _ in () }
+            return reply
+        }
+    }
+
     /// Puts `role` on a machine, or on this Mac when `place` is nil (`CrewPlacementChange.save`). `accepted` moves it although its machine did not answer.
     func placeCrewRole(_ role: String, from machine: String?, to place: CrewPlacementChange.Place?, accepted: CrewPlacementChange.Unanswered? = nil,
                        root directory: String, cancellation: ProcessCancellation? = nil) async throws -> CrewPlacementChange.Outcome {

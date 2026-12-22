@@ -130,7 +130,7 @@ In its setup choose **Use herdr-core (preview)**, enter the session `wooloo-crew
 
 ## 3. The conversation after the access is cut
 
-There is no Revoke button yet. Closing the lead's tab cuts the access in the same way, and Bring Up does the rest.
+*Revoke* ends the lead's terminal, which is what gives the other machine its access, and starts lead again in a new one.
 
 1. See the access that the other machine has now:
    ```sh
@@ -140,8 +140,8 @@ There is no Revoke button yet. Closing the lead's tab cuts the access in the sam
    boxhc read "${HUB:?}" | tail -5
    ```
    **You should see** a name with `/t` and a number, and then the lead's screen.
-2. Close lead's tab in the app and run the last block again. **You should see** `denied`.
-3. Choose **Start Crew…** again. **You should see** the plan say `resume` for both, and a new tab for lead.
+2. In the Crew tab, open the "⋯" menu and choose **Revoke Machine Access…**. **You should see** at once which terminal ends (the one of step 1), and a little later what lead and helper do afterwards: both resume their conversations.
+3. Choose **Revoke and Start Again**. **You should see** the words "Revoked" and a new tab for lead. Run the last block of step 1 again: **you should see** `denied`.
 4. Ask lead: *Which two words did I ask you to send to helper?* **It should know them.**
 5. Run `testhc ls` and `testhc read` with helper's new address, `box/tN`. **You should see** its earlier conversation, in a new terminal. If the app says that it left helper alone, copy the reason.
    Then ask lead to send one more word. **It should arrive and be answered**, which shows that the new access works.

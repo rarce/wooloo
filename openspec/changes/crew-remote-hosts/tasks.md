@@ -140,6 +140,7 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
 
 **Decided:**
 - *The Revoke button does not depend on a plan.* It is offered when the hosts file places a role or the hub is marked. A start notes the hub's address and `created_ms` in Application Support, by crew and core; that note is used **only when core's list can't be read**, never against what the list says. Without a note, or with a wrong one, the text gives the `hc` commands. `CrewLauncher.revoke` gets a `reconnect` closure.
+- *PR 4 has that* (`CrewHubNotes`, `CrewRevokeModel`, `CrewRevokeSheet`, `CrewRevokeWords`, `CoreSessionBackend.crewGivesAccess`/`crewRevocation`/`revokeCrewAccess`), and the consent in the Crew sheet: each machine's text and one tick, without which Start is off. Not tested: the sheets on a Mac, by hand (they compile and their models are tested).
 - *A move asks the old machine first (T2) and starts a new conversation with a new id*, and says so before saving, since the transcript stays on the old machine. It also says that the old machine keeps its access until a Revoke.
 - *The old machine doesn't answer, and this session started the role there* (decided by the user, 2026-12-22): nothing is moved yet, and the person sees **Try Again**, **Cancel** and **Move Anyway…**. Moving anyway starts the role on the other machine with a new conversation and a new id. Before confirming, the text says the risk that the user accepted: if the old machine comes back, two copies of the role may be working until one is closed. The rules are in T2 (design.md).
 - *Two cases read into that decision by wooloo-lead, which the user can change:* taking a role off to run on this Mac gives the same three choices and the same text; and another machine that answers to the old one's name counts as "doesn't answer", with a sentence of its own, and nothing it says counts as an answer about the old one. T2's advice to take the role off and place it again led nowhere, and is corrected.
@@ -169,7 +170,7 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
   typed into it; `CrewPlan.restricted(to:)` drops `.createRemoteTab` for the same reason. Applying a Claude Code update to a role on a machine
   is the roster's remote badge (5.2) plus a restart that reads `machine/tN`; until then the role is relaunched by Bring Up as any stopped role.
 
-- [ ] 5.5 Remove Machine: the confirmation says that removing a machine **suspends** its access to the hub's terminal,
+- [ ] 5.5 (the Revoke sheet's part is done, PR 4: `CrewRevokeWords.removing`; the picker's comes with PR 5) Remove Machine: the confirmation says that removing a machine **suspends** its access to the hub's terminal,
   that adding it again restores it with no new launch, and that the only revocation is replacing the hub's terminal
   (Revoke, task 2.2), not restarting it.
 
