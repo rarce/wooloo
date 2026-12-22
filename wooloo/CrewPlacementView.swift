@@ -84,6 +84,10 @@ final class CrewPlacementModel: ObservableObject {
                 choices[role] = nil
                 let done = place.map { "\(role) runs on \($0.machine) the next time the crew starts." } ?? "\(role) runs on this Mac the next time the crew starts."
                 tell(role, Said(lines: [done] + warnings.map { $0.hasSuffix(".") ? $0 : $0 + "." }, failed: false))
+            case .renamed(let hosts):
+                self.facts?.hosts = hosts
+                choices[role] = nil
+                tell(role, Said(lines: ["The name was corrected. \(role) goes on as it was."], failed: false))
             case .unanswered(let unanswered):
                 questions[role] = Question(place: place, unanswered: unanswered)
                 announce(unanswered.question)
@@ -145,6 +149,7 @@ struct CrewPlacementPage: View {
                 .font(.system(size: typography.body, design: .monospaced))
                 .autocorrectionDisabled()
         }
+        if let place = facts.place(of: role), choice.machine == place.machine, let renamed = facts.renamedNote(of: role) { warning(renamed) }
         switch change {
         case .none: EmptyView()
         case .incomplete(let missing): note(missing)
@@ -177,7 +182,8 @@ struct CrewPlacementPage: View {
     private func pick(_ machine: String?, _ facts: CrewPlacementFacts) {
         let place = facts.place(of: role)
         // A folder that was typed goes along to another machine; the role's own machine has the one it had.
-        let folder = machine == place?.machine ? place?.root ?? "" : model.choice(of: role).machine == place?.machine ? "" : model.choice(of: role).folder
+        let isThere = machine == place?.machine || machine != nil && machine == facts.newName(of: role)
+        let folder = isThere ? place?.root ?? "" : model.choice(of: role).machine == place?.machine ? "" : model.choice(of: role).folder
         model.choose(.init(machine: machine, folder: folder), for: role)
     }
 

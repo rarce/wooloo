@@ -24,11 +24,12 @@ enum CrewRevokeWords {
 
     /// What ends, in the words the person confirms.
     static func ends(_ ends: CrewRevokeEnds) -> [String] {
-        let who = ends.hubRole ?? "the lead"
+        let who = lead(ends)
         var lines: [String] = []
         if !ends.hubs.isEmpty {
+            // One is known by its role; several need their addresses.
             let hubs = ends.hubs.map(\.address).joined(separator: ", ")
-            lines.append(ends.hubs.count == 1 ? "Ends \(who)’s terminal (\(hubs)). What Claude is doing in it stops."
+            lines.append(ends.hubs.count == 1 ? "Ends \(who)’s terminal. What Claude is doing in it stops."
                 : "Ends \(ends.hubs.count) terminals of \(who) (\(hubs)). What Claude is doing in them stops.")
         }
         if !ends.records.isEmpty {
@@ -41,10 +42,10 @@ enum CrewRevokeWords {
 
     /// What the crew does afterwards, from a plan that asked the machines. It is what is expected: nothing here stops the Revoke.
     static func after(_ revocation: CrewLauncher.Revocation, startsAgain: Bool) -> [String] {
-        let who = revocation.ends.hubRole ?? "The lead"
+        let who = revocation.ends.hubRole ?? "The lead", strays = revocation.strays.map { stray($0, lead: lead(revocation.ends)) }
         guard startsAgain else {
             return ["The crew is not started again. Start Crew… does it, and gives access to the machines that still have a role."]
-                + revocation.strays.map(stray)
+                + strays
         }
         var lines: [String] = []
         if let lead = revocation.lead {
@@ -57,10 +58,28 @@ enum CrewRevokeWords {
             "\($0.role) on \($0.machine) is replaced if it is idle then, and \($0.session == nil ? "starts a new conversation" : "resumes its conversation"). "
                 + "If it is busy it is left alone, with no access to the new terminal."
         }
-        return lines + revocation.strays.map(stray)
+        return lines + strays
     }
 
-    private static func stray(_ machine: String) -> String { "\(machine) has no role in the crew any more and can still reach it: this ends that." }
+    private static func lead(_ ends: CrewRevokeEnds) -> String { ends.hubRole ?? "the lead" }
+
+    private static func stray(_ machine: String, lead: String) -> String {
+        "\(machine) has no role in the crew any more and can still reach \(lead)’s terminal: this ends that."
+    }
+
+    /// A part of what a Revoke says: a sentence, or a command on a line of its own, which the person copies.
+    enum Part: Equatable {
+        case text(String)
+        case command(String)
+    }
+
+    /// The lines of `text`. The launcher writes a line that is only a command between backticks.
+    static func parts(_ text: String) -> [Part] {
+        text.components(separatedBy: "\n").filter { !$0.isEmpty }.map { line in
+            line.count > 2 && line.hasPrefix("`") && line.hasSuffix("`") && !line.dropFirst().dropLast().contains("`")
+                ? .command(String(line.dropFirst().dropLast())) : .text(line)
+        }
+    }
 
     static func confirm(startsAgain: Bool) -> String { startsAgain ? "Revoke and Start Again" : "Revoke" }
 }

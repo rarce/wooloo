@@ -79,6 +79,8 @@ final class MobileSSHAccessTests: XCTestCase {
         XCTAssertEqual(value("fp"), try MobileSSHPublicKey(publicLine).fingerprint)
         XCTAssertEqual(connection.authorizedKeysPath, "/home/remote-user/.ssh/authorized_keys")
         XCTAssertEqual(connection.machine, machine)
+        XCTAssertEqual(connection, connection)
+        XCTAssertEqual(connection.link(hostname: "server.example.test", port: " 2222 "), url)
         XCTAssertNil(connection.link(hostname: "user@server", port: "22"))
         XCTAssertNil(connection.link(hostname: "server", port: "65536"))
     }
@@ -102,6 +104,7 @@ final class MobileSSHAccessTests: XCTestCase {
         XCTAssertEqual(feature.messageString, link.absoluteString)
         let output = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("build/mobile-direct-qr.png")
+        try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
         let png = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
         try png.write(to: output)
     }

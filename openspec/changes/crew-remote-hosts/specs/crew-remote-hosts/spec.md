@@ -67,7 +67,7 @@ local state in Git's common directory and never in a versioned file, with at mos
 
 ### Requirement: Moving a role
 
-Wooloo SHALL put a role in another place (a machine, another folder of it, or this Mac) only when its old place let it go, or when its old machine cannot tell and the person accepted what that risks. A moved role SHALL start a new conversation.
+Wooloo SHALL put a role in another place (a machine, another folder of it, or this Mac) only when its old place let it go, or when its old machine cannot tell and the person accepted what that risks. A moved role SHALL start a new conversation. A machine SHALL be told by the id of its core, never by its name when that id is known: for the place of a role, for the answer about it and for an old copy of it.
 
 #### Scenario: The role may run in its old place
 - **WHEN** a role is moved while it has a live terminal on this Mac or on its machine, its machine has a terminal of the crew that the list does not show, or another core or session started it and did not release it
@@ -81,6 +81,18 @@ Wooloo SHALL put a role in another place (a machine, another folder of it, or th
 - **WHEN** the person moves the role anyway and its old machine answers by then that the role runs there
 - **THEN** the move is refused as if nothing had been accepted.
 
+#### Scenario: The old machine was renamed
+- **WHEN** core lists the machine where the role was started under another name
+- **THEN** it is asked under that name and its answer counts, moving anyway is not offered while it answers, and what is said gives both names.
+
+#### Scenario: The name of a renamed machine is corrected
+- **WHEN** the session that started the role places it on the same machine and folder under the machine's present name
+- **THEN** only the name changes: the role may go on running, with its conversation.
+
+#### Scenario: An old copy may be where the role goes
+- **WHEN** a role is placed on a machine that does not answer, where the person had let a role of the crew run
+- **THEN** the move is saved and says that an old copy may still run there.
+
 #### Scenario: Another machine has the name
 - **WHEN** the machine that has the name now is not the one where the role was started, by its core's id
 - **THEN** nothing that it says of the role counts as an answer of the old one.
@@ -91,7 +103,7 @@ Wooloo SHALL put a role in another place (a machine, another folder of it, or th
 
 #### Scenario: The old copy is back
 - **WHEN** core lists a live terminal of the role on a machine where it is not placed
-- **THEN** the plan says so and how to end it, also while the role runs in its place, and stops neither.
+- **THEN** the plan says so, also while the role runs in its place, and stops neither. It gives the command that ends the copy only when the copy is proved to be this core's; of another core's, or one that nothing proves, it says that it may be another Mac's.
 
 ### Requirement: The roster shows where a role runs
 
@@ -107,7 +119,11 @@ The Crew tab SHALL show the machine of each role that is placed on one and what 
 
 #### Scenario: A second copy of the role
 - **WHEN** core lists a live terminal that says it is a role on a machine where the crew does not place it, also while the role runs in its place
-- **THEN** the roster says so and offers the command that ends it.
+- **THEN** the roster says so, and offers the command that ends it only when this core is proved to have started it.
+
+#### Scenario: The role's machine has another name
+- **WHEN** core lists the machine of a placed role, by its core's id, under another name
+- **THEN** the role's row says both names and to place it under the new one, and what runs there is not called a second copy.
 
 #### Scenario: A crew of this Mac
 - **WHEN** no role is placed on a machine

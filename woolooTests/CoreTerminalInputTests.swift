@@ -279,8 +279,11 @@ final class CoreTerminalInputTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(25))
         let frames = surfaces.withLock { Array($0.dropFirst(before)) }
         XCTAssertLessThan(frames.count, 12, "A pending key cannot uncap split composition for 50 ms")
-        XCTAssertEqual(presentation.ptyByteCounts.received, 2 * core.initialPaint!.count + 5 + 6 + 90)
-        XCTAssertEqual(presentation.ptyByteCounts.drained, presentation.ptyByteCounts.received)
+        // Counted after the frames: a machine that pauses may deliver the last bytes later than that.
+        let sent = 2 * core.initialPaint!.count + 5 + 6 + 90
+        await waitUntil("every byte is drained") { presentation.ptyByteCounts.drained >= sent }
+        XCTAssertEqual(presentation.ptyByteCounts.received, sent)
+        XCTAssertEqual(presentation.ptyByteCounts.drained, sent)
         presentation.cancel()
         try await worker.value
     }

@@ -83,6 +83,8 @@ final class FakeCore: @unchecked Sendable {
     /// The shell runs it in its own process group, as bash and fish do: core says that the shell is in front, and only the terminal's mode and
     /// its processes tell.
     var startupProgramIsHidden = false
+    /// The machine's `ps` can't list its processes, though the terminal's mode is told.
+    var processListFails = false
     /// What was typed while such a program was in front, which it reads as its answer.
     var typedAtPrograms: [String] = []
     /// By address: when such a program ends, and the shell that is in front then.
@@ -237,6 +239,9 @@ final class FakeCore: @unchecked Sendable {
                   machine.map({ address.hasPrefix($0 + "/") }) ?? !address.contains("/") else { continue }
             read(address)
             if case .asksForKey? = phases[address]?.left.first { return (0, "speed 38400 baud;\nisig -icanon echo\nreaders\n", "") }
+            if processListFails, startupProgramIsHidden {
+                return (0, "speed 38400 baud;\nisig \(programs[address] == nil ? "-" : "")icanon -echo\nunread\n", "")
+            }
             guard startupProgramIsHidden else { return (0, "speed 38400 baud;\nisig \(unread[address] == nil ? "-" : "")icanon -echo\nreaders\n", "") }
             return (0, "speed 38400 baud;\nisig \(programs[address] == nil ? "-" : "")icanon -echo\nreaders\n\(pid + 1) sleep\n\(pid + 2) /usr/bin/\(startupProgram?.first ?? "")\n", "")
         }

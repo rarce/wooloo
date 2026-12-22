@@ -82,6 +82,33 @@ final class CrewPlacementFormTests: XCTestCase {
         XCTAssertEqual(facts(try placed(session: nil)).notes(of: "dev", to: nil).count, 1, "it never started there")
     }
 
+    /// A machine is the id of its core. Under its new name it is the same place, and to choose it only corrects the name.
+    func testARenamedMachineIsTheSamePlace() throws {
+        let renamed = CrewMachines.Machine(name: "old-box", state: "connected", version: "0.1.23", id: "box-1"), other = CrewMachines.Machine(name: "build-box", state: "connected", id: "box-2")
+        func facts(_ machines: [CrewMachines.Machine], session: String? = "main") throws -> CrewPlacementFacts {
+            CrewPlacementFacts(hosts: .hosts(try placed()), machines: machines, writer: "lead", roles: ["lead", "dev", "qa"], session: session)
+        }
+        let alone = try facts([renamed]), both = try facts([renamed, other])
+        XCTAssertEqual(alone.options(for: "dev").map(\.title), ["This Mac", "old-box", "build-box (now called old-box)"])
+        XCTAssertTrue(alone.options(for: "dev").allSatisfy { $0.why == nil })
+        XCTAssertEqual(alone.options(for: "qa").map(\.title), ["This Mac", "old-box (runs dev)"], "one role on a machine, whatever its name")
+        let correct = CrewPlacementChange.Place(machine: "old-box", root: "/srv/app")
+        for facts in [alone, both] {
+            XCTAssertEqual(facts.renamedNote(of: "dev"), "build-box is now called old-box. Choose old-box, with the same folder, and dev goes on as it is.")
+            XCTAssertEqual(facts.change(of: "dev", to: "old-box", folder: "/srv/app"), .ready(title: "Use the New Name", place: correct))
+            XCTAssertEqual(facts.notes(of: "dev", to: correct), ["Only the name is corrected. dev goes on as it is, with its conversation."])
+            XCTAssertEqual(facts.change(of: "dev", to: "old-box", folder: "/srv/two"), .ready(title: "Change Folder", place: .init(machine: "old-box", root: "/srv/two")))
+            XCTAssertTrue(facts.notes(of: "dev", to: nil).contains("old-box keeps its access to lead until you press Revoke."))
+        }
+        XCTAssertEqual(both.change(of: "dev", to: "build-box", folder: "/srv/app"),
+                       .ready(title: "Place Again on build-box", place: .init(machine: "build-box", root: "/srv/app")), "the name is another machine's")
+        // Only the session that launched it can correct the name: for another one it is a change like any other.
+        let elsewhere = try facts([renamed], session: "other")
+        XCTAssertEqual(elsewhere.change(of: "dev", to: "old-box", folder: "/srv/app"), .ready(title: "Change Folder", place: correct))
+        XCTAssertGreaterThan(elsewhere.notes(of: "dev", to: correct).count, 1)
+        XCTAssertNil(try facts([box]).renamedNote(of: "dev"))
+    }
+
     func testAFailureIsSaidInWords() {
         XCTAssertEqual(CrewPlacementFacts.words(CrewHosts.Failure.machineTaken(machine: "build-box", role: "qa")),
                        "build-box already runs qa, and a machine has one role. Nothing was changed.")
@@ -127,11 +154,21 @@ final class CrewPlacementModelTests: XCTestCase {
         XCTAssertNil(box.saves[0].1)
     }
 
+    func testACorrectedNameIsNoMove() async throws {
+        let hosts = try CrewHosts().placing(role: "dev", on: "build-box", root: "/srv/app"), after = try CrewHosts().placing(role: "dev", on: "studio", root: "/srv/app")
+        let (model, work) = await model(hosts, Box()) { .renamed(after) }
+        model.choose(.init(machine: "studio", folder: "/srv/app"), for: "dev")
+        await model.save("dev", to: place, work)
+        XCTAssertEqual(model.said["dev"], .init(lines: ["The name was corrected. dev goes on as it was."], failed: false))
+        XCTAssertEqual(model.pending, [])
+        XCTAssertEqual(model.facts?.hosts, after)
+    }
+
     /// Move Anyway accepts what was shown, and what is shown by then when it is something else.
     func testAMachineThatDoesNotAnswerAsksThePerson() async throws {
         let hosts = try CrewHosts().placing(role: "dev", on: "build-box", root: "/srv/app"), box = Box()
-        let silent = CrewPlacementChange.Unanswered(role: "dev", machine: "build-box", why: .silent, canBeSeen: true, hub: "lead")
-        let gone = CrewPlacementChange.Unanswered(role: "dev", machine: "build-box", why: .notListed, canBeSeen: false, hub: "lead")
+        let silent = CrewPlacementChange.Unanswered(role: "dev", machine: "build-box", now: "build-box", why: .silent, hub: "lead")
+        let gone = CrewPlacementChange.Unanswered(role: "dev", machine: "build-box", now: "build-box", why: .notListed, hub: "lead")
         var outcomes: [CrewPlacementChange.Outcome] = [.unanswered(silent), .unanswered(gone), .saved(CrewHosts(), warnings: [])]
         let (model, work) = await model(hosts, box) { outcomes.removeFirst() }
         await model.save("dev", to: place, work)

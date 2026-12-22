@@ -30,7 +30,7 @@ final class CrewRevokeWordsTests: XCTestCase {
     }
 
     func testItSaysWhatEnds() {
-        XCTAssertEqual(CrewRevokeWords.ends(ends(hubs: ["t1"])), ["Ends lead’s terminal (t1). What Claude is doing in it stops."])
+        XCTAssertEqual(CrewRevokeWords.ends(ends(hubs: ["t1"])), ["Ends lead’s terminal. What Claude is doing in it stops."])
         XCTAssertEqual(CrewRevokeWords.ends(ends(hubs: ["t1", "t4"], records: ["t2"])),
                        ["Ends 2 terminals of lead (t1, t4). What Claude is doing in them stops.",
                         "Removes the record of an ended terminal that a machine may still read (t2)."])
@@ -50,14 +50,20 @@ final class CrewRevokeWordsTests: XCTestCase {
             "lead starts again in a new terminal and resumes its conversation.",
             "dev on box is replaced if it is idle then, and resumes its conversation. If it is busy it is left alone, with no access to the new terminal.",
             "qa on far is replaced if it is idle then, and starts a new conversation. If it is busy it is left alone, with no access to the new terminal.",
-            "old has no role in the crew any more and can still reach it: this ends that.",
+            "old has no role in the crew any more and can still reach lead’s terminal: this ends that.",
         ])
         XCTAssertEqual(CrewRevokeWords.after(revocation, startsAgain: false), [
             "The crew is not started again. Start Crew… does it, and gives access to the machines that still have a role.",
-            "old has no role in the crew any more and can still reach it: this ends that.",
+            "old has no role in the crew any more and can still reach lead’s terminal: this ends that.",
         ])
         revocation.lead = "create"
         XCTAssertEqual(CrewRevokeWords.after(revocation, startsAgain: true).first, "lead starts again in a new terminal, with a new conversation.")
+    }
+
+    /// A command is on a line of its own, to be copied; one in a sentence stays in it.
+    func testACommandAloneOnItsLineIsOneToCopy() {
+        XCTAssertEqual(CrewRevokeWords.parts("Nothing was ended.\n1. Find it:\n`hc ls`\n\nRun `hc rm` and `hc ls` then.\n`hc rm` or `hc ls`"),
+                       [.text("Nothing was ended."), .text("1. Find it:"), .command("hc ls"), .text("Run `hc rm` and `hc ls` then."), .text("`hc rm` or `hc ls`")])
     }
 
     /// Task 5.5: taking a machine away is not a Revoke.

@@ -194,6 +194,22 @@ final class CrewMachinesTests: XCTestCase {
         XCTAssertNil(CrewMachines.readers(.init(code: 0, stdout: "", stderr: "", truncated: false, timedOut: false)))
     }
 
+    /// A list that could not be read is not an empty one, and the mode is told all the same.
+    func testAListThatCouldNotBeReadHidesWhatReadsOnlyInLineMode() {
+        func answer(_ mode: String, _ end: String = "unread\n", code: Int = 0) -> CrewMachines.Exec {
+            .init(code: code, stdout: "speed 38400 baud; rows 40;\nisig \(mode)\n\(end)", stderr: "", truncated: false, timedOut: false)
+        }
+        XCTAssertNil(CrewMachines.readers(answer("icanon -echo")))
+        XCTAssertTrue(CrewMachines.hidesReaders(answer("icanon -echo")))
+        XCTAssertEqual(CrewMachines.mode(answer("icanon -echo")), .line)
+        XCTAssertEqual(CrewMachines.mode(answer("-icanon echo")), .key)
+        XCTAssertEqual(CrewMachines.readers(answer("-icanon -echo")), [], "at its prompt nothing else matters")
+        XCTAssertFalse(CrewMachines.hidesReaders(answer("-icanon -echo")))
+        XCTAssertFalse(CrewMachines.hidesReaders(answer("icanon echo", "readers\n")), "a list with nothing in it")
+        XCTAssertFalse(CrewMachines.hidesReaders(answer("icanon echo", code: 1)), "it told nothing at all")
+        XCTAssertEqual(CrewMachines.inUse(answer("-icanon -echo"), argv: ["-zsh"]), "what its shell is doing could not be read", "a terminal is never ended on it")
+    }
+
     func testTheModeOfATerminalTellsAPromptFromAQuestion() {
         func mode(_ flags: String) -> CrewMachines.Mode? {
             CrewMachines.mode(.init(code: 0, stdout: "speed 38400 baud; rows 40;\nlflags: \(flags) isig iexten echoe -echok echoke -echonl\nreaders\n", stderr: "",
@@ -334,6 +350,15 @@ final class CrewMachinesTests: XCTestCase {
             XCTAssertEqual(try used("\(real) \"$@\" | head -n 1; exit 1"), unread, "it fails half way")
             XCTAssertEqual(try used("exit 0"), unread, "an empty list")
             XCTAssertEqual(try used("echo '1 0 ?? Ss launchd'"), unread, "a list without the shell")
+
+            // The question before a line is typed: the job is in another group, so a list that was read names nobody.
+            func hides(_ list: String) throws -> Bool {
+                let answer = try self.ask(shell, environment: ["PATH": folder.path + ":/usr/bin:/bin:/usr/sbin:/sbin", "LIST": list])
+                XCTAssertEqual(CrewMachines.mode(answer), .line, "\(list): \(answer.stdout)")
+                return CrewMachines.hidesReaders(answer)
+            }
+            XCTAssertFalse(try hides(whole))
+            for list in ["exit 1", "\(real) \"$@\" | head -n 1; exit 1", "exit 0", "echo '1 1 Ss launchd'"] { XCTAssertTrue(try hides(list), list) }
         }
     }
 

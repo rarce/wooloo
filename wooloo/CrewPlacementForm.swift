@@ -12,8 +12,11 @@ struct CrewPlacementFacts: Equatable, Sendable {
     /// The crew's, in order.
     let roles: [String]
     let worktreeRoles: Set<String>
+    /// The session that asks: only the one that launched a role can correct the name of its machine.
+    let session: String?
 
-    init(hosts loaded: CrewHostsFile.Loaded, machines: [CrewMachines.Machine]?, writer: String, roles: [String], worktreeRoles: Set<String> = []) {
+    init(hosts loaded: CrewHostsFile.Loaded, machines: [CrewMachines.Machine]?, writer: String, roles: [String], worktreeRoles: Set<String> = [],
+         session: String? = nil) {
         (hosts, problem) = (CrewHosts(), nil)
         switch loaded {
         case .missing: break
@@ -24,6 +27,7 @@ struct CrewPlacementFacts: Equatable, Sendable {
         self.writer = writer
         self.roles = roles
         self.worktreeRoles = worktreeRoles
+        self.session = session
     }
 
     /// Whether the sheet shows the picker: never to a person whose core has no machines and whose crew places no role.
@@ -36,28 +40,49 @@ struct CrewPlacementFacts: Equatable, Sendable {
         hosts.machine(of: role).flatMap { machine in hosts.placement(on: machine).map { .init(machine: machine, root: $0.root) } }
     }
 
+    /// The name that the role's machine has now, when it is not the one it was placed by (`CrewMachines.newName`).
+    func newName(of role: String) -> String? {
+        hosts.machine(of: role).flatMap { machine in hosts.placement(on: machine).flatMap { CrewMachines.newName(of: $0, placedOn: machine, in: machines) } }
+    }
+
+    /// What to do about it; nil when the machine has the name it was placed by.
+    func renamedNote(of role: String) -> String? {
+        guard let old = hosts.machine(of: role), let now = newName(of: role) else { return nil }
+        return "\(old) is now called \(now). Choose \(now), with the same folder, and \(role) goes on as it is."
+    }
+
+    /// Whether to place the role there only corrects the name of its machine (`CrewPlacementChange.Outcome.renamed`).
+    private func onlyCorrects(_ role: String, _ place: CrewPlacementChange.Place) -> Bool {
+        guard let own = hosts.machine(of: role).flatMap(hosts.placement(on:)), own.root == place.root, let session else { return false }
+        return own.session == session && newName(of: role) == place.machine
+    }
+
     struct Option: Equatable, Identifiable, Sendable {
         /// Nil is this Mac.
         let machine: String?
         /// Why it can't be chosen; the role's own machine always can.
         let why: String?
+        /// What else to know of it.
+        var note: String?
 
         var id: String { machine ?? "" }
-        var title: String { (machine ?? "This Mac") + (why.map { " (\($0))" } ?? "") }
+        var title: String { (machine ?? "This Mac") + ((why ?? note).map { " (\($0))" } ?? "") }
     }
 
     func options(for role: String) -> [Option] {
-        let own = hosts.machine(of: role)
+        let own = hosts.machine(of: role), now = newName(of: role), called = now.map { "now called \($0)" }
         var options = [Option(machine: nil, why: nil)]
         for machine in (machines ?? []).sorted(by: { $0.name < $1.name }) where CrewHosts.validMachine(machine.name) {
-            options.append(Option(machine: machine.name, why: machine.name == own ? nil : why(machine)))
+            options.append(Option(machine: machine.name, why: machine.name == own || machine.name == now ? nil : why(machine)))
         }
-        if let own, !options.contains(where: { $0.machine == own }) { options.append(Option(machine: own, why: nil)) }
+        if let own, !options.contains(where: { $0.machine == own }) { options.append(Option(machine: own, why: nil, note: called)) }
         return options
     }
 
     private func why(_ machine: CrewMachines.Machine) -> String? {
         if let held = hosts.placement(on: machine.name) { return "runs \(held.role)" }
+        // Under the name that it had.
+        if let held = roles.first(where: { newName(of: $0) == machine.name }) { return "runs \(held)" }
         if !machine.isConnected { return "not connected" }
         if let version = machine.knownVersion, !CoreProtocol.version(version, isAtLeast: CrewRemotePlan.minimumCore) {
             return "herdr-core \(version), needs \(CrewRemotePlan.minimumCore)"
@@ -97,7 +122,9 @@ struct CrewPlacementFacts: Equatable, Sendable {
         if !CrewHostsPath.shellSafe(root) { return .incomplete("The folder can’t have a ' or a \\ in its path.") }
         let place = CrewPlacementChange.Place(machine: machine, root: root)
         guard now == place else {
-            return .ready(title: now?.machine == machine ? "Change Folder" : now == nil ? "Place on \(machine)" : "Move to \(machine)", place: place)
+            if onlyCorrects(role, place) { return .ready(title: "Use the New Name", place: place) }
+            let isThere = now?.machine == machine || newName(of: role) == machine
+            return .ready(title: isThere ? "Change Folder" : now == nil ? "Place on \(machine)" : "Move to \(machine)", place: place)
         }
         // The name leads to another machine than the one that has the role.
         if let placement = hosts.placement(on: machine), CrewMachines.isAnother(machine, than: placement, in: machines) {
@@ -117,13 +144,16 @@ struct CrewPlacementFacts: Equatable, Sendable {
 
     /// What a person reads before they press the button.
     func notes(of role: String, to place: CrewPlacementChange.Place?) -> [String] {
+        if let place, onlyCorrects(role, place) {
+            return ["Only the name is corrected. \(role) goes on as it is, with its conversation."]
+        }
         var notes = ["\(role) starts a new conversation in its new place. One that it has now stays where it is and isn’t continued."]
         if let old = hosts.machine(of: role), hosts.placement(on: old)?.session != nil {
-            notes.append("\(old) keeps its access to \(hub) until you press Revoke.")
+            notes.append("\(newName(of: role) ?? old) keeps its access to \(hub) until you press Revoke.")
         }
         if let place {
             notes.append("The folder has to be a copy of this project that is already on \(place.machine): wooloo copies and updates nothing there.")
-            notes.append("The crew’s plan asks you to allow this, once, before \(role) starts there: " + CrewHostsConsent.text(machine: place.machine, hub: hub))
+            notes.append("The crew’s plan asks you to allow this, once, before \(role) starts there:\n" + CrewHostsConsent.text(machine: place.machine, hub: hub))
             notes.append(CrewRevokeWords.removing)
         }
         return notes
