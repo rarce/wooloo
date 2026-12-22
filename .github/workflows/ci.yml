@@ -17,13 +17,13 @@ jobs:
       - name: Test
         run: |
           mkdir -p samples
-          # Each test process from its start, one second after another, for its first half minute.
+          # Each test process once, for its first 20 seconds in one piece: the names are worked out only after that.
           cat > sampler.sh <<'END'
-          one() { for n in $(seq 1 25); do kill -0 "$1" 2>/dev/null || return; echo "$(date +%s) $1 $n" >> samples/times.log; sample "$1" 1 5 -file "samples/$1-$(printf %02d "$n").txt" > /dev/null 2>> samples/errors.log || true; done; }
           seen=" "
           while true; do
-            for pid in $(pgrep -f 'Debug/wooloo.app/Contents/MacOS/wooloo'); do
-              case "$seen" in *" $pid "*) ;; *) seen="$seen$pid "; one "$pid" & ;; esac
+            for pid in $(pgrep -x wooloo); do
+              case "$seen" in *" $pid "*) ;; *) seen="$seen$pid "; echo "$(date +%s) $pid" >> samples/times.log
+                sample "$pid" 20 5 -mayDie -file "samples/$pid.txt" > /dev/null 2>> samples/errors.log & ;; esac
             done
             command sleep 0.2
           done
