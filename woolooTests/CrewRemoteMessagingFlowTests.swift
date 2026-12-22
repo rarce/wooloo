@@ -1347,6 +1347,18 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         XCTAssertEqual(core.callsTo("machine.exec").count, 1)
     }
 
+    func testAnUnreadableHostsFileIsSaidWhereARoleOnAMachineWouldBeFound() throws {
+        try "{".write(toFile: repo + "/.git/" + CrewHosts.file, atomically: true, encoding: .utf8)
+        let why = "wooloo-crew-hosts.json cannot be read, so the crew's roles on other machines are not known"
+        for output in [run(["peer", "fx-dev"]), send()] {
+            XCTAssertEqual(refusedStatus(output), "unreachable")
+            XCTAssertEqual(detail(output), "wooloo-crew: No local instance of fx-dev in this crew; \(why). Nothing was sent")
+        }
+        XCTAssertEqual(detail(whois("build-box")), "wooloo-crew: \(why)")
+        XCTAssertEqual(typed.count, 0)
+        XCTAssertEqual(send("fx-qa", token: "cccccccccccccccc:\(qaSession)").status, 0, "the roles of this Mac go on")
+    }
+
     func testACrewWithNoPlacedRoleMakesTheCallsAndRepliesItAlwaysDid() throws {
         try FileManager.default.removeItem(atPath: repo + "/.git/" + CrewHosts.file)
         startOver()

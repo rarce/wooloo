@@ -162,7 +162,11 @@ struct CrewMessaging {
         }
         defer { connection.close() }
         // The machines this crew declares: none, for a crew with no placed role, which then behaves as it always did.
-        var hosts = CrewHostsFile.read(path: common + "/" + CrewHosts.file)
+        let loaded = CrewHostsFile.load(path: common + "/" + CrewHosts.file)
+        var hosts = CrewHosts()
+        if case .hosts(let held) = loaded { hosts = held }
+        // Said where a role on a machine would have been found: whether there is one is not known.
+        let unreadable = loaded == .unreadable ? "\(CrewHosts.file) cannot be read, so the crew's roles on other machines are not known" : nil
         // A command that types nothing needed the lock only to wait for a start to end.
         if command != "send", !hosts.machines.isEmpty { lock.release() }
         let terminals: [CrewTerminal]
@@ -194,6 +198,7 @@ struct CrewMessaging {
         }
         try star.checkLocalClaim(of: sender.role, at: sender.address, asSender: true)
         if command == "whois" {
+            if let unreadable { throw Refusal.unreachable(unreadable) }
             return try whois(machine: target, session: session, root: root, claims: claims(of:), unreachable: unreachable, star: star,
                              manifest: manifest, project: project, hosts: hosts, on: connection)
         }
@@ -215,7 +220,7 @@ struct CrewMessaging {
             if let placed = star.placement(of: target) {
                 throw Refusal.unreachable(CrewRemoteMessaging.notListed(target, on: placed.machine, star.presence(on: placed.machine, placed.placement), sending: true))
             }
-            throw Refusal.unreachable("No local instance of \(target) in this crew")
+            throw Refusal.unreachable("No local instance of \(target) in this crew" + (unreadable.map { "; \($0). Nothing was sent" } ?? ""))
         }
         try star.checkLocalClaim(of: target, at: terminal.address, asSender: false)
         // Before `identify`, so that a role of another core gets the real reason and not, say, "Checkout mismatch". The label can refuse, never vouch.
