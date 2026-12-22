@@ -1924,6 +1924,37 @@ final class CrewLauncherTests: XCTestCase {
         }
     }
 
+    /// Nothing listed is not nothing there: the line would be the answer to a passphrase that nobody named.
+    func testNothingIsTypedInLineModeWhileTheProcessesCannotBeListed() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        coreRestarted(h)
+        h.core.update { core in
+            core.startupProgram = ["ssh-add"]
+            core.startupProgramIsHidden = true
+            core.processListFails = true
+            core.shellStartup = 0.3
+        }
+        XCTAssertEqual(try h.start().warnings, [], "it ended in time, and at a prompt the list doesn't matter")
+        XCTAssertEqual(h.core.lock.withLock { h.core.typedAtPrograms }, [])
+        for role in ["fx-lead", "fx-dev"] { XCTAssertEqual(h.sent(role), [try restoring(h, role), try check(h, role), try resumeLine(h, role)]) }
+
+        let stuck = try harness()
+        stuck.tools.timing.shellWait = 0.2
+        stuck.core.update { core in
+            core.newShellStartup = 60
+            core.startupProgram = ["ssh-add"]
+            core.startupProgramIsHidden = true
+            core.processListFails = true
+        }
+        XCTAssertThrowsError(try stuck.previewAndStart()) {
+            XCTAssertTrue($0.localizedDescription.contains("could not start fx-lead: a program may be reading the terminal t1, and the processes there could not be listed; "
+                + "look at that tab, answer what it asks, and press Bring Up again"), $0.localizedDescription)
+        }
+        XCTAssertEqual(stuck.core.lock.withLock { stuck.core.typedAtPrograms }, [])
+        XCTAssertEqual(stuck.sent("fx-lead"), [])
+    }
+
     func testAProgramOfTheStartupFilesOfAMachineIsAskedAboutThere() throws {
         let h = try remoteStarted()
         coreRestarted(h, only: "fx-dev", shell: ["/bin/bash"])
