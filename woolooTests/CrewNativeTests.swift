@@ -210,25 +210,25 @@ final class CrewNativeTests: XCTestCase {
 
     // MARK: Planning and starting
 
-    func testPlanningAsksForTheMainCheckoutsPlan() async throws {
+    func testPlanningAsksForTheMainCheckoutsPlanFromTheSelectedSession() async throws {
         _ = try backend.connection()
         try sandbox.sh("git -C repo worktree add -q --detach ../linked")
         var runs = unexpected()
         let asked = Asked()
-        runs.plan = { root, space, appSpace, _, _ in
-            asked.note([root, space, appSpace ?? "none"])
+        runs.plan = { root, space, appSpace, _, session, _ in
+            asked.note([root, space, appSpace ?? "none", session])
             return .native(root: root, revision: "planned")
         }
         let reply = try await native(.plan, in: sandbox.path("linked"), runs: runs)
         XCTAssertEqual(reply.revision, "planned")
-        XCTAssertEqual(asked.values, [[repo, "s1", "none"]])
+        XCTAssertEqual(asked.values, [[repo, "s1", "none", "second"]])
     }
 
     func testTheRolesChosenForANewConversationReachThePlanAndTheStart() async throws {
         _ = try backend.connection()
         var runs = unexpected()
         let asked = Asked()
-        runs.plan = { root, _, _, fresh, _ in
+        runs.plan = { root, _, _, fresh, _, _ in
             asked.note(["plan"] + fresh.sorted())
             return .native(root: root, revision: "planned")
         }
@@ -559,7 +559,7 @@ final class CrewNativeTests: XCTestCase {
     }
 
     private func unexpected() -> CrewNativeRuns {
-        CrewNativeRuns(plan: { _, _, _, _, _ in
+        CrewNativeRuns(plan: { _, _, _, _, _, _ in
             XCTFail("No plan was asked for")
             throw CoreProtocolError.closed
         }, start: { _, _, _ in

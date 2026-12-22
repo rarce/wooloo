@@ -19,7 +19,7 @@ final class CrewMachinesTests: XCTestCase {
           {"name":"new~ab12","target":"n","via":true,"temporary":true,"id":"c3","host":"n","version":"0.1.23","state":"needs_login"}]}
         """)
         XCTAssertEqual(list.machines.map(\.name), ["build-box", "old", "new~ab12"])
-        XCTAssertEqual(list.machines[0], CrewMachines.Machine(name: "build-box", state: "connected", version: "0.1.23"))
+        XCTAssertEqual(list.machines[0], CrewMachines.Machine(name: "build-box", state: "connected", version: "0.1.23", id: "c1"))
         XCTAssertTrue(list.machines[0].isConnected)
         XCTAssertEqual(list.machines[1].why, "connection refused")
         XCTAssertFalse(list.machines[1].isConnected)
@@ -158,6 +158,18 @@ final class CrewMachinesTests: XCTestCase {
         XCTAssertEqual(CrewMachines.doubt(about: "build-box", in: [.init(name: "other", state: "connected")]), .unknownMachine)
         XCTAssertEqual(CrewMachines.doubt(about: "build-box", in: [down]), .notConnected(state: "unreachable", why: "refused"))
         XCTAssertNil(CrewMachines.doubt(about: "build-box", in: [.init(name: "build-box", state: "connected")]))
+    }
+
+    func testAMachineIsTheOneOfThePlacementByTheIdOfItsCoreAndNotByItsName() throws {
+        let placed = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/x")
+        func another(_ id: String?, noted: String?) throws -> Bool {
+            let placement = try XCTUnwrap(try placed.launched(try XCTUnwrap(placed.placement(on: "build-box")), on: "build-box", by: "main", core: noted).placement(on: "build-box"))
+            return CrewMachines.isAnother("build-box", than: placement, in: [.init(name: "build-box", state: "connected", id: id)])
+        }
+        XCTAssertFalse(try another("c1", noted: "c1"))
+        XCTAssertTrue(try another("c2", noted: "c1"))
+        XCTAssertTrue(try another(nil, noted: "c1"), "one that gives no id may be any")
+        XCTAssertFalse(try another("c2", noted: nil), "nothing was noted to compare with")
     }
 
     // MARK: What reads a terminal

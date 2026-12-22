@@ -110,7 +110,8 @@ final class FakeCore: @unchecked Sendable {
     private var statusClock: UInt64 = 0
     /// Documents by name: the value (nil when deleted or never written) and its version.
     var documents: [String: (value: Any?, version: Int)] = [:]
-    /// What `machine.list` says (`MachineView`: at least `name`, `state` and `version`).
+    /// What `machine.list` says (`MachineView`: at least `name`, `state` and `version`). A machine without an `id` is given `core-of-<name>`, and
+    /// one whose `id` is null has none.
     var machines: [[String: Any]] = []
     /// What `machine.exec` answers for its params: the exit code and the output (the fake never runs a shell).
     var machineExec: (([String: Any]) -> (code: Int, stdout: String, stderr: String))?
@@ -606,8 +607,9 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 if core.newShellStartup > 0 || !core.startupPhases.isEmpty { core.startNewShell(terminal.address) }
                 result = try encoded(terminal)
             case "machine.list":
-                result = ["machines": core.machines.map { machine in
-                    core.unreachableMachines.contains(machine["name"] as? String ?? "")
+                result = ["machines": core.machines.map { listed in
+                    let machine = ["id": "core-of-\(listed["name"] ?? "")"].merging(listed) { $1 }
+                    return core.unreachableMachines.contains(machine["name"] as? String ?? "")
                         ? machine.merging(["state": "unreachable", "why": "timed out"]) { $1 } : machine
                 }]
             case "server.status": result = ["core": ["id": core.coreID, "name": "fake"], "version": core.version, "pid": 1, "uptime_ms": 1]

@@ -186,20 +186,24 @@ enum CrewStarHealth {
         case anotherCore(session: String?)
         /// It has no core's id, and its label or its placement names another session.
         case anotherSession(String)
-        /// Neither says: it is this core's only when the hub it names is found here (`isFoundHere`).
+        /// Nothing says it, or what does is not enough: it is this core's only when the hub it names is found here (`isFoundHere`).
         case unsaid
     }
 
     /// Where a role on a machine comes from: `labels` are its own, `core` the id of this core (`CoreConnection.hello.core.id`), `session` the
     /// selected session and `placedSession` the one its placement names. The labels are the machine's word: the id is only compared, and a
     /// session that is not a valid name counts as none.
-    static func origin(labels: [String: String], core: String, placedSession: String?, session: String) -> Origin {
+    ///
+    /// `labelsExpected` is that the placement notes the machine's core: the build that notes it also gives every role it launches the core's id,
+    /// so a role with none is not the launch the placement tells of, whatever session it names. Another core's may be there with its labels lost.
+    static func origin(labels: [String: String], core: String, placedSession: String?, labelsExpected: Bool, session: String) -> Origin {
         let named = labels[sessionLabel].flatMap { CrewNames.validName($0) ? $0 : nil }
         if let server = labels[serverLabel], !server.isEmpty {
             return server == core ? .here : .anotherCore(session: named)
         }
         guard let from = named ?? placedSession else { return .unsaid }
-        return from == session ? .here : .anotherSession(from)
+        guard from == session else { return .anotherSession(from) }
+        return labelsExpected ? .unsaid : .here
     }
 
     /// Whether the hub a role names is on this core: its record is there, live or finished, with the nonce the role names. A role that names

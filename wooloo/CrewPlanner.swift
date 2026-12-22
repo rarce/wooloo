@@ -204,6 +204,12 @@ enum CrewPlanner {
                 plan.steps.append(.warn(left.warning))
                 continue
             }
+            // Whose role it is comes before anything its hub says: the address of another core's hub is another terminal's here.
+            if let remote, let why = launchedElsewhere(role.name, crew: crew, in: remote) {
+                plan.verdicts.append((role.name, .leaveAlone(why)))
+                plan.steps.append(.warn(why))
+                continue
+            }
             // A role on a machine whose own hub is gone is replaced, and one whose hub cannot be told is left alone, before anything
             // else is read of it: only what is known makes a drop (`CrewRemoteHub.judge`).
             if let ambiguous, let remote, remote.hosts.machine(of: role.name) != nil {
@@ -271,9 +277,10 @@ enum CrewPlanner {
                 }
                 continue
             }
-            // A machine holds one role of a crew: another one that still runs there is said before anything else.
+            // A machine holds one role of a crew: another one that still runs there is said before anything else, and then a session that
+            // launched the role and has not released it.
             if let remote, let machine = remote.hosts.machine(of: role.name),
-               otherRole(than: role.name, on: machine, crew: crew, in: remote.terminals) != nil,
+               otherRole(than: role.name, on: machine, crew: crew, in: remote.terminals) != nil || heldBy(role.name, on: machine, in: remote) != nil,
                let why = remoteRefusal(role.name, crew: crew, in: remote) {
                 plan.verdicts.append((role.name, .leaveAlone(why)))
                 plan.steps.append(.warn(why))

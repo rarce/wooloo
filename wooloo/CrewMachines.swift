@@ -13,12 +13,15 @@ enum CrewMachines {
         let version: String?
         /// Why it is not connected, when core says.
         let why: String?
+        /// The permanent id of the machine's own core, which its name is not: names belong to the core that lists them.
+        let id: String?
 
-        init(name: String, state: String, version: String? = nil, why: String? = nil) {
+        init(name: String, state: String, version: String? = nil, why: String? = nil, id: String? = nil) {
             self.name = name
             self.state = state
             self.version = version
             self.why = why
+            self.id = id
         }
 
         var isConnected: Bool { state == "connected" }
@@ -185,6 +188,8 @@ enum CrewMachines {
         case machinesUnreadable
         case unknownMachine
         case notConnected(state: String, why: String?)
+        /// The one that is called so now is not the one the role was launched on (its core has another id, or none): it is not asked.
+        case anotherMachine
         /// It is connected, and it did not answer in time: it is not asked anything else.
         case unanswered
         /// It answered, with a command that failed (a machine without `hc`, for one) or something that is not a list of terminals.
@@ -228,6 +233,13 @@ enum CrewMachines {
         guard let machines else { return .machinesUnreadable }
         guard let known = machines.first(where: { $0.name == machine }) else { return .unknownMachine }
         return known.isConnected ? nil : .notConnected(state: known.state, why: known.why)
+    }
+
+    /// Whether the machine that `placement`'s name stands for now is not the one its role was launched on, by the id of its core. False when no
+    /// id was noted, or nothing is known of the machine (`doubt` says that).
+    static func isAnother(_ machine: String, than placement: CrewHosts.Placement, in machines: [Machine]?) -> Bool {
+        guard let core = placement.core, let known = machines?.first(where: { $0.name == machine }) else { return false }
+        return known.id != core
     }
 
     /// What the answer of `machine` to `terminalsLine` makes of `role` (nil: it could not be asked). A row with a `/` is a terminal of

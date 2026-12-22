@@ -10,9 +10,12 @@ enum CrewRemoteFacts {
     /// neither is one that they show with another role of the crew, which leaves the placed one alone. "Not shown" is about a role, not
     /// about its machine, and it does not say that the role is not there: its machine is asked (`CrewMachines.presence`). Everything
     /// that cannot be read becomes "cannot tell", which the plan reads as a refusal.
+    ///
+    /// A role that another core or session launched (`CrewPlanner.launchedElsewhere`) asks nothing of its hub here, where that address is
+    /// another terminal's, nor of its machine.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
-    static func input(hosts: CrewHosts, crew: String, on connection: CoreConnection,
-                      unreachable: Set<String> = [], terminals: [CrewPlanTerminal], revoking: Set<String> = [],
+    static func input(hosts: CrewHosts, crew: String, here: CrewRemotePlan.Here, on connection: CoreConnection,
+                      unreachable: Set<String> = [], terminals: [CrewPlanTerminal], revoking: [CrewRemoteHub.Identity] = [],
                       acceptance: CrewHostsAcceptance) -> CrewRemotePlan.Input? {
         guard !hosts.isEmpty else {
             // No role is placed, but a machine the file no longer names may still reach the hub: only the terminals say so, and nothing
@@ -21,19 +24,27 @@ enum CrewRemoteFacts {
                 $0.address.contains("/") && CrewPlanner.crew(of: $0).map { CrewBoardText.same($0, crew) } == true
                     && CrewRemoteHub.claimed(by: $0.labels) != nil
             }
-            return stray ? CrewRemotePlan.Input(hosts: hosts, facts: .init(machines: nil, hubVersion: nil, hub: .absent),
+            return stray ? CrewRemotePlan.Input(here: here, hosts: hosts, facts: .init(machines: nil, hubVersion: nil, hub: .absent),
                                                 accepted: acceptance.accepted(crew), unreachable: unreachable, terminals: terminals) : nil
         }
+        // What is known without asking any machine, which is all there is when nothing is started.
+        var input = CrewRemotePlan.Input(here: here, hosts: hosts, facts: .init(machines: nil, hubVersion: nil, hub: .absent),
+                                         accepted: acceptance.accepted(crew), unreachable: unreachable, terminals: terminals)
         // What the hub's core says of each hub a role on a machine claims: a role is replaced only on an answer.
-        var statuses = hubStatuses(of: terminals, crew: crew, machines: Set(hosts.machines.keys), on: connection)
-        // A revocation asks what the plan would be with the hub gone, which is what every role that names it would then see.
-        for hub in revoking where statuses[hub] != nil { statuses[hub] = .finished(core: nil) }
+        let ours = CrewPlanner.fromHere(terminals, hosts: hosts, here: here)
+        var statuses = hubStatuses(of: ours, crew: crew, machines: Set(hosts.machines.keys), on: connection)
+        // A revocation asks what the plan would be with the hub gone, which is what every role that names it would then see. The nonce it was
+        // made with stays: it tells a role that names no session from one of another core.
+        for hub in revoking where statuses[hub.address] != nil { statuses[hub.address] = .finished(core: hub.core) }
+        input.hubStatuses = statuses
         // The machines to ask: those whose role would be started. A role whose hub is gone is made again, so its machine is asked as one
         // that starts a role, except whether the role is there.
         var absent: Set<String> = [], replaced: Set<String> = []
         for (machine, placement) in hosts.machines where CrewPlanner.otherRole(than: placement.role, on: machine, crew: crew, in: terminals) == nil {
             let own = CrewPlanner.terminals(of: placement.role, on: machine, crew: crew, in: terminals)
-            if own.isEmpty { absent.insert(machine) }
+            // The machine of one that another session launched is asked only when its answer can release it.
+            if own.isEmpty, placement.session.map({ $0 == here.session }) ?? true || placement.core != nil { absent.insert(machine) }
+            guard CrewPlanner.launchedElsewhere(placement.role, crew: crew, in: input) == nil else { continue }
             let isOrphan = own.contains { terminal in
                 guard let claimed = CrewRemoteHub.claimed(by: terminal.labels) else { return false }
                 if case .live(let core)? = statuses[claimed.address], claimed.matches(.init(address: claimed.address, core: core)) { return false }
@@ -42,11 +53,7 @@ enum CrewRemoteFacts {
             if isOrphan { replaced.insert(machine) }
         }
         // Nothing is started: no core is asked.
-        if absent.isEmpty, replaced.isEmpty {
-            return CrewRemotePlan.Input(hosts: hosts, facts: .init(machines: nil, hubVersion: nil, hub: .absent),
-                                        accepted: acceptance.accepted(crew), unreachable: unreachable, terminals: terminals,
-                                        hubStatuses: statuses)
-        }
+        if absent.isEmpty, replaced.isEmpty { return input }
         let machines = try? CrewMachines.list(on: connection)
         var probes: [String: CrewRemotePlan.Probed] = [:], presence: [String: CrewMachines.Presence] = [:]
         let listed = terminals.map { CrewMachines.Listed(address: $0.address, isLive: $0.state == "live", tab: $0.label("crew.tab")) }
@@ -66,10 +73,9 @@ enum CrewRemoteFacts {
                 probes[machine] = .unanswered
             }
         }
-        let facts = CrewRemotePlan.Facts(machines: machines, hubVersion: try? CrewMachines.hubVersion(on: connection), hub: .absent,
-                                         probes: probes, presence: presence)
-        return CrewRemotePlan.Input(hosts: hosts, facts: facts, accepted: acceptance.accepted(crew), unreachable: unreachable,
-                                    terminals: terminals, hubStatuses: statuses)
+        input.facts = CrewRemotePlan.Facts(machines: machines, hubVersion: try? CrewMachines.hubVersion(on: connection), hub: .absent,
+                                           probes: probes, presence: presence)
+        return input
     }
 
     /// For each hub address that a live role of the crew on a declared machine names: `terminal.get` of it on the hub's core. A terminal

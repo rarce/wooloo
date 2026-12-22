@@ -19,7 +19,7 @@ extension CrewPlanner {
         let hub = CrewRemotePlan.hubRole(hosts: remote.hosts, writer: manifest.board.writer, roles: roles)
         var facts = remote.facts
         facts.hub = front?.doubt ?? hubState(hub, in: plan)
-        let found = CrewRemotePlan.verdicts(hosts: remote.hosts, writer: manifest.board.writer, roles: roles, facts: facts,
+        let found = CrewRemotePlan.verdicts(here: remote.here, hosts: remote.hosts, writer: manifest.board.writer, roles: roles, facts: facts,
                                             listed: Set(deferred.filter { $0.replacing != nil }.map(\.role.name)))
 
         for (role, recorded, replaced) in deferred {
@@ -160,8 +160,70 @@ extension CrewPlanner {
         if let other = otherRole(than: role, on: machine, crew: crew, in: remote.terminals) {
             return "\(role): \(machine) still runs \(other), another role of this crew; stop it first"
         }
+        // It is replaced only on the machine it was launched on, and on another one no session can bring it up or stop it.
+        if let placement = remote.hosts.placement(on: machine), CrewMachines.isAnother(machine, than: placement, in: remote.facts.machines) {
+            return CrewRemotePlan.Problem.anotherMachine.message(role: role, machine: machine)
+        }
         guard terminals(of: role, on: machine, crew: crew, in: remote.terminals).isEmpty else { return nil }
+        if let session = heldBy(role, on: machine, in: remote) { return started(role, from: session) }
         return CrewRemotePlan.presenceProblem(on: machine, facts: remote.facts)?.message(role: role, machine: machine)
+    }
+
+    // MARK: Which core and session a role comes from (design.md, "Phase 4", H5 and H6)
+
+    private static func started(_ role: String, from session: String) -> String {
+        "\(role) was started from session \(session); bring it up from there or stop it first"
+    }
+
+    /// The other session that launched the role placed on `machine`, for a role that this core does not list there, until it is released: the
+    /// machine it was launched on (the same core, by its id) answers that it does not run there.
+    static func heldBy(_ role: String, on machine: String, in remote: CrewRemotePlan.Input) -> String? {
+        guard let placement = remote.hosts.placement(on: machine), let session = placement.session, session != remote.here.session else { return nil }
+        return placement.core != nil && remote.facts.presence[machine] == .absent ? nil : session
+    }
+
+    /// Where a terminal on a machine comes from; what its placement names counts only for the role that is placed there.
+    static func origin(of terminal: CrewPlanTerminal, hosts: CrewHosts, here: CrewRemotePlan.Here) -> CrewStarHealth.Origin {
+        let placement = machine(of: terminal.address).flatMap { hosts.placement(on: $0) }.flatMap { $0.role == terminal.label("crew.tab") ? $0 : nil }
+        return CrewStarHealth.origin(labels: terminal.labels, core: here.core, placedSession: placement?.session,
+                                     labelsExpected: placement?.core != nil, session: here.session)
+    }
+
+    /// `terminals` without those on machines that another core or session launched, which are not this crew's to count: neither its Space nor
+    /// its roles' tabs come from them. What runs on a machine is told from the whole list, never from this.
+    static func fromHere(_ terminals: [CrewPlanTerminal], hosts: CrewHosts, here: CrewRemotePlan.Here) -> [CrewPlanTerminal] {
+        guard !hosts.isEmpty else { return terminals }
+        return terminals.filter { terminal in
+            guard terminal.address.contains("/") else { return true }
+            switch origin(of: terminal, hosts: hosts, here: here) {
+            case .here, .unsaid: return true
+            case .anotherCore, .anotherSession: return false
+            }
+        }
+    }
+
+    /// Why a role that is listed on its machine is not this session's to touch: another core or session launched it, or nothing says which did
+    /// and its hub is not on this core. One such terminal is enough, whatever others the role has there. Nil when it may be judged by its hub.
+    static func launchedElsewhere(_ role: String, crew: String, in remote: CrewRemotePlan.Input) -> String? {
+        guard let machine = remote.hosts.machine(of: role) else { return nil }
+        var others: [String] = [], unsaid: [String] = []
+        for terminal in terminals(of: role, on: machine, crew: crew, in: remote.terminals) {
+            switch origin(of: terminal, hosts: remote.hosts, here: remote.here) {
+            case .here: break
+            case .anotherCore(let session):
+                let called = session.map { "its session is called \($0); " } ?? ""
+                return "\(role) was started by another herdr-core (\(called)it may be on another Mac), so its role is left as it is. "
+                    + "Bring it up from the wooloo that started it, or stop it on \(machine)"
+            case .anotherSession(let session): others.append(started(role, from: session))
+            case .unsaid:
+                // One that could not be read, or whose hub could not, is a doubt that `CrewRemoteHub.judge` names.
+                guard !terminal.unread, let claimed = CrewRemoteHub.claimed(by: terminal.labels),
+                      CrewStarHealth.isFoundHere(claimed, status: remote.hubStatuses[claimed.address]) == false else { break }
+                unsaid.append("nothing says which session started \(role), and its hub \(claimed.address) is not on this core; "
+                    + "bring it up from the session that started it, or stop it")
+            }
+        }
+        return others.first ?? unsaid.first
     }
 
     /// What `CrewRemoteHub.judge` makes of the role's terminal on its machine, nil when the role has none there (a role that is not

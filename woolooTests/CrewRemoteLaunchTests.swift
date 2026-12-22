@@ -5,7 +5,7 @@ import XCTest
 final class CrewRemoteLaunchTests: XCTestCase {
     private let labels = ["herdr.space": "w1", "crew.project": "crew-1", "crew.kind": "claude", "crew.session": "u1", "crew.tab": "dev"]
     private var terminal: CrewRemoteLaunch.Terminal {
-        .init(machine: "build-box", hub: "t3", root: "/home/ci/wooloo", instance: "ab12cd34", labels: labels)
+        .init(machine: "build-box", hub: "t3", root: "/home/ci/wooloo", instance: "ab12cd34", server: "c0", session: "main", labels: labels)
     }
 
     func testTheRunNamesTheMachineTheHubAndKeepsTheRoleAliveWithoutItsParent() throws {
@@ -24,7 +24,7 @@ final class CrewRemoteLaunchTests: XCTestCase {
 
     func testTheLabelsAreTheLocalOnesPlusTheHubAndTheLaunchNonce() throws {
         let given = try XCTUnwrap(CrewRemoteLaunch.runParameters(terminal)["labels"] as? [String: String])
-        XCTAssertEqual(given, labels.merging(["crew.hub": "t3", "crew.core": "ab12cd34"]) { $1 })
+        XCTAssertEqual(given, labels.merging(["crew.hub": "t3", "crew.core": "ab12cd34", "crew.hub.server": "c0", "crew.hub.session": "main"]) { $1 })
         XCTAssertEqual(CrewRemoteLaunch.hubLabel, "crew.hub")
     }
 

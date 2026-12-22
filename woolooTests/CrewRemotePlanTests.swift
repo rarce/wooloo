@@ -5,6 +5,8 @@ import XCTest
 final class CrewRemotePlanTests: XCTestCase {
     private let roles = [CrewRemotePlan.Role(name: "lead"), .init(name: "dev"), .init(name: "reviewer")]
 
+    private let here = CrewRemotePlan.Here(core: "core-1", session: "main")
+
     private func hosts(hub: String? = nil, _ placed: [(String, String, String)] = [("build-box", "dev", "/home/ci/wooloo")]) throws -> CrewHosts {
         try placed.reduce(CrewHosts(hub: hub)) { try $0.placing(role: $1.1, on: $1.0, root: $1.2) }
     }
@@ -12,8 +14,8 @@ final class CrewRemotePlanTests: XCTestCase {
     private let probe = CrewMachines.Probe(hc: true, physicalRoot: "/home/ci/wooloo", claude: true)
 
     private func machine(_ name: String = "build-box", state: String = "connected", version: String? = "0.1.23",
-                         why: String? = nil) -> CrewMachines.Machine {
-        .init(name: name, state: state, version: version, why: why)
+                         why: String? = nil, id: String? = "c1") -> CrewMachines.Machine {
+        .init(name: name, state: state, version: version, why: why, id: id)
     }
 
     private func facts(machines: [CrewMachines.Machine]?? = nil, hubVersion: String? = "0.1.23", hub: CrewRemotePlan.Hub = .live,
@@ -28,7 +30,7 @@ final class CrewRemotePlanTests: XCTestCase {
 
     private func verdict(_ hosts: CrewHosts, facts: CrewRemotePlan.Facts, roles: [CrewRemotePlan.Role]? = nil,
                          writer: String = "lead") -> CrewRemotePlan.Verdict? {
-        CrewRemotePlan.verdicts(hosts: hosts, writer: writer, roles: roles ?? self.roles, facts: facts).first
+        CrewRemotePlan.verdicts(here: here, hosts: hosts, writer: writer, roles: roles ?? self.roles, facts: facts).first
     }
 
     // MARK: Nothing placed, nothing said
@@ -36,10 +38,10 @@ final class CrewRemotePlanTests: XCTestCase {
     func testACrewWithNoPlacedRoleHasNoVerdictWhateverIsAskedOfIt() throws {
         let none = CrewHosts()
         for facts in [facts(), facts(machines: .some(nil), hubVersion: nil, hub: .unknown, probes: [:])] {
-            XCTAssertEqual(CrewRemotePlan.verdicts(hosts: none, writer: "lead", roles: roles, facts: facts), [])
+            XCTAssertEqual(CrewRemotePlan.verdicts(here: here, hosts: none, writer: "lead", roles: roles, facts: facts), [])
         }
         XCTAssertEqual(CrewRemotePlan.warnings([]), [])
-        XCTAssertEqual(CrewRemotePlan.verdicts(hosts: CrewHosts(hub: "lead"), writer: "lead", roles: roles, facts: facts()), [],
+        XCTAssertEqual(CrewRemotePlan.verdicts(here: here, hosts: CrewHosts(hub: "lead"), writer: "lead", roles: roles, facts: facts()), [],
                        "A hub alone places nothing")
     }
 
@@ -60,9 +62,27 @@ final class CrewRemotePlanTests: XCTestCase {
 
     // MARK: Whether it runs there
 
+    func testARoleWhoseLaunchCouldNotBeNotedIsNotReady() throws {
+        func problems(_ here: CrewRemotePlan.Here, id: String? = "c1") throws -> [CrewRemotePlan.Problem] {
+            CrewRemotePlan.verdicts(here: here, hosts: try hosts(), writer: "lead", roles: roles, facts: facts(machines: [machine(id: id)]))[0].problems
+        }
+        XCTAssertEqual(try problems(here), [])
+        XCTAssertEqual(try problems(here, id: nil), [.machineCoreUnnamed])
+        XCTAssertEqual(try problems(here, id: ""), [.machineCoreUnnamed])
+        XCTAssertEqual(try problems(.init(core: "", session: "main")), [.hubCoreUnnamed])
+        XCTAssertEqual(try problems(.init(core: "core-1", session: "my.session")), [.sessionUnnamable])
+    }
+
+    func testAnotherMachineOfTheSameNameIsSaidWithTheWayOut() throws {
+        let found = CrewRemotePlan.verdicts(here: here, hosts: try hosts(), writer: "lead", roles: roles,
+                                            facts: facts(presence: ["build-box": .unknown(.anotherMachine)]))
+        XCTAssertEqual(CrewRemotePlan.warnings(found), ["dev was started on another machine that was called build-box; its role is left as it is. "
+            + "If it no longer runs there, take the role off the machine and place it again"])
+    }
+
     func testOnlyAnAbsentRoleIsReadyAndOneThatWasNotAskedIsNot() throws {
         func problems(_ presence: [String: CrewMachines.Presence], listed: Set<String> = []) throws -> [CrewRemotePlan.Problem] {
-            CrewRemotePlan.verdicts(hosts: try hosts(), writer: "lead", roles: roles, facts: facts(probes: [:], presence: presence), listed: listed)[0].problems
+            CrewRemotePlan.verdicts(here: here, hosts: try hosts(), writer: "lead", roles: roles, facts: facts(probes: [:], presence: presence), listed: listed)[0].problems
         }
         XCTAssertEqual(try problems([:]), [.terminalsUnreadable], "Not asked is no answer")
         XCTAssertEqual(try problems(["build-box": .unknown(.unanswered)]), [.terminalsUnreadable])
@@ -197,7 +217,7 @@ final class CrewRemotePlanTests: XCTestCase {
         let two = try hosts([("zeta", "reviewer", "/r"), ("alpha", "dev", "/d")])
         let probes: [String: CrewRemotePlan.Probed] = [
             "zeta": .answered(.init(hc: true, physicalRoot: "/r", claude: true)), "alpha": .answered(.init(hc: true, physicalRoot: nil, claude: true))]
-        let verdicts = CrewRemotePlan.verdicts(hosts: two, writer: "lead", roles: roles,
+        let verdicts = CrewRemotePlan.verdicts(here: here, hosts: two, writer: "lead", roles: roles,
                                                facts: facts(machines: [machine("zeta"), machine("alpha")], hubVersion: "0.1.22", probes: probes))
         XCTAssertEqual(verdicts.map(\.role), ["dev", "reviewer"], "The crew's order, not the machines'")
         XCTAssertEqual(verdicts[0].problems, [.hubCoreOld("0.1.22"), .rootMissing("/d")])
