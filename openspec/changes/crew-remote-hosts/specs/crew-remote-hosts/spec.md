@@ -42,8 +42,8 @@ local state in Git's common directory and never in a versioned file, with at mos
 - **THEN** the editor and the plan refuse another one on it.
 
 #### Scenario: One role on one machine
-- **WHEN** a role already runs on a machine and is placed on another
-- **THEN** the editor refuses it ("<role> already runs on <machine>"): a role is one session, so it is moved by removing it from the first machine.
+- **WHEN** a role that is placed on a machine is given another place
+- **THEN** it is moved: the hosts file never has the role on two machines.
 
 #### Scenario: Unavailable machine
 - **WHEN** the machine is unknown, down or needs a login
@@ -52,6 +52,34 @@ local state in Git's common directory and never in a versioned file, with at mos
 #### Scenario: Old core
 - **WHEN** the hub's core or the machine's core is older than 0.1.23
 - **THEN** the plan refuses the role and names which core is old.
+
+### Requirement: Moving a role
+
+Wooloo SHALL put a role in another place (a machine, another folder of it, or this Mac) only when its old place let it go, or when its old machine cannot tell and the person accepted what that risks. A moved role SHALL start a new conversation.
+
+#### Scenario: The role may run in its old place
+- **WHEN** a role is moved while it has a live terminal on this Mac or on its machine, its machine has a terminal of the crew that the list does not show, or another core or session started it and did not release it
+- **THEN** the move is refused with the place to close it in, and nothing is written.
+
+#### Scenario: The old machine cannot tell
+- **WHEN** the selected session started the role on a machine that does not answer, is no longer among the core's machines, or whose name leads to another machine now
+- **THEN** nothing is written, and the person can try again, cancel or move it anyway, after reading that two copies of the role may be working until one is closed and whether wooloo could see the old one.
+
+#### Scenario: The old machine answers after all
+- **WHEN** the person moves the role anyway and its old machine answers by then that the role runs there
+- **THEN** the move is refused as if nothing had been accepted.
+
+#### Scenario: Another machine has the name
+- **WHEN** the machine that has the name now is not the one where the role was started, by its core's id
+- **THEN** nothing that it says of the role counts as an answer of the old one.
+
+#### Scenario: The start after a move
+- **WHEN** a crew is started after one of its roles was moved, also when wooloo ended right after the save
+- **THEN** the role starts a new conversation and never resumes the one that it had in its old place.
+
+#### Scenario: The old copy is back
+- **WHEN** core lists a live terminal of the role on a machine where it is not placed
+- **THEN** the plan says so and how to end it, also while the role runs in its place, and stops neither.
 
 ### Requirement: Single-host crews unchanged
 

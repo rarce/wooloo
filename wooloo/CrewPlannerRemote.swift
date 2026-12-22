@@ -218,6 +218,8 @@ extension CrewPlanner {
         /// It names the conversation that the plan would resume. Two agents would then work as the role, under one id. A machine can know that
         /// id without having run the role (design.md, "What a machine's row counts for"), so it never holds back the hub.
         let sameConversation: Bool
+        /// The core's session that lists it. A command for a terminal names it, or it reaches whichever core that terminal's `hc` uses.
+        let session: String
 
         private var seen: String { "\(machine) has a terminal that says it is \(role) (\(address))" }
 
@@ -225,13 +227,13 @@ extension CrewPlanner {
         var why: String {
             "\(seen) with the conversation that \(role) would resume, and \(CrewHosts.file) does not place \(role) there, so its role is left as it is. "
                 + "Start a new conversation for \(role), or close that terminal on \(machine) (its conversation stays there), or take \(machine) out of "
-                + "herdr-core with hc machine rm \(machine), which only suspends the access it has until it is added again"
+                + "herdr-core with `HC_SESSION=\(session) hc machine rm \(machine)`, which only suspends the access it has until it is added again"
         }
 
         /// What is said when it holds nothing back.
         var warning: String {
-            "\(seen), and \(CrewHosts.file) does not place \(role) there. It does not count as \(role): if its agent still runs there, close it, "
-                + "or two agents work as \(role)"
+            "\(seen), and \(CrewHosts.file) does not place \(role) there. It does not count as \(role): if its agent still runs there, close it "
+                + "(`HC_SESSION=\(session) hc kill \(address)` on this Mac ends it), or two agents work as \(role)"
         }
     }
 
@@ -242,7 +244,7 @@ extension CrewPlanner {
             guard terminal.state == "live", let machine = machine(of: terminal.address), placedRole(of: terminal, hosts: remote.hosts) == nil,
                   terminal.label("crew.tab").map({ CrewBoardText.same($0, role) }) == true, crewOf(terminal, is: crew) else { return nil }
             return Claim(role: role, machine: machine, address: terminal.address,
-                         sameConversation: session != nil && terminal.label("crew.session") == session)
+                         sameConversation: session != nil && terminal.label("crew.session") == session, session: remote.here.session)
         }
         return claims.first(where: \.sameConversation) ?? claims.first
     }

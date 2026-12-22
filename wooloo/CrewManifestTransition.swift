@@ -249,7 +249,7 @@ enum CrewManifestTransition {
     /// Terminals kept by a stopped core can resume their role, so their records count too. A missing
     /// state directory means herdr-core never ran here, so no other session is running.
     @available(*, noasync)
-    private static func checkOtherSessions(crew: String, selected: String, in directory: URL,
+    static func checkOtherSessions(crew: String, selected: String, in directory: URL,
                                            _ check: (String, String) throws -> Void) throws {
         let sessions: [String]
         do {

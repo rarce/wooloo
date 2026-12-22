@@ -149,6 +149,18 @@ extension CoreSessionBackend {
         }
     }
 
+    /// Puts `role` on a machine, or on this Mac when `place` is nil (`CrewPlacementChange.save`). `accepted` moves it although its machine did not answer.
+    func placeCrewRole(_ role: String, from machine: String?, to place: CrewPlacementChange.Place?, accepted: CrewPlacementChange.Unanswered? = nil,
+                       root directory: String, cancellation: ProcessCancellation? = nil) async throws -> CrewPlacementChange.Outcome {
+        try checkLocalCrewTarget()
+        let connection = try connectedCrewSession(), session = target.arguments[2]
+        // Unlimited: it can wait long for the project's lock.
+        return try await BlockingWork.run(limited: false) {
+            try CrewPlacementChange.save(role, from: machine, to: place, accepted: accepted, root: try CrewManifest.mainRootBlocking(of: directory),
+                                         session: session, core: .asking(connection), isCancelled: { cancellation?.isCancelled == true })
+        }
+    }
+
     /// `crew` without the helper, once the connection is known to be local.
     func nativeCrew(_ operation: CrewOperation, root directory: String, space: String, draft: CrewDraft?,
                     revision: String?, preview: String?, acceptedOptions: String? = nil, acceptedRemote: String? = nil,

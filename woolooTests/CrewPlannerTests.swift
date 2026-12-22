@@ -972,10 +972,10 @@ final class CrewPlannerTests: XCTestCase {
 
     private let sameConversation = "build-box has a terminal that says it is fx-dev (build-box/t9) with the conversation that fx-dev would resume, and "
         + "wooloo-crew-hosts.json does not place fx-dev there, so its role is left as it is. Start a new conversation for fx-dev, or close that terminal on "
-        + "build-box (its conversation stays there), or take build-box out of herdr-core with hc machine rm build-box, which only suspends the access it has "
+        + "build-box (its conversation stays there), or take build-box out of herdr-core with `HC_SESSION=main hc machine rm build-box`, which only suspends the access it has "
         + "until it is added again"
     private let onlyAClaim = "build-box has a terminal that says it is fx-dev (build-box/t9), and wooloo-crew-hosts.json does not place fx-dev there. "
-        + "It does not count as fx-dev: if its agent still runs there, close it, or two agents work as fx-dev"
+        + "It does not count as fx-dev: if its agent still runs there, close it (`HC_SESSION=main hc kill build-box/t9` on this Mac ends it), or two agents work as fx-dev"
 
     /// A file edited by hand can place the lead, or every role, on a machine: the plan says so once, whether the lead runs or not, and changes no step for it.
     func testAHostsFileThatLeavesNoLeadOnThisMacIsSaid() throws {
@@ -1025,6 +1025,26 @@ final class CrewPlannerTests: XCTestCase {
                 let anew = try plan()
                 XCTAssertEqual(anew.actions.last?.action, "create")
                 XCTAssertTrue(anew.warnings.contains(onlyAClaim), "\(anew.warnings)")
+            }
+        }
+    }
+
+    /// A role can be moved while its old machine does not answer. When that one is back with its copy, the new one runs already: both are said, and nothing stops.
+    func testAnOldCopyIsSaidWhileTheRoleRunsInItsPlace() throws {
+        let (_, crew, text, manifest) = try base()
+        let lead = terminal("t1", tab: "fx-lead", role: "fx-lead", session: self.lead, crew: crew, front: true, name: "fx-lead")
+        let old = terminal("build-box/t9", tab: "fx-dev", role: "fx-dev", session: dev, crew: crew, front: true, name: "fx-dev", hub: "t1")
+        let new = "33333333-3333-4333-8333-333333333333"
+        for place in ["t3", "other-box/t3"] {
+            let copy = terminal(place, tab: "fx-dev", role: "fx-dev", session: new, crew: crew, front: true, name: "fx-dev", hub: "t1", cwd: "/srv/fx")
+            for terminals in [[lead, old, copy], [lead, copy, old]] {
+                var environment = try remoteEnvironment(terminals: terminals)
+                environment.remote?.hosts = place == "t3" ? CrewHosts() : try CrewHosts().placing(role: "fx-dev", on: "other-box", root: "/srv/fx", session: "main")
+                environment.recorded = ["fx-dev": .init(kind: .claude, session: new)]
+                let result = try remotePreview(manifest, text: text, terminals, environment: environment)
+                XCTAssertEqual(result.actions.map(\.action), ["running", "running"], "\(place): \(result.warnings)")
+                XCTAssertEqual(result.warnings.filter { $0 == onlyAClaim }.count, 1, "\(place): \(result.warnings)")
+                XCTAssertEqual(dropped(result).count, 0, place)
             }
         }
     }
