@@ -2718,7 +2718,9 @@ extension CrewLauncherTests {
         // Each launch looks once at the terminal of its shell, on the machine it is on (nil is this core's own).
         let looks = h.core.callsTo("machine.exec").filter { ($0.params["line"] as? String)?.contains("stty -a") == true }
         XCTAssertEqual(looks.map { $0.params["on"] as? String }, [nil, "build-box"])
-        XCTAssertEqual(execs, 2 + 2 + 1 + writes.count + looks.count, "and nothing else")
+        // The version of the Claude that was started, which only its machine knows.
+        XCTAssertEqual(lines.filter { $0 == CrewMachines.claudeVersionLine }.count, 1)
+        XCTAssertEqual(execs, 2 + 2 + 1 + writes.count + looks.count + 1, "and nothing else")
         let again = try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, session: "crew-test", on: h.connection, host: h.tools.host,
                                               hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
         XCTAssertNil(again.consents)
@@ -3581,7 +3583,8 @@ extension CrewLauncherTests {
         }
     }
 
-    /// A restart makes no terminal, there or here, and so gives no machine access: also of a role that ended, or that is not placed there any more.
+    /// A restart makes no terminal, there or here, and so gives no machine access: only a role that runs in its own is restarted, and one that ended, or
+    /// that is not placed there any more, gets nothing typed.
     func testARestartOfARoleOnAMachineMakesNoTerminal() throws {
         for when in ["running", "ended", "its terminal gone", "taken off"] {
             let h = try remoteHarness()
@@ -3597,11 +3600,10 @@ extension CrewLauncherTests {
             }
             if when == "taken off" { edit(h, to: CrewHosts().encode()) }
             let (runs, sent) = (h.runs().count, h.core.callsTo("terminal.send").count)
-            // It may refuse or leave the role alone.
-            let report = try? h.restart(["fx-dev"])
-            XCTAssertFalse(report?.entries.contains { if case .restarted = $0.outcome { true } else { false } } == true, when)
+            let report = try h.restart(["fx-dev"]), restarts = when == "running"
+            XCTAssertEqual(report.entries.contains { if case .restarted = $0.outcome { true } else { false } }, restarts, "\(when): \(report.lines)")
             XCTAssertEqual(h.runs().count, runs, when)
-            XCTAssertEqual(h.core.callsTo("terminal.send").count, sent, "\(when): nothing is typed")
+            XCTAssertEqual(h.core.callsTo("terminal.send").count, sent + (restarts ? 2 : 0), "\(when): only /exit and the resume, or nothing")
         }
     }
 
