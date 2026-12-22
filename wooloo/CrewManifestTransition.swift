@@ -143,9 +143,8 @@ enum CrewManifestTransition {
         switch loaded {
         case .missing: hosts = CrewHosts()
         case .unreadable:
-            // Moving it aside is not offered: every role would then start on this Mac.
             throw CrewSaveError.refused("\(CrewHosts.file) cannot be read, so the roles on other machines cannot be checked. "
-                + "Fix it before changing instructions, peers or board writer.")
+                + CrewHostsStore.Unreadable.advice)
         case .hosts(let held): hosts = held
         }
         /// Live terminals of the crew on machines, as the list shows them. The label is the machine's word: it counts against the edit only for the

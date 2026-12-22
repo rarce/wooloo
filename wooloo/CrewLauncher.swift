@@ -34,6 +34,8 @@ enum CrewLauncher {
         var restartSend: TimeInterval = CrewMessaging.draftBudget
         var restartCancel: TimeInterval = CrewMessaging.cancelGrace
         var exitWait: TimeInterval = CrewRestart.exitWait
+        /// How long a Revoke waits for another command before it ends the hub without the project's lock.
+        var revokeWait: TimeInterval = 5
         /// How long a start that failed waits for a machine to say whether its role is up, which must not hold back what failed.
         var machineRead: TimeInterval = 2
     }
@@ -95,12 +97,14 @@ enum CrewLauncher {
                   session: session, crewCLI: crewCLI, runtimeRoot: runtimeRoot, cancellation: cancellation, tools: .live)
     }
 
+    /// `afterRevoke` stands for the token in the start that a Revoke makes: it sees what the plan is made from, and the plan, and refuses by throwing.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func start(root: String, space: String, appSpace: String?, preview token: String?, revision: String?,
                       acceptedOptions: String? = nil, acceptedRemote: String? = nil, freshRoles: Set<String> = [],
                       on connection: CoreConnection, hc: String, session: String,
                       crewCLI: URL, runtimeRoot: URL, cancellation: ProcessCancellation?, tools: Tools,
-                      acceptance: CrewClaudeAcceptance? = nil, hostsAcceptance: CrewHostsAcceptance? = nil) throws -> CrewReply {
+                      acceptance: CrewClaudeAcceptance? = nil, hostsAcceptance: CrewHostsAcceptance? = nil,
+                      afterRevoke: ((_ manifest: String, _ hosts: CrewHosts, _ plan: CrewPlan) throws -> Void)? = nil) throws -> CrewReply {
         func checkCancelled() throws { if cancellation?.isCancelled == true { throw CancellationError() } }
         try checkCancelled()
         let commonDirectory = try words { try CrewRoot.commonDirectory(of: root, git: tools.host.git) }
@@ -136,6 +140,8 @@ enum CrewLauncher {
                 return environment
             }
         }
+        try afterRevoke?(text, hosts, preview.plan)
+        let token = afterRevoke == nil ? token : preview.token
         try CrewPlanner.validate(token: token, against: preview.token)
         try (acceptance ?? .files(in: CrewClaudeAcceptance.directory(in: runtimeRoot)))
             .authorize(claude, crew: crew, root: root, confirmed: acceptedOptions, preview: token)

@@ -11,6 +11,22 @@ struct CrewRevokeEnds: Codable, Equatable, Sendable {
         let createdMs: UInt64?
     }
 
+    /// What the hosts file says of the crew's roles and its hub. A launch notes more in it, which is no change of what the person confirmed.
+    struct Hosts: Codable, Equatable, Sendable {
+        struct Placed: Codable, Equatable, Sendable {
+            let role: String
+            let machine: String
+            let root: String
+        }
+        let hub: String?
+        let placed: [Placed]
+
+        init(_ hosts: CrewHosts) {
+            hub = hosts.hub
+            placed = hosts.sorted.map { Placed(role: $0.placement.role, machine: $0.machine, root: $0.placement.root) }
+        }
+    }
+
     /// The id of the core whose addresses these are, and the crew's: a confirmation is good for no other.
     let core: String
     let crew: String
@@ -22,9 +38,14 @@ struct CrewRevokeEnds: Codable, Equatable, Sendable {
     /// The highest number of an address that core had: a terminal with a higher one was made later. Core only counts up, and neither a label
     /// nor a clock changes that. After a lost `terminals.json` it counts from the start again, and a new hub without the mark is not known as one.
     let highest: Int
+    /// The hosts file and the manifest as they were, nil for one that could not be read. A change of theirs stops no end, only the start after it.
+    let hosts: Hosts?
+    let manifest: String?
 
     /// `terminals` are all that core has, finished ones too. With no `hubRole` a hub is only known by its mark.
-    init(terminals: [CrewPlanTerminal], crew: String, hubRole: String?, core: String) {
+    init(terminals: [CrewPlanTerminal], crew: String, hubRole: String?, core: String, hosts: CrewHosts? = nil, manifest: String? = nil) {
+        self.hosts = hosts.map(Hosts.init)
+        self.manifest = manifest
         self.core = core
         self.crew = crew
         self.hubRole = hubRole
@@ -124,4 +145,16 @@ extension CrewPlanTerminal {
         if let channel = CoreConnection.channel(in: reply) { connection.discard(channel: channel) }
         return try CoreConnection.result(CrewPlanTerminal.List.self, from: reply).terminals
     }
+}
+
+/// The crews that are being revoked, for every window: a second Revoke would find the confirmed hub gone and end the one that the first has just
+/// brought back. Kept in memory, so that nothing on disk can hold it.
+final class CrewRevokesRunning: @unchecked Sendable {
+    static let shared = CrewRevokesRunning()
+    private let lock = NSLock()
+    private var running: Set<String> = []
+
+    /// False when one of that crew on that core runs.
+    func begin(core: String, crew: String) -> Bool { lock.withLock { running.insert(core + "\0" + crew).inserted } }
+    func end(core: String, crew: String) { lock.withLock { _ = running.remove(core + "\0" + crew) } }
 }

@@ -91,13 +91,13 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    editor) before the start's first change, before each tab is made and just before an old terminal is ended (`checkPlacements`): when the machine or the root of a role
    still to be placed, or the hub, is not what the plan was made from, or the file cannot be read, the whole start stops, since the plan that was approved is no longer true. The
    check that notes the launch stays just before the run. An edit in the moment between the end of the old terminal and the run of the new one leaves the role down; its
-   conversation is recorded before the old terminal ends, so the next start resumes it. A Revoke compares the file with what was confirmed once it has the lock, before it ends the hub, and its refusal says that
-   the machines can still reach the hub. **A hosts file that is there and cannot be read is not "no role on a machine"**: a plan and a start refuse (`CrewHostsStore.readable`), because
-   a role of a machine would start on this Mac under the conversation that runs there. A Revoke still ends the hub that was confirmed (its fingerprint says apart what ends) and starts
+   conversation is recorded before the old terminal ends, so the next start resumes it. A Revoke compares the file, and the manifest, with what was confirmed after it has ended the hub: a change stops only the
+   start that follows (H9). **A hosts file that is there and cannot be read is not "no role on a machine"**: a plan and a start refuse (`CrewHostsStore.readable`), because
+   a role of a machine would start on this Mac under the conversation that runs there. A Revoke still ends the hub that was confirmed and starts
    nothing: the lead's prompt says where the roles run, which is not known. The next Bring Up does the rest. The words advise to fix the file, and to move it aside only
    if no role runs on another machine: a role on a machine that does not answer is in no list. When the hub is not the board's
-   writer only the file says so, so a Revoke without it ends the terminals with the hub's mark, and the writer's only when none has it; what was confirmed while the file could be read
-   comes first, also for a hub with no mark (`hubsWithoutTheFile`). Its answer names a role whose terminal says no session, since the hub's record that told whose it is goes with it.
+   writer only the file says so, so a Revoke without it ends the terminals with the hub's mark and no other; what was confirmed while the file could be read
+   ends in any case, also a hub with no mark (H9). Its answer names a role whose terminal says no session, since the hub's record that told whose it is goes with it.
    What a machine's terminals say decides little: "What a machine's row counts for", below. A plan and its start both read the
    finished terminals on machines, or a role that was moved and closed would leave them unequal for good. What a stopped start says is up counts this session's roles on machines, each asked for by its address with a short limit; one that cannot be read is named as such. The other parts of 4.1 (machine line down, a hub that is a
    shell, the `wooloo-crew send` warning) stay in phase 4.
@@ -106,13 +106,12 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    (decision 4) or, without a mark (2a's), that is a record of the hub's role (`crew.tab` equal to the hub role) — an earlier lead, a replaced hub, one closed while a
    machine was offline — each `terminal.rm`'d. Then plan and start as `start` does: the lead is created in a new tab and resumed from its
    recorded conversation, and decision 2 replaces every remote role, so a machine still declared gets a new grant and a removed one none.
-   *Before anything is touched* it needs the hub terminal, the consents of every declared machine already accepted, and the person's confirmation:
-   `confirmed` equal to the fingerprint of what cannot be undone and what is resumed — **every live terminal that is a hub** (the hub role's, or carrying the
-   mark; all are ended, so none keeps granting access, even when the plan of the crew as it is refuses two terminals of a role) and the records to remove, the strays, the
-   lead's conversation, and each role on a machine with the conversation id it resumes, or that it starts a new one, **if it is idle when the Revoke runs**. What a role is doing, and the plan's warnings, are
-   *not* in it (they change between the preview and the call); after the Revoke the plan's drop steps are compared with what was confirmed and a difference is a warning. Without
-   the fingerprint, a hub, or an accepted consent it refuses and nothing was touched. **Once confirmed, Revoke always kills and sweeps (R6): a role that is working or has a draft never blocks it,
-   it stays on the dead hub with its reason, which the fingerprint includes.** A Bring Up that creates a new hub because the old one ended without a
+   *Before anything is touched* it needs the person's confirmation of what ends, and nothing else (H9 replaced what 2b asked here: a fingerprint that had the machines' part in it, and
+   the consents): **every live terminal that is a hub** (the hub role's, or carrying the
+   mark; all are ended, so none keeps granting access, even when the plan of the crew as it is refuses two terminals of a role) and the records to remove. The strays, the
+   lead's conversation, and each role on a machine with the conversation id it resumes, or that it starts a new one, **if it is idle when the Revoke runs**, are shown and refuse nothing: after
+   the Revoke the plan's drop steps are compared with what was shown and a difference is a warning. **Once confirmed, Revoke always kills and sweeps (R6): a role that is working or has a draft never blocks it,
+   it stays on the dead hub with its reason, which the reply says.** A Bring Up that creates a new hub because the old one ended without a
    close sweeps the old marked records the same way (S4). Nothing in the UI yet. A failure after the hub is gone is reported as it is and Bring Up finishes the job (decision 2 only
    reads labels, so it is idempotent). What remains true and the consent text says: core deletes finished records a day after they ended (or
    past 500), so a record wooloo does not know of cannot be excluded before then.
@@ -133,7 +132,7 @@ confirmation are phase 5; 2b gives them the API, dark like 2a).
    comes from the crew's recorded state, not from the deleted record).
 5. **The plan offers Revoke (S2).** When a terminal of this crew (`crew.project` equal) on a machine that is **not declared** (any state) has
    `crew.hub` equal to the hub (as in 1): `<machine> can still reach <hub> until its terminal is replaced` (a warning, once per machine) and
-   `CrewReply.revoke` carries `{machines, fingerprint}`. What wooloo can see is limited: a machine that is **offline or suspended**
+   `CrewReply.revoke` carries `{machines, confirmation, says}` (H9). What wooloo can see is limited: a machine that is **offline or suspended**
    (`hc machine rm`) hides its terminals, and one whose terminal record was removed (`hc rm m/tN`) is invisible, so none of them is offered; the consent
    text says so, and Revoke can still be called for the hub without an offer. The strays are never killed or relaunched: they keep running with no
    way back, and the plan says so. A restart or a resume in the same pane is never offered as a revocation.
@@ -495,11 +494,120 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   only with the lock in hand, taken without waiting, since both may hold the project's then; one that is busy is left for the next time. A command that got the lock of a file that was removed meanwhile (its inode is not the one at the path) opens it again, so two never hold one role's lock on two files.
 
   *Left as it is:* a local send that a person's draft holds, up to 60 s, makes the crew's other local sends wait.
+- **H9. A Revoke ends the hub from what this Mac knows, and asks the machines afterwards (4.1h; its own PR, before 4.1g).**
+  *Why.* The person wants to cut a machine's access, so nothing that a machine does may delay or refuse it. Today it can do both. `revoke` makes the whole plan
+  before it ends anything, and with a hung machine a plan takes about 20 s (the reviewer saw the hub go 45 s after the request, with two plans). And
+  what is confirmed includes what the machine says (the terminal's address, `crew.session`, the strays): one that relabels its terminal between the preview and the
+  confirmation was refused 4 of 4 times, with the hub alive.
+
+  **Facts read on the real core (0.1.23, two containers).**
+  - *A machine with access can cause local rows, though not by asking core.* Core denied it `terminal.label`, `kill`, `rm` and `keys` on this Mac's terminals, the hub's included, and a `send` to any other terminal ("only takes send, read, get and wait"; "may only reach the
+    terminals here that started its own"). `terminal.run` and `machine.exec` towards this Mac were not even known there. **But with a shell in front of the hub, a `send` with an `hc run --label …` line made a live terminal with this crew's labels and the hub's mark.** A Claude in front can be asked to do it. In the same way it can change the hosts file, the manifest and the options.
+  - *An address is never given again*, not after `terminal.rm`, a clean stop, a `kill -9`, nor with every terminal removed (`next_id` is in `terminals.json`). It starts over only if that file is lost.
+  - *A run that a hung machine answers late gives no access* if its hub is gone by then: with the hub killed and removed while `terminal.run` waited, the role's
+    terminal appeared afterwards naming the old address, and it was `denied` both that one and the hub made meanwhile.
+  - *Core does not refuse a run whose caller has ended.* If the caller's record is still there, **the machine gets access to it** (it read the screen); if the record was
+    removed, it gets none. So ending a hub always means `terminal.kill` **and** `terminal.rm`, and the second pass below looks for records too.
+
+  **What is confirmed.** `Revocation` is split in two:
+  - `ends`, from this Mac only: the live hubs, the finished records that go with them, and what the hosts file says of the crew's roles and its `hub`. The
+    confirmation is made of this alone. It comes from the reply of `events.subscribe` (H8), which has live and finished terminals and waits for no machine, and from the files.
+  - `expected`, from the plan: the lead's conversation, the roles that would be replaced and the strays. It is shown, and never refuses.
+  **What was confirmed always ends.** Since the hub itself can be used to change this Mac's files and terminals, none of them may refuse the Revoke. `confirmed` therefore carries the address of each hub, not only a digest, with its `created_ms`, the id of this core and the crew's: it is good for no other. An address is never given again, so it names one terminal for good; `created_ms`
+  is compared before the kill for the one case where that fails, a lost `terminals.json`: if it differs, the confirmed hub is already gone and that terminal is not touched.
+  The first pass ends those addresses whatever the list, the hosts file, the manifest, the consents or the options say now. *It refuses only* a confirmation with no hub and no record, or of another core: there is nothing here to end.
+  **A hub that was not confirmed ends only if it is new**, that is, if it was made after the facts were read, as a start does. A label is no reason to end a terminal: by typing `hc label` in the hub, a machine could mark the person's own shell, with an editor open in it, and wooloo would kill it with the person's own confirmation.
+  - *New* means that the number of its address is above the highest one in the list that the preview read, finished terminals included: core only counts up, and neither a label nor a clock changes that. `confirmed` carries that number.
+  - *A new one* is ended, in either pass, if it is of this crew and has the mark, or if it is of the hub's role **as it was confirmed**. It is told: *"t9 was also the lead, made after the preview. It was ended too."* After an ordinary Bring Up, an old preview can thus still end the new lead, and the reply says that it was not the one shown.
+  - *An older one* that carries the mark now stays alive and is named: *"t9 is now marked as a hub too. It was not ended. Revoke again to end it."* The reply does not say "Revoked" without that sentence. The next preview shows it, for the person to decide.
+  - *A new hub role*, after a save changed the writer or `hub`, counts **only with the mark**, or the ordinary terminal of the role would end. An unmarked one gave no access: the only `terminal.run` that names a hub is in `createRemoteTerminal`, after `markHub`, and if the mark cannot be written the run is not sent.
+  A finished record that was confirmed is found by its address and `created_ms` too, since core lets the labels of a finished terminal be changed, and is removed whatever they say. A record that appeared since is removed if its labels tell, and one that went is told. A hosts file, a manifest, a consent or an option that changed or is not accepted stops only the start of the crew, with the reason (*"The hub was ended. The crew did not start again: …"*).
+  With a hosts file or a manifest that cannot be read, the hub's role may not be known. The confirmed hubs end all the same; of the others, only new ones with the mark, or of the hub's role if the person confirmed it while the files could be read. In every case a terminal that was not confirmed needs **this crew's `crew.project`** (which comes from the folder, not from the files, and which every start writes), so that another project's hub on the same core is never ended. 
+  *A preview with a broken hosts file:* the hubs are the crew's live terminals with the mark, and **no other**. #552 takes the board writer's terminal when none has the mark, for a hub made before the mark existed. After a Revoke of a hub that was not the writer's, that offers the writer's ordinary terminal, and a second confirmation would end it.
+  - No hub without the mark needs that guess. The mark came with phase 2b (#514), the same day as the first start on a machine (#509), and no release has either of them. What is left is a hub made by a build between the two, or one whose mark was taken off by typing in it.
+  - A terminal on a machine that names the writer's as its hub is no proof: the machine writes that label, so it could choose which terminal of this Mac ends.
+  - So with no mark there is nothing to confirm, and the preview says what is not known: *"wooloo-crew-hosts.json cannot be read and no terminal of this crew is marked as the hub, so wooloo doesn't know of one to end. It is usually fx-lead's (t1). Fix the file and revoke again: then the hub's role is known. If you know which terminal it is, close its tab: no machine can type in it then, but one may still read what was on its screen until you do that."* Marked finished records are still offered for removal.
+  - It names the live terminal of the board's writer, as a hint and nothing more: by typing in the hub, a machine can take the mark off and break the file, and then the usual hub is exactly that one. There is still nothing to confirm. With no live terminal of the writer the sentence is left out.
+  - The text says no more because closing a tab always kills, but removes the record only if the terminal has the mark or a terminal of the crew on a machine names it as its hub (`CrewRemoteHub.grantsAccess`; the hosts file plays no part). With neither, the record stays, and with it the read access: a send is refused, `read` and `get` answer (check 6 of `docs/crew-remote-hosts.md`).
+    The Revoke with the file fixed removes that record: it sweeps the finished ones of the hub's role without asking for the mark, also with no live hub.
+  - *Closing a tab with a good file.* The same record stays today, and nothing says it, if the mark was taken off and the machine isn't connected or changed its `crew.hub`. So `CoreSessionBackend.releaseAccess` gets a third reason, tried only for a crew's terminal of this Mac with no mark that no machine's terminal names: the hosts file places a role on a machine, and names this terminal's `crew.tab` as the hub's role.
+    `crew.project` is a digest of the project's folder and not a path, so the folder comes from the `cwd` the terminal was started in, which typing in it does not change: the nearest `.git` above it, followed through `gitdir:` and `commondir` in a worktree. It is used only if `crewID` of that checkout is the terminal's `crew.project`, which is why no `git` is needed: **a tab closes without starting a process**, which could wait up to 15 s on a disk that does not answer.
+    A crew with no hosts file only looks for that file. With one, it and the manifest are read, for the writer, after the tab has been closed.
+    Whoever types in the hub can also take off `crew.tab` or `crew.project`; then nothing tells, and the record stays. That is a limit.
+    If any of them cannot be read, the closing is as today, and does not fail for it.
+  - With the file fixed, the hub's role is known again and its terminal is offered without the mark, as today. A hub with no mark that was confirmed while the file was good still ends: its address is in `confirmed`, so the search role by role of `hubsWithoutTheFile` goes.
+  **No refusal comes after a hub has ended:** from then on there is only what was done and what is left to do.
+  *A limit:* the mark is a label too. If a save changes the hub's role and a start then makes a new hub and gives access, all while the Revoke runs, a machine that is quick enough to take the mark off that hub keeps it alive. It would need all three in those seconds.
+  *After a lost `terminals.json`* the numbers start again, so a new hub without the mark is below the highest one and is neither ended nor named.
+  *Another limit:* a Revoke cuts what core gives the machine. It does not undo what the machine already did by typing in the hub, such as a program that it left running on this Mac.
+  With no live hub but with records that may hold access, Revoke removes them (today it says there is nothing to revoke, although "could not remove t3" asks for exactly that).
+
+  **The order.**
+  1. *The Revoke's own lock*, `wooloo-crew-revoke.lock` in the common Git directory (0600, an `flock`, freed by a crash), held until step 5 ends. If the file cannot be made, or something else holds it, the Revoke goes on
+     without it: step 5 is what decides, and this lock only makes a start stop sooner. 
+     *One Revoke for each crew at a time.* Two at once would do harm: the second, confirmed for t3, would find it gone and end t9, the lead that the first just brought back. The app keeps in memory which crews (core id and crew id) are being revoked, for all its windows, and refuses another press before it reads
+     anything: *"A Revoke of this crew is already running."* There is no file for it, so no machine can hold it. A second copy of wooloo is not covered.
+  2. *Up to 5 s in all* for the project's lock, and, from 4.1g on, for the locks of the roles with a send in progress. Whatever is not free by then is not waited for.
+  3. Read `ends` again, to know what else there is and what to tell. Keep in memory what step 6 needs of each hub and each record: its address, its `crew.core` and, **only with
+     `crew.agent` set**, its conversation. That conversation is written to the sessions file now, which has its own lock (a tab that a start has just made carries an id that is no conversation yet).
+  4. *First pass:* each confirmed hub is killed and its record removed; then the new ones found in step 3, and the finished records. One that fails does not stop the others; all the failures are said together.
+  5. *Second pass, with the project's lock in hand* (if step 2 did not get it, it is waited for now, 120 s as today, with a progress line): list again and end what the rules above
+     say: new hubs, and records of the hub's role before and after a save that changed it, or with the mark. **Only here is it "Revoked".** If step 2 did get the lock, one pass is enough.
+  6. *The Revoke's lock is released, or its own start would stop at it. Then what needs the machines*, each with its own limit: note the session of the roles whose origin only the hub's record told (from step 3's memory, before the plan), and start the crew as Bring Up does.
+     The start plans once, not twice: `revoke` stops making a plan of its own only to get the token. The reply says what was done with each role, and says so when it is not what `expected` showed.
+
+  **A machine that is still placed gets access again, and the texts say so.** Step 6 starts the crew as Bring Up does, so each role still placed on a machine that starts there gets a terminal with access to the new hub. Until now only `docs/crew-remote-hosts.md` §6 said it, and no text of the app. `ends` carries one sentence for each, from the hosts file:
+  *"fx-dev is still placed on build-box, so it gets access to the new lead. To keep build-box out, take fx-dev off it first."* The reply says what happened: *"fx-dev was started again on build-box, which has access to the new lead"*, or that it was left alone on the lead that is gone, with no access. With a hosts file that cannot be read no role starts, so neither is said.
+  *Ending without starting again* is an option of the call, `startsAgain: false` (the default is true): steps 1 to 5 and the note of step 6, then *"Revoked. The crew was not started again; Bring Up starts it, and gives access to the machines that still have a role."* It is the same code with the last call left out. Phase 5 decides how to offer it.
+
+  **The relaunch can be separated from the plan.** After step 5 nothing depends on the plan made before. What the person gives up: the lead comes back only after the machines
+  have been asked, about 20 s with a hung one, as with any Bring Up today.
+
+  **What a restart of the hub does** (#554 gives its prompt the roles on machines, and with them the look at the lock). It looks once more right before `/exit` and leaves the role alone if a Revoke runs. After `/exit` it does not stop for it: the lead would be left stopped, and the Revoke ends its terminal anyway.
+
+  **What a start does.** It holds the project's lock, and tries the Revoke's lock, shared and without waiting, in three places: in `checkPlacements`, that is, before it makes a tab for the hub or on a machine;
+  right before the `terminal.run` that names the hub; and in every wait of the start, not only the one for the hub's agent, so that it ends at once and not after 35 s, and the Revoke gets the project's lock sooner. If it is taken: *"A Revoke is running, so the start stopped."*
+  A start checks and then acts, so a hub can still be made just after the first pass: that is what the second one is for. A crew with no role on a machine does not look at the file.
+
+  **What it can leave worse** (the lead's question). I found nothing worse than what a start or a save that fails by itself leaves:
+  - *A start:* its hub's tab goes, as in any Revoke. Roles it already launched on a machine name a hub that is gone; the next plan replaces them when idle. Local roles stay.
+  - *A restart of the lead* (same tab): the tab ends, and the conversation is the one recorded in step 3.
+  - *A save:* Revoke writes no file that a save writes until it has the lock. A save that saw the hub alive refuses, as it would have; one that did not goes through.
+  - *A message:* one that the hub was sending ends as uncertain, or was never sent. Its reservation runs out by itself.
+
+  **If the second pass never comes** (the lock does not come free, or the person cancels): *"The hub was ended, but another command was still changing this crew and may have given access again. Revoke again."*, with the names of the
+  roles that will be left alone because the origin could not be noted (those with no session in the hosts file). **Once a hub has ended, a cancel is a failure with this text, not a silent `CancellationError`.**
+  *A limit, accepted:* if the app dies between the passes, nobody says it, and a start that did not see the lock may leave its hub. The next plan shows that hub and offers Revoke.
+
+  **What older copies still do.** An older `wooloo-crew`, which running roles keep using until they are brought up again, holds the project's lock for a whole send, 44 s or more with a hung machine. An older wooloo does not know the
+  Revoke's lock. Neither delays the end by more than 5 s; both delay the second pass, and with it the word "Revoked" and the crew's return.
+
+  **The preview.** Today it is a whole plan, about 20 s with a hung machine by the reviewer's times (this PR measures it). `ends` is ready without waiting, so there is a call for it alone: phase 5's button can show at once what ends, let the
+  person confirm it, and fill in `expected` when the plan arrives. The offer that a plan carries (`CrewReply.revoke`) has the confirmation of `ends`.
+
+  **Tests** (fake core; the real one for the times).
+  - A machine that never answers: the hub's `terminal.kill` and `terminal.rm` come before any call that names a machine or that waits for one.
+  - Relabelled between the preview and the confirmation: the hub ends, and the difference is said. A hosts file or a manifest that changed or cannot be read: the confirmed hub ends in every case.
+  - A hub made after the preview: ended and told. **An older terminal marked after the preview: alive, and named; the reply does not say only "Revoked".** An unmarked terminal of the new hub role: alive. Another crew's hub, with files that cannot be read: alive.
+  - A hub that is not the writer's, revoked, with the hosts file still broken: a new preview offers nothing to end, says so, and the writer's terminal stays alive; also when a terminal on a machine names the writer's as its hub. With the file fixed, the hub's unmarked terminal is offered.
+  - That preview names the writer's live terminal, and has nothing to confirm.
+  - Closing the tab of an unmarked hub with a good file, with m not connected, and with m's terminal naming another hub: the record is removed in both. The tab of another role, of a crew with no placed role, or of another project: its record stays. A file or a Git that fails: the tab closes and no error is shown.
+  - That unmarked hub's tab closed while the file is broken: its record stays, and the Revoke with the file fixed removes it, with no live hub.
+  - With a broken hosts file, the two cases of #552's `testARevokeWithAHostsFileThatCannotBeReadEndsOnlyTheHubThatIsNotTheWriter`, kept.
+  - A confirmed address whose `created_ms` differs: not touched. **A second Revoke during the first ends nothing**, from another window too; after the first ends, another one is taken.
+  - The hosts file or the manifest changed between the preview and the confirmation, as a machine can do by typing in the hub: the hub ends, **nothing is started, here or on a machine**, and the reply says which file changed.
+  - The sentence of a role that is still placed, in `ends` and in the reply; `startsAgain: false` ends the hub and makes no terminal.
+  - The start of a Revoke does not stop at the Revoke's own lock. A restart of the hub while one runs: no `/exit`. One that begins after `/exit`: the resume goes on.
+  - Consent missing, options not accepted: the hub ends and the crew does not start, with the reason.
+  - A start held before the hub, after it, and with `terminal.run` unanswered, while a Revoke runs: at the end the only live hub is the one that the Revoke's start made, and no record is left that gives access.
+  - The project's lock never free: the hub ends within 5 s, and the text above. Cancelled while it waits: the same. A Revoke that dies between its passes: its lock is free, and the next one ends what is left.
+  - A tab with no `crew.agent`: its id is not recorded as a conversation. A role with no known origin: noted after the second pass; without it, named.
+  - Two real cores with one hung: the time to the hub's end, to "Revoked" and to the reply, before and after.
 - **T1. When an edit asks about roles on machines (4.2).** The condition is the one a local role has: the roster or the board writer changed, or that role's
   prompt did. Any other edit reads no machine. The hosts file is read under the save's lock with `CrewHostsStore.load`: **missing, or with no placement: the check is
   today's**, no call added; a live terminal on a machine that says it is a role that the edit tells something to gives a warning (T2), from the list that the save reads anyway. A row of a machine that cannot be decoded is dropped
-  (`CoreTerminalRows`, shared with `wooloo-crew`); one of this Mac stays an error. *Unreadable*: refused, *"wooloo-crew-hosts.json cannot be read, so the roles on other machines cannot be checked. Fix it before changing instructions, peers or board writer."*
-  Moving it aside is not offered: every role would then start on this Mac.
+  (`CoreTerminalRows`, shared with `wooloo-crew`); one of this Mac stays an error. *Unreadable*: refused, *"wooloo-crew-hosts.json cannot be read, so the roles on other machines cannot be checked. Fix it. Move it aside only if no role runs on another machine: wooloo would start them all on this Mac."*
+  It is the advice of every refusal for this file (`CrewHostsStore.Unreadable.advice`).
 - **T2. What each placed role does to such an edit**, in this order, after the local terminals and before the other sessions' records and the board:
 
   | Found | Edit |

@@ -34,6 +34,8 @@ extension CrewLauncher {
         private var launchVersion: String??
         /// A restart resumes without a fallback: it never starts a new conversation (`restartAgent`).
         var restarting = false
+        /// The role is the hub of roles on machines: it is not exited while a Revoke runs.
+        var restartsHub = false
 
         init(manifest: CrewManifest, root: String, crew: String, place: String, space: String, connection: CoreConnection,
              hc: String, session: String, tools: Tools, commonDirectory: String, cancellation: ProcessCancellation?) {
@@ -576,6 +578,7 @@ extension CrewLauncher {
             if let outcome = said(verdict) { return outcome }
             guard case .ready(let sendIf) = verdict else { return .leftAlone("not ready") }
             try checkCancelled()
+            if restartsHub, CrewRevokeLock.isTaken(in: commonDirectory) { return .leftAlone("a Revoke is running") }
             var parameters: [String: Any] = ["terminal": pane, "text": CrewRestart.exitText]
             if let sendIf { parameters["if"] = sendIf }
             do {
@@ -994,9 +997,10 @@ extension CrewLauncher.Run {
     }
 
     /// Stops the start while a Revoke runs (`CrewRevokeLock`). It looks and then acts, so a hub can still be made just after: the Revoke looks again
-    /// once this start is over. A crew with no role on a machine does not look at the file.
+    /// once this start is over. A crew with no role on a machine does not look at the file. A restart looks
+    /// once, before `/exit` (`exitClaude`): after it the lead would only be left stopped.
     func checkNoRevoke() throws {
-        guard !remote.hosts.isEmpty, CrewRevokeLock.isTaken(in: commonDirectory) else { return }
+        guard !restarting, !remote.hosts.isEmpty, CrewRevokeLock.isTaken(in: commonDirectory) else { return }
         throw CrewLauncher.Failure(CrewRevokeLock.stopped)
     }
 
