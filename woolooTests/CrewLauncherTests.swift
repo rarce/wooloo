@@ -2979,7 +2979,7 @@ extension CrewLauncherTests {
         XCTAssertFalse(local.keys.contains { $0.hasPrefix("crew.hub") })
     }
 
-    func testALaunchThatCannotBeNotedSendsNoRunAndMarksNoHub() throws {
+    func testAHostsFileThatBreaksDuringTheStartSendsNoRunAndMarksNoHub() throws {
         let h = try remoteHarness()
         let file = h.common + "/" + CrewHosts.file
         let plan = try h.plan()
@@ -2988,7 +2988,22 @@ extension CrewLauncherTests {
             if method == "terminal.run", params["on"] == nil { try? "broken".write(toFile: file, atomically: true, encoding: .utf8) }
         } }
         XCTAssertThrowsError(try startRemote(h, plan)) {
-            XCTAssertTrue($0.localizedDescription.contains("could not note which session starts it (wooloo-crew-hosts.json cannot be read"), $0.localizedDescription)
+            XCTAssertTrue($0.localizedDescription.contains("wooloo-crew-hosts.json cannot be read any more, so the start stopped"), $0.localizedDescription)
+        }
+        XCTAssertEqual(remoteRuns(h), 0)
+        XCTAssertNil(h.labels("fx-lead")?["crew.remote"])
+    }
+
+    /// The file says the same, but the launch cannot be written in it: its folder takes no new file.
+    func testALaunchThatCannotBeNotedSendsNoRunAndMarksNoHub() throws {
+        let h = try remoteHarness()
+        let plan = try h.plan(), common = h.common
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: common) }
+        h.core.update { $0.onCall = { method, params in
+            if method == "terminal.run", params["on"] == nil { try? FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: common) }
+        } }
+        XCTAssertThrowsError(try startRemote(h, plan)) {
+            XCTAssertTrue($0.localizedDescription.contains("could not note which session starts it"), $0.localizedDescription)
         }
         XCTAssertEqual(remoteRuns(h), 0)
         XCTAssertNil(h.labels("fx-lead")?["crew.remote"])
