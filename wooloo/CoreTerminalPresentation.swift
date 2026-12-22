@@ -1602,10 +1602,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     }
 
     /// Called with `lock` held, in the drain: feeds each candidate its own output (the same stream pass, but it composes
-    /// nothing), judges it, and switches the ones that hold more. Returns whether a pane switched.
-    private func serviceCandidates(now: TimeInterval) -> Bool {
+    /// nothing), judges it, and switches the ones that hold more. Returns the panes that switched, which the caller draws.
+    private func serviceCandidates(now: TimeInterval) -> [String] {
         reconcileCandidates()
-        var switched = false
+        var switched: [String] = []
         for terminal in Array(widening.keys) {
             guard var candidate = widening[terminal], let live = attachments[terminal] else { continue }
             let data = candidate.inbox
@@ -1622,11 +1622,13 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             case .wait: continue
             case .drop: dropCandidate(terminal)
             case .switchToCandidate:
+                // The images go in between sequences: with one half received, the switch waits for the rest while bytes may come.
+                guard candidate.emulator.isAtGround || now >= candidate.candidateQuietUntil else { continue }
                 switchToCandidate(terminal, now: now)
-                switched = true
+                switched.append(terminal)
             }
         }
-        if switched || !wideningDiscards.isEmpty { wake.signal() }
+        if !switched.isEmpty || !wideningDiscards.isEmpty { wake.signal() }
         return switched
     }
 
@@ -2062,8 +2064,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             var totalBytes = 0
             var dirtyRows = 0
             var earliestDataAt: UInt64?
-            for terminal in Array(attachments.keys) {
-                guard var attachment = attachments[terminal] else { continue }
+            // Feeds one attachment and draws what it shows now: its grid, cursor, matches and images.
+            func feed(_ terminal: String) {
+                guard var attachment = attachments[terminal] else { return }
                 let data = attachment.inbox
                 attachment.inbox = Data()
                 if let at = attachment.firstDataAt {
@@ -2121,7 +2124,13 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 }
                 attachments[terminal] = attachment
             }
-            if serviceCandidates(now: now) { changed = true }
+            for terminal in Array(attachments.keys) { feed(terminal) }
+            // A pane that switched is drawn before the surface below is composed: its new attachment starts with an empty grid
+            // and its images still to restore, and would show as a blank pane until the next surface.
+            for terminal in serviceCandidates(now: now) {
+                feed(terminal)
+                changed = true
+            }
             if needsFollowTimer, !followTimerScheduled {
                 // Nothing else wakes the drain when the output stops: look again once it has been quiet.
                 followTimerScheduled = true
