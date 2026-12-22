@@ -107,7 +107,11 @@ The Crew tab SHALL show the machine of each role that is placed on one and what 
 
 #### Scenario: A second copy of the role
 - **WHEN** core lists a live terminal that says it is a role on a machine where the crew does not place it, also while the role runs in its place
-- **THEN** the roster says so and offers the command that ends it.
+- **THEN** the roster says so, and offers the command that ends it only when this core is proved to have started it.
+
+#### Scenario: The role's machine has another name
+- **WHEN** core lists the machine of a placed role, by its core's id, under another name
+- **THEN** the role's row says both names and to place it under the new one, and what runs there is not called a second copy.
 
 #### Scenario: A crew of this Mac
 - **WHEN** no role is placed on a machine

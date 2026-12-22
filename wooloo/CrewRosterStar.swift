@@ -21,10 +21,30 @@ struct CrewRosterStar: Equatable, Sendable {
     struct Copy: Equatable, Sendable {
         let machine: String
         let address: String
-        /// The command of a terminal of this Mac that ends it.
-        let endCommand: String
+        /// Whose it is.
+        enum Origin: Equatable, Sendable {
+            /// This core started it, so it is a copy.
+            case ours
+            /// Another core did, perhaps of another Mac: it may be that crew's working role.
+            case anotherCore
+            /// Nothing proves which core did.
+            case unproved
+            /// This core started it, and with no list of machines it may be the role itself, on its machine under another name.
+            case mayBeTheRole
+        }
+        var origin: Origin = .ours
+        /// The command of a terminal of this Mac that ends it; nil unless it is known to be a copy.
+        var endCommand: String?
 
-        var line: String { "\(machine) has a terminal that says it is this role too. If its agent still runs, two are working as one." }
+        var line: String {
+            let seen = "\(machine) has a terminal that says it is this role too"
+            return switch origin {
+            case .ours: "\(seen). If its agent still runs, two are working as one."
+            case .anotherCore: "\(seen). Another herdr-core started it, perhaps on another Mac, so wooloo leaves it alone."
+            case .unproved: "\(seen). Nothing proves that this Mac started it, so wooloo leaves it alone."
+            case .mayBeTheRole: "\(seen). wooloo could not read herdr-core’s machines, so it may be the role itself, if its machine has a new name."
+            }
+        }
     }
 
     var places: [String: Place] = [:]
@@ -44,20 +64,36 @@ struct CrewRosterStar: Equatable, Sendable {
         case .unreadable: return CrewRosterStar(problem: unreadableHosts)
         case .hosts(let read): hosts = read
         }
-        let input = CrewRemotePlan.Input(here: here, hosts: hosts, facts: .init(machines: nil, hubVersion: nil, hub: .absent), terminals: terminals)
+        let known = hosts.isEmpty ? nil : machines()
+        let input = CrewRemotePlan.Input(here: here, hosts: hosts, facts: .init(machines: known, hubVersion: nil, hub: .absent), terminals: terminals)
         for role in roles {
             guard let claim = CrewPlanner.claim(of: role, resuming: nil, crew: crew, in: input) else { continue }
-            star.copies[role] = Copy(machine: claim.machine, address: claim.address,
-                                     endCommand: CrewMachines.command("kill \(claim.address)", session: here.session))
+            // A noted id and no list: the machine may be the role's own, under another name.
+            let isUnread = known == nil && hosts.machine(of: role).flatMap(hosts.placement(on:))?.core != nil
+            let origin: Copy.Origin = switch claim.origin {
+            case .here: isUnread ? .mayBeTheRole : .ours
+            case .anotherCore: .anotherCore
+            case .anotherSession, .unsaid: .unproved
+            }
+            star.copies[role] = Copy(machine: claim.machine, address: claim.address, origin: origin,
+                                     endCommand: origin == .ours ? CrewMachines.command("kill \(claim.address)", session: here.session) : nil)
         }
         guard !hosts.isEmpty else { return star }
-        let known = machines(), hubRole = hosts.hubRole(writer: writer ?? "", roles: roles)
+        let hubRole = hosts.hubRole(writer: writer ?? "", roles: roles)
         let chosen = CrewStarHealth.chosenHub(in: terminals.map(\.star), crew: crew, hubRole: hubRole)
         for role in roles {
             guard let machine = hosts.machine(of: role), let placement = hosts.placement(on: machine) else { continue }
             var place = Place(machine: machine)
             let own = terminals.filter { $0.state == "live" && CrewPlanner.crewOf($0, is: crew) }
-            if let there = own.first(where: { CrewPlanner.placedRole(of: $0, hosts: hosts) == role }) {
+            if let now = CrewMachines.newName(of: placement, placedOn: machine, in: known) {
+                // What this core started there is the role. A terminal under the old name is another machine's.
+                if let there = own.first(where: { CrewPlanner.machine(of: $0.address) == now && $0.label("crew.tab").map { CrewBoardText.same($0, role) } == true
+                    && CrewPlanner.origin(of: $0, hosts: hosts, here: here) == .here }) {
+                    place.address = there.address
+                    place.openCommand = CrewMachines.command("attach \(there.address)", session: here.session)
+                }
+                (place.line, place.isWarning) = ("\(machine) is now called \(now): \(CrewMachines.renamedAdvice(role, now: now))", true)
+            } else if let there = own.first(where: { CrewPlanner.placedRole(of: $0, hosts: hosts) == role }) {
                 place.address = there.address
                 place.openCommand = CrewMachines.command("attach \(there.address)", session: here.session)
                 place.line = caution(about: there, placement: placement, hosts: hosts, chosen: chosen, terminals: terminals, here: here)
