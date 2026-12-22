@@ -1702,6 +1702,67 @@ final class HerdrStoreCoreTests: XCTestCase {
     private static let noScreen = CoreTerminalPresentation.text(of: .noScreen(partSent: false))
     private static let discarded = CoreTerminalPresentation.text(of: .discarded(partSent: false))
 
+    func testPROBEReconnect() async throws {
+        func say(_ text: String) {
+            let line = text + "\n", file = open("/private/tmp/wooloo-probe.log", O_WRONLY | O_APPEND | O_CREAT, 0o600)
+            guard file >= 0 else { return }
+            _ = line.withCString { write(file, $0, strlen($0)) }
+            close(file)
+        }
+        let whole = Data("\u{18}\u{1b}[!p\u{1b}[?9001l".utf8)
+        // name, what ends, whether the first pictures are late, keys, ms between them, the key before which it ends
+        let cases: [(String, String, Bool, Int, Int, Int)] = [
+            ("short command, the terminal's connection ends", "surface", false, 17, 60, 6),
+            ("typing for 4 s, the terminal's connection ends", "surface", false, 80, 50, 10),
+            ("typing for 4 s, every connection ends", "all", false, 80, 50, 10),
+            ("typing for 4 s, text waits, the terminal's connection ends", "surface", true, 80, 50, 10),
+            ("typing for 4 s, text waits, core says missed", "missed", true, 80, 50, 10),
+            ("typing for 4 s, text waits, a gap in the sequence", "gap", true, 80, 50, 10),
+        ]
+        for (name, what, late, keys, pace, at) in cases {
+            for round in 1...3 {
+                try await tearDown()
+                try await setUp()
+                HerdrStore.makeCoreBackend = { [core] session, _ in
+                    CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in core!.connect() })
+                }
+                core.initialPaintForAttach = { _ in late ? nil : whole }
+                await startTerminal()
+                await waitUntil("attached") { attachedServer() != nil }
+                let (server, _) = try XCTUnwrap(attachedServer())
+                var said: [String] = [], ignored: [Int] = [], start = Date()
+                func note() {
+                    let now = store.inputError ?? "-"
+                    let live = "\(store.surfaceStream == nil ? "no stream" : "stream"), \(store.isConnected ? "connected" : "not connected"), \(store.surface == nil ? "no surface" : "surface"), says: \(now), surface error: \(store.surfaceError ?? "-")"
+                    if said.last.map({ $0.hasSuffix(live) }) != true { said.append(String(format: "%.2f s ", Date().timeIntervalSince(start)) + live) }
+                }
+                start = Date()
+                for key in 0..<keys {
+                    if key == at {
+                        core.update { $0.initialPaintForAttach = { _ in whole } }
+                        switch what {
+                        case "surface": server.close()
+                        case "all": for other in core.connections { other.close() }
+                        case "missed": server.emit(type: "missed")
+                        default: core.lock.withLock { server.seq += 5 }; server.emit(type: "title", terminal: "t1")
+                        }
+                        if late && what != "surface" { for channel in core.lock.withLock({ server.attachChannels }) { server.send(whole, on: channel) } }
+                    }
+                    if store.surfaceStream == nil || !store.isConnected { ignored.append(key) }
+                    store.sendText("\(key),", to: "t1")
+                    note()
+                    try await Task.sleep(for: .milliseconds(pace))
+                }
+                for _ in 0..<40 { note(); try await Task.sleep(for: .milliseconds(100)) }
+                let arrived = core.connections.enumerated().compactMap { index, other -> String? in
+                    let text = other.recordedFrames().filter { $0.kind == .data }.map { String(decoding: $0.payload, as: UTF8.self) }.joined()
+                    return text.isEmpty ? nil : "connection \(index): \(text)"
+                }
+                say("== \(name), round \(round)\n   arrived: \(arrived)\n   no stream or connection for keys: \(ignored)\n   " + said.joined(separator: "\n   "))
+            }
+        }
+    }
+
     /// A first picture, with the modes given before its end.
     private func screen(_ modes: String = "") -> Data { Data("\u{18}\u{1b}[!p\(modes)\u{1b}[?9001l".utf8) }
 

@@ -392,7 +392,7 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
     private var nextChannel: UInt32 = 1
     private(set) var eventsChannel: UInt32?
     private var eventsChannels: Set<UInt32> = []
-    private var seq: UInt64 = 0
+    var seq: UInt64 = 0
     var holdsEvents = false
     private var withheldEvents: [Data] = []
 
