@@ -34,6 +34,8 @@ extension CrewLauncher {
         private var launchVersion: String??
         /// A restart resumes without a fallback: it never starts a new conversation (`restartAgent`).
         var restarting = false
+        /// The role is the hub of roles on machines: it is not exited while a Revoke runs.
+        var restartsHub = false
 
         init(manifest: CrewManifest, root: String, crew: String, place: String, space: String, connection: CoreConnection,
              hc: String, session: String, tools: Tools, commonDirectory: String, cancellation: ProcessCancellation?) {
@@ -52,7 +54,11 @@ extension CrewLauncher {
 
         // MARK: Checks before anything changes
 
-        func checkCancelled() throws { if cancellation?.isCancelled == true { throw CancellationError() } }
+        /// Every wait of a start asks this. One of a crew with a role on a machine also ends when a Revoke runs, which ends the hub under it.
+        func checkCancelled() throws {
+            if cancellation?.isCancelled == true { throw CancellationError() }
+            try checkNoRevoke()
+        }
 
         /// `herdr::execute`'s first loop: every file a start writes and every worktree it makes is
         /// checked before the first change, so a refusal leaves nothing half done.
@@ -154,17 +160,39 @@ extension CrewLauncher {
                                                                   readable: readable, remoteRoles: placed))
                     }
                 case .startAgent(let args, let name, let pane, let prompt, let message):
-                    try startAgent(name: name, pane: try address(of: pane), prompt: prompt, args: args, message: message)
+                    try typing(to: name, in: pane) { try startAgent(name: name, pane: $0, prompt: prompt, args: args, message: message) }
                 case .resumeAgent(let args, let name, let pane, let prompt, let session):
                     if restarting {
                         try restartAgent(name: name, pane: try address(of: pane), prompt: prompt, args: args, session: session)
                     } else {
-                        try resumeAgent(name: name, pane: try address(of: pane), prompt: prompt, args: args, session: session)
+                        try typing(to: name, in: pane) { try resumeAgent(name: name, pane: $0, prompt: prompt, args: args, session: session) }
                     }
                 case .writeSchema(let path): try write(path, CrewBoardSchema.generate(CrewBoardSchema.Input(manifest)))
                 case .seedStatus(let path): try write(path, CrewBoardSchema.seed(writer: manifest.board.writer, now: tools.now()))
                 }
             }
+        }
+
+        /// Types to `name` in `pane`. One on a machine that was there may be getting a message, whose send let the project's lock go: the role is then
+        /// left alone (`CrewSendLock`). Nobody waits for a role's lock while holding the project's.
+        private func typing(to name: String, in pane: CrewPlanPane, _ body: (String) throws -> Void) throws {
+            let address = try address(of: pane)
+            guard case .existing = pane, isRemote(name) else { return try body(address) }
+            guard let lock = sendLock(of: name) else { return }
+            defer { lock.release() }
+            try body(address)
+        }
+
+        /// The lock of the messages to `role`, without waiting. Nil gives the role up: a message is on its way, or nothing says whether one is.
+        fileprivate func sendLock(of role: String) -> CrewSendLock? {
+            let why: String
+            do { return try CrewSendLock(commonDirectory: commonDirectory, role: role, wait: 0) } catch CrewSaveError.busy {
+                why = "a message to it is still being sent"
+            } catch { why = "whether a message to it is being sent is not known (\(Self.describe(error)))" }
+            remote.abandoned.insert(role)
+            remote.toPlace.removeAll { $0 == role }
+            warnings.append("\(role): left alone: \(why); press Bring Up again later")
+            return nil
         }
 
         /// The terminal in which the plan starts or resumes `name`: the one made for it, or the one it already has.
@@ -572,6 +600,7 @@ extension CrewLauncher {
             if let outcome = said(verdict) { return outcome }
             guard case .ready(let sendIf) = verdict else { return .leftAlone("not ready") }
             try checkCancelled()
+            if restartsHub, CrewRevokeLock.isTaken(in: commonDirectory) { return .leftAlone("a Revoke is running") }
             var parameters: [String: Any] = ["terminal": pane, "text": CrewRestart.exitText]
             if let sendIf { parameters["if"] = sendIf }
             do {
@@ -976,6 +1005,7 @@ extension CrewLauncher.Run {
     /// person can edit the file. Nothing is asked once no role of a machine is left among them: what is made follows the plan, as if edited after it.
     func checkPlacements(of roles: [String]) throws {
         guard roles.contains(where: isRemote) else { return }
+        try checkNoRevoke()
         let held: CrewHosts
         switch CrewHostsStore.load(path: CrewBoardPath.join(commonDirectory, CrewHosts.file)) {
         case .hosts(let hosts): held = hosts
@@ -988,6 +1018,14 @@ extension CrewLauncher.Run {
         }
     }
 
+    /// Stops the start while a Revoke runs (`CrewRevokeLock`). It looks and then acts, so a hub can still be made just after: the Revoke looks again
+    /// once this start is over. A crew with no role on a machine does not look at the file. A restart looks
+    /// once, before `/exit` (`exitClaude`): after it the lead would only be left stopped.
+    func checkNoRevoke() throws {
+        guard !restarting, !remote.hosts.isEmpty, CrewRevokeLock.isTaken(in: commonDirectory) else { return }
+        throw CrewLauncher.Failure(CrewRevokeLock.stopped)
+    }
+
     /// Ends a remote role's terminal whose hub is gone, so that the same plan makes it again: what runs there is read again first
     /// (it must be what the plan read, and idle, with nothing typed in its prompt), then it is killed and its record removed. Anything
     /// that is not so gives the role up, with its reason, and the role stays where it was.
@@ -998,6 +1036,8 @@ extension CrewLauncher.Run {
             remote.toPlace.removeAll { $0 == role }
             warnings.append("\(role): left alone: \(why); Bring Up replaces it when it is safe")
         }
+        guard let lock = sendLock(of: role) else { return }
+        defer { lock.release() }
         let now: CrewPlanTerminal
         do { now = try connection.call("terminal.get", ["terminal": address], as: CrewPlanTerminal.self) } catch {
             return giveUp("it could not be read again (\(Self.describe(error)))")
@@ -1111,6 +1151,8 @@ extension CrewLauncher.Run {
         // The mark next: a machine is given access by this run, so the hub is known to have granted it even if the run fails
         // half way, and without the mark no run is sent.
         let core = try markHub(hubAddress, before: label, on: machine)
+        // The last moment: this run is what gives the machine access.
+        try checkNoRevoke()
         let instance = tools.hex(8)
         let terminal = CrewRemoteLaunch.Terminal(machine: machine, hub: hubAddress, root: cwd, instance: instance, hubCore: core,
                                                  server: remote.server, session: session,

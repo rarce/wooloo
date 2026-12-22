@@ -119,6 +119,7 @@ extension CrewLauncher {
                       space: CrewPlanner.woolooSpace(own, wanted: space), connection: connection, hc: hc, session: session,
                       tools: tools, commonDirectory: commonDirectory, cancellation: cancellation)
         run.restarting = true
+        run.restartsHub = hubRemote != nil
         run.launcher = try installCLI(crewCLI, runtimeRoot: runtimeRoot).path
         run.skillInstalled = CrewPlanInputs.skillInstalled(root: root, host: tools.host)
         run.claude = environment.claude

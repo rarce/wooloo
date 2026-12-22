@@ -222,4 +222,73 @@ final class CrewHostsStoreTests: XCTestCase {
         XCTAssertThrowsError(try CrewHostsStore.update(commonDirectory: directory, place("dev", on: "bad name")))
         XCTAssertNoThrow(try CrewProjectLock(commonDirectory: directory, wait: 0.3))
     }
+
+    // MARK: The lock of a Revoke
+
+    func testTheLockOfARevokeIsSeenWhileItIsHeldAndLookingMakesNoFile() throws {
+        let directory = try common(), path = directory + "/" + CrewRevokeLock.fileName
+        XCTAssertFalse(CrewRevokeLock.isTaken(in: directory))
+        XCTAssertEqual(try names(directory), [])
+        let lock = try XCTUnwrap(CrewRevokeLock.take(in: directory))
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int, 0o600)
+        XCTAssertTrue(CrewRevokeLock.isTaken(in: directory))
+        XCTAssertTrue(CrewRevokeLock.isTaken(in: directory), "looking takes it from nobody")
+        XCTAssertNil(CrewRevokeLock.take(in: directory), "another Revoke goes on without it")
+        lock.release()
+        XCTAssertFalse(CrewRevokeLock.isTaken(in: directory), "the file stays, and says nothing")
+        XCTAssertNotNil(CrewRevokeLock.take(in: directory))
+    }
+
+    func testALinkInThePlaceOfTheLockOfARevokeIsNotFollowedAndStopsNoStart() throws {
+        let directory = try common(), elsewhere = try common() + "/target"
+        try FileManager.default.createSymbolicLink(atPath: directory + "/" + CrewRevokeLock.fileName, withDestinationPath: elsewhere)
+        XCTAssertNil(CrewRevokeLock.take(in: directory))
+        XCTAssertFalse(CrewRevokeLock.isTaken(in: directory))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: elsewhere))
+    }
+
+    // MARK: The hub's role, from a closed terminal
+
+    /// What a closed terminal says is its crew and the folder core started it in: the hosts file then says whether that role was the hub.
+    func testTheHubRoleOfAClosedTerminalComesFromItsOwnProjectsFiles() throws {
+        let repo = try common(), worktree = try common() + "/dev", git = CrewRoot.processGit
+        _ = try git(repo, ["init", "-q"])
+        _ = try git(repo, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "one"])
+        _ = try git(repo, ["worktree", "add", "-q", "--detach", worktree])
+        try FileManager.default.createDirectory(atPath: repo + "/.herdr", withIntermediateDirectories: true)
+        let manifest = "version = 1\nstart_message = \"Hello.\"\n\n[workspace]\nlabel = \"wt\"\n\n[board]\ntab = \"wt-status\"\nwriter = \"lead\"\n"
+            + ["lead", "two", "dev"].map { "\n[[roles]]\nname = \"\($0)\"\nprompt = \"\($0).\"\n" }.joined()
+        try manifest.write(toFile: repo + "/" + CrewManifest.file, atomically: true, encoding: .utf8)
+        let crew = CrewRoot.crewID(root: repo), file = repo + "/.git/" + CrewHosts.file
+        func role(_ directory: String, crew id: String? = nil) -> String? {
+            CrewPlanner.hubRoleOfPlacedCrew(id ?? crew, startedIn: directory)
+        }
+        XCTAssertNil(role(repo), "no role on a machine: nothing to look for")
+
+        try CrewHosts().placing(role: "dev", on: "build-box", root: "/home/ci/wooloo").encode().write(toFile: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(role(repo), "lead", "the board's writer")
+        XCTAssertEqual(role(repo + "/.herdr"), "lead")
+        XCTAssertEqual(role(worktree), "lead", "a role with a checkout of its own")
+        XCTAssertNil(role(repo, crew: "crew-9999"), "another project's terminal, started here")
+        XCTAssertEqual(role(repo + "/gone/since"), "lead", "a folder that was removed is still one of the project's")
+        for elsewhere in ["/", "relative", "", repo + "-other", repo + "/../nowhere"] { XCTAssertNil(role(elsewhere), elsewhere) }
+        // A worktree whose files say where the rest is in a relative way, as Git can write them, and one that says nothing usable.
+        let own = try String(contentsOfFile: worktree + "/.git", encoding: .utf8)
+        let name = try XCTUnwrap(own.split(separator: "/").last).trimmingCharacters(in: .whitespacesAndNewlines)
+        try FileManager.default.createDirectory(atPath: repo + "/inside", withIntermediateDirectories: true)
+        try "gitdir: ../.git/worktrees/\(name)\n".write(toFile: repo + "/inside/.git", atomically: true, encoding: .utf8)
+        XCTAssertEqual(role(repo + "/inside"), "lead")
+        for text in ["", "nonsense", "gitdir: /gone", "gitdir:"] {
+            try text.write(toFile: repo + "/inside/.git", atomically: true, encoding: .utf8)
+            XCTAssertNil(role(repo + "/inside"), text)
+        }
+
+        try CrewHosts(hub: "two").placing(role: "dev", on: "build-box", root: "/home/ci/wooloo").encode().write(toFile: file, atomically: true, encoding: .utf8)
+        XCTAssertEqual(role(repo), "two")
+        try "{".write(toFile: file, atomically: true, encoding: .utf8)
+        XCTAssertNil(role(repo), "a file that cannot be read says nothing")
+        try CrewHosts().placing(role: "dev", on: "build-box", root: "/home/ci/wooloo").encode().write(toFile: file, atomically: true, encoding: .utf8)
+        try "nonsense".write(toFile: repo + "/" + CrewManifest.file, atomically: true, encoding: .utf8)
+        XCTAssertNil(role(repo), "nor does a manifest")
+    }
 }

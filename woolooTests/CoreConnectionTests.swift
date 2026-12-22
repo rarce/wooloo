@@ -341,10 +341,11 @@ final class CoreConnectionTests: XCTestCase {
 
     private func backend(_ core: FakeCore, layoutStore: CoreLayoutStore = .wooloo,
                          now: @escaping @Sendable () -> Date = { Date() },
-                         folders: CoreFolders = present) -> CoreSessionBackend {
+                         folders: CoreFolders = present,
+                         crewHubRole: @escaping @Sendable (String, String) -> String? = { _, _ in nil }) -> CoreSessionBackend {
         CoreSessionBackend(target: .local(hc: "/usr/local/bin/hc", session: "wooloo-ui-test"),
                            layoutStore: { layoutStore },
-                           makeTransport: { _ in core.connect() }, now: now, folders: folders)
+                           makeTransport: { _ in core.connect() }, now: now, folders: folders, crewHubRole: crewHubRole)
     }
 
     /// This Mac's folders, except that the made-up paths the tests use count as there.
@@ -950,6 +951,49 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(core.callsTo("terminal.list").count, 0, "a terminal of no crew costs nothing")
         try backend(core).perform(.closePane(paneID: "t1"))
         XCTAssertEqual(core.callsTo("terminal.rm").count, 0, "a crafted label of another crew does not make it a hub")
+    }
+
+    /// The mark can be taken off by typing in the hub, and the machine can be away or say that its hub is another: then the hosts file tells.
+    func testClosingAHubWithoutTheMarkIsFoundByTheHostsFile() throws {
+        let away: [CoreTerminal] = []
+        let lying = [CoreTerminal(address: "box/t5", labels: ["crew.project": "c1", "crew.hub": "t9", "crew.hub.core": "n1"])]
+        for (what, machines) in [("not connected", away), ("naming another hub", lying)] {
+            let core = hubCore([
+                CoreTerminal(address: "t1", cwd: "/p", labels: ["crew.project": "c1", "crew.tab": "lead", "crew.core": "n1"]),
+                CoreTerminal(address: "t2", cwd: "/p", labels: ["crew.project": "c1", "crew.tab": "dev", "crew.core": "n1"]),
+                CoreTerminal(address: "t3", cwd: "/q", labels: ["crew.project": "c2", "crew.tab": "lead", "crew.core": "n1"])] + machines)
+            let backend = backend(core, crewHubRole: { crew, directory in crew == "c1" && directory == "/p" ? "lead" : nil })
+            func removed() -> [String] { core.callsTo("terminal.rm").compactMap { $0.params["terminal"] as? String } }
+            try backend.perform(.closePane(paneID: "t2"))
+            try backend.perform(.closePane(paneID: "t3"))
+            XCTAssertEqual(removed(), [], "\(what): another role, and another project")
+            try backend.perform(.closePane(paneID: "t1"))
+            XCTAssertEqual(removed(), ["t1"], what)
+        }
+    }
+
+    /// The same with the project's own files. A tab closes without starting a process, which could wait long on a disk that does not answer.
+    func testClosingATabOfACrewLooksForTheHostsFileAndRunsNoProcess() throws {
+        let made = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("wooloo-close-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: made.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: made) }
+        let root = try XCTUnwrap(realpath(made.path, nil).map { String(cString: $0) }), crew = CrewRoot.crewID(root: root)
+        for placed in [false, true] {
+            if placed {
+                try CrewHosts(hub: "lead").placing(role: "dev", on: "box", root: "/srv/p").encode()
+                    .write(toFile: root + "/.git/" + CrewHosts.file, atomically: true, encoding: .utf8)
+            }
+            let core = hubCore([CoreTerminal(address: "t1", cwd: root, labels: ["crew.project": crew, "crew.tab": "lead", "crew.core": "n1"]),
+                                CoreTerminal(address: "t2", cwd: root, labels: ["crew.project": crew, "crew.tab": "dev2", "crew.core": "n1"])])
+            let backend = CoreSessionBackend(target: .local(hc: "/usr/local/bin/hc", session: "wooloo-ui-test"), layoutStore: { .wooloo },
+                                             makeTransport: { _ in core.connect() })
+            let (_, processes) = try WorkspaceProcessLog.collect {
+                try backend.perform(.closePane(paneID: "t2"))
+                try backend.perform(.closePane(paneID: "t1"))
+            }
+            XCTAssertEqual(processes.map(\.label), [])
+            XCTAssertEqual(core.callsTo("terminal.rm").compactMap { $0.params["terminal"] as? String }, placed ? ["t1"] : [])
+        }
     }
 
     func testAHubRecordThatCannotBeRemovedIsSaidAfterTheCloseAndDoesNotUndoIt() throws {

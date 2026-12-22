@@ -1365,6 +1365,7 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
 
     func testAnUnreadableHostsFileIsSaidAndDoesNotSilenceTheRolesOfThisMac() throws {
         let why = "wooloo-crew-hosts.json cannot be read, so wooloo doesn't know which roles run on other machines"
+        XCTAssertTrue(CrewHostsStore.Unreadable().localizedDescription.hasPrefix(why + ". "), "the app and the helper say the same")
         let ask = "Ask the person to fix the file; don't move it aside"
         for text in ["{", "", "[]"] {
             startOver()
