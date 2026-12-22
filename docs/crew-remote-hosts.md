@@ -617,6 +617,8 @@ between the two runs, and by more between earlier ones: it is run noise).
 
 ### Pending on the Mac (not shown by the fake or by Linux), checked with phase 2
 
+**[crew-remote-mac-check.md](crew-remote-mac-check.md) is the guide for a person to do the first three of these**, before the picker of phase 5: a real Claude at both ends, the conversation after the access is cut, and a restart of the core.
+
 These need a real Claude Code on a Mac with the bundled runtime, in an isolated session
 (`herdr --session wooloo-remote-test`), and a machine added with `hc machine add` to a second host or a second user
 (`--via ssh localhost` or `sudo -u`):

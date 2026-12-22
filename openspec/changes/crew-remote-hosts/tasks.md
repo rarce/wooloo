@@ -126,6 +126,27 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
 
 ## 5. Board and UI
 
+**Order (accepted 2026-12-22).** A person can see and cut a machine's access before the app lets them give it, so the picker comes after the roster, the placement model and the Revoke button.
+
+| PR | What | Tasks | After |
+|---|---|---|---|
+| 0 | `CrewRosterPanel` in its own file, no change in behavior | – | |
+| 1 | The roster: where a role runs and whether it reaches the lead | 5.2, 5.4 | 0 |
+| 2 | Placing, moving and taking off a role: the model, no UI | 5.3 | 4.1g |
+| 3 | The board reads a role's memory on its machine | 5.1 | |
+| 4 | The Revoke button, and the consent when a crew starts | 5.3, 5.5 | 4.1g |
+| 5 | The machine picker | 5.3, 5.8 | 1, 2, 4, and the Mac checks |
+| 6 | Restarting a role on a machine | 5.7 | 1 |
+
+**Decided:**
+- *The Revoke button does not depend on a plan.* It is offered when the hosts file places a role or the hub is marked. A start notes the hub's address and `created_ms` in Application Support, by crew and core; that note is used **only when core's list can't be read**, never against what the list says. Without a note, or with a wrong one, the text gives the `hc` commands. `CrewLauncher.revoke` gets a `reconnect` closure.
+- *A move asks the old machine first (T2) and starts a new conversation with a new id*, and says so before saving, since the transcript stays on the old machine. It also says that the old machine keeps its access until a Revoke.
+- *The old machine doesn't answer:* the model gives that back as a result of its own and nothing is moved. **Open, for the user:** whether the person may then move it anyway.
+- *5.5 is only the text*, in the picker and in the Revoke sheet: wooloo has no screen that removes a machine from core.
+- *The first release does not wait for PR 3:* until then the board says that it can't read that role's memory yet.
+- *Before PR 5:* `CrewMachines.inputLine` tells a failed process list from an empty one, and the checks of `docs/crew-remote-mac-check.md` have passed on a Mac.
+- *The board's reads* (tried on 0.1.23): `file.read` with a hung machine takes 30 s to fail, so it needs a short limit and its own connection.
+
 - [ ] 5.1 Read a remote role's memory with `file.read on:<machine>`; mark machine and read time; show the last
   read when the machine is down.
 - [ ] 5.2 Machine badge and states ("cannot reach the hub", "machine unreachable") in the Crew tab and roster;
