@@ -93,11 +93,6 @@ enum CrewMachines {
         var claude: Bool
     }
 
-    /// `hc` with `words`, between backquotes, for a person to run in a terminal of this Mac. Every text that gives such a command makes it here: it
-    /// names the core's session, and drops the socket that would win over it. In a Terminal window `hc` alone reaches the default core, where the
-    /// same address may be another terminal. `env` makes it the same line in any shell.
-    static func advised(_ words: String, session: String) -> String { "`env -u HC_SOCKET HC_SESSION=\(CrewPlanner.shellWord(session)) hc \(words)`" }
-
     /// `script` for the machine's shell as `/bin/sh -c`: `machine.exec` runs a `line` through the account's login shell, which
     /// may be fish or nushell, and the scripts below are POSIX.
     static func posix(_ script: String) -> String { "/bin/sh -c " + quote(script) }
