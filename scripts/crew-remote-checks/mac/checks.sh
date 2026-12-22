@@ -147,6 +147,10 @@ machines() {
     for name in build-box studio; do
         H machine add --name "$name" --session "$(session_of "$name")" --via "'$T/line' $name" || { stop_here "$name could not be added."; return 1; }
     done
+    # To wooloo a machine is the id of its core. With one id for both, a move from one to the other would only be a new name.
+    H machine ls --json | python3 -c 'import json, sys
+ids = [m.get("id") for m in json.load(sys.stdin)["machines"] if m["name"] in ("build-box", "studio")]
+sys.exit(0 if len(ids) == 2 and all(ids) and ids[0] != ids[1] else 1)' || { stop_here "build-box and studio have to be two cores with two ids, and they are not."; return 1; }
     H machine ls
 }
 folders() { onbox "cd $THERE && for i in build-box studio; do echo \"\$i:  \$PWD/\$i\"; done"; }

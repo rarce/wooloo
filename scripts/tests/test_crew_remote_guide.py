@@ -26,7 +26,7 @@ printf '%s|%s|%s|%s|%s\\n' "${AT:-here}" "${0##*/}" "${HC_SESSION-}" "${HC_SOCKE
 HC = NOTE + """[ -z "${CORE_FAILS-}" ] || exit 1
 case "$*" in
 *"--label crew.remote=1"*) printf '{"terminals":[%s]}' "$ACCESS";;
-*"machine ls --json"*) echo '{"machines":[{"name":"build-box"},{"name":"old-box"}]}';;
+*"machine ls --json"*) printf '{"machines":[{"name":"build-box","id":"one"},{"name":"studio","id":"%s"},{"name":"old-box"}]}' "${STUDIO:-two}";;
 *"ls --all --json"*) echo '{"terminals":[{"address":"t7"},{"address":"build-box/t8"}]}';;
 *"--json get"*) echo '{"parent":"me/t1"}';;
 esac
@@ -120,6 +120,13 @@ class GuideTests(unittest.TestCase):
                     elif program == "defaults":
                         self.assertIn(" dev.wooloo.crew-check", words)
                 self.assertIn(("box", "hc", "wooloo-crew-1", "", "send me/t1 it's $HOME"), calls)
+
+    def test_two_names_of_one_core_are_refused(self):
+        for shell in SHELLS:
+            with self.subTest(shell=shell[0]):
+                self.prepared(shell)
+                self.assertNotIn("STOP", self.paste(shell, "machines")[1])
+                self.assertRegex(self.paste(shell, "machines", STUDIO="one")[1], "STOP: .*two ids")
 
     def test_the_cleanup_removes_what_was_made_and_only_that(self):
         for shell in SHELLS:

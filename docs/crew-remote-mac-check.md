@@ -18,7 +18,9 @@ What the automated tests can't show of the crew's roles on other machines (#440)
 
 ## Preparation
 
-You need a Mac with Xcode 26, herdr-core 0.1.23 (`hc --version`) and Claude Code signed in; and **another machine**, macOS or Linux, that you reach with `ssh` without typing a password, with Git and Claude Code, signed in. One is enough: herdr-core gets it twice, as `build-box` and as `studio`, with a session and a folder for each.
+You need a Mac with Xcode 26, herdr-core 0.1.23 (`hc --version`) and Claude Code signed in; and **another machine**, macOS or Linux, that you reach with `ssh` without typing a password, with Git and Claude Code, signed in. One is enough: herdr-core gets it twice, as `build-box` and as `studio`.
+
+**They are two machines to wooloo, not two names of one.** Each is a herdr-core of its own there, in its own session, with its own id and folder, and wooloo tells machines apart by that id. So a move from one to the other is a real move; `machines` stops if the ids are the same. What two cores on one computer can't show is a move between two computers: Claude's conversations are in the same `~/.claude` for both.
 
 - [ ] **P1.** From your checkout of wooloo, with the commit that the pull request names under **Commit to check** after `C=`:
 
@@ -52,7 +54,7 @@ The core has no machines yet. Compare with your usual wooloo when in doubt.
 - [ ] **1.1** (6.3) **AGENTS → Crew → ⋯ → Start Crew…** See: the plan of three roles, with nothing about machines or access, and no empty space where it would be. Start it. Three tabs, one Claude in each.
 - [ ] **1.2** (6.3) Look at the Crew tab and its "⋯" menu. See: no machine under any role, and no **Revoke Machine Access…**. In **Manage Crew…**, no role has a **Machine** page.
 - [ ] **1.3** (6.3) Tell `lead`: "Ask dev for the word PLUM, and tell me what wooloo-crew printed and what dev answered." See: the message once in `dev`'s tab, the answer in `lead`'s, and a report of the send that says nothing of machines. Then `ls ~/wooloo-crew-check/crew-check-project/.git/ | grep hosts` prints nothing.
-- [ ] **1.4** `machines`. If the other machine has no `hc`, it offers to copy it. See: `build-box` and `studio`, both connected. Then `folders` prints the folder of each, which the next steps ask for.
+- [ ] **1.4** `machines`. If the other machine has no `hc`, it offers to copy it. See: `build-box` and `studio`, both connected, each with an `id` of its own. Then `folders` prints the folder of each, which the next steps ask for.
 
 ## 2. The picker
 
