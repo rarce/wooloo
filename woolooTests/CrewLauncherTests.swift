@@ -3340,6 +3340,45 @@ extension CrewLauncherTests {
         }
     }
 
+    /// Taken out of the crew while it runs on its machine, with a Bring Up meanwhile, and added again: the save looks at the roles that the crew had, so
+    /// only the plan can notice the old terminal.
+    func testARoleThatIsAddedAgainWhileItsOldTerminalRunsIsNotStartedASecondTime() throws {
+        for place in ["this Mac", "the same machine", "another machine"] {
+            for sameRecord in [true, false] {
+                let what = "\(place), the same record \(sameRecord)"
+                let h = try remoteStarted()
+                h.core.update { $0.machines.append(["name": "other-box", "state": "connected", "version": "0.1.23"]) }
+                h.screen("fx-dev", Self.emptyPrompt)
+                let manifest = h.root + "/.herdr/crew.toml", sessions = h.common + "/" + CrewPlanSessions.file
+                let text = try String(contentsOfFile: manifest, encoding: .utf8)
+                let role = try XCTUnwrap(text.range(of: "[[roles]]", options: .backwards))
+                XCTAssertTrue(text[role.lowerBound...].contains("name = \"fx-dev\""))
+                try String(text[..<role.lowerBound]).write(toFile: manifest, atomically: true, encoding: .utf8)
+                edit(h, to: nil)
+                let without = try planAgain(h)
+                XCTAssertEqual(without.actions.map(\.role), ["fx-lead"], what)
+                _ = try startRemote(h, without)
+                XCTAssertTrue(try String(contentsOfFile: sessions, encoding: .utf8).contains("fx-dev"), "the record of its conversation stays")
+                if !sameRecord { try FileManager.default.removeItem(atPath: sessions) }
+
+                try text.write(toFile: manifest, atomically: true, encoding: .utf8)
+                let machine = place == "this Mac" ? nil : place == "the same machine" ? "build-box" : "other-box"
+                if let machine { edit(h, to: try CrewHosts().placing(role: "fx-dev", on: machine, root: "/home/ci/wooloo").encode()) }
+                let plan = try planAgain(h)
+                let seen = "build-box has a terminal that says it is fx-dev (build-box/t2)"
+                let action = machine == "build-box" ? "running" : sameRecord ? "skip" : "create"
+                XCTAssertEqual(plan.actions.map(\.action), ["running", action], what)
+                XCTAssertEqual(plan.warnings.filter { $0.hasPrefix(seen + " with the conversation") }.count, action == "skip" ? 1 : 0, "\(what): \(plan.warnings)")
+                XCTAssertEqual(plan.warnings.filter { $0.hasPrefix(seen + ", and") }.count, action == "create" ? 1 : 0, "\(what): \(plan.warnings)")
+                _ = try startRemote(h, plan)
+                let live = h.terminals().filter { $0.labels["crew.tab"] == "fx-dev" && $0.state == "live" }
+                XCTAssertEqual(live.first?.address, "build-box/t2", what)
+                XCTAssertEqual(live.dropFirst().map { CrewPlanner.machine(of: $0.address) }, action == "create" ? [machine] : [], what)
+                XCTAssertEqual(Set(live.map { $0.labels["crew.session"] }).count, live.count, "\(what): no conversation is open twice")
+            }
+        }
+    }
+
     /// The conversation is what would be opened twice, whichever core the terminal names. A new one is the way out that needs nothing of the machine.
     func testARoleOfAnotherCoreThatNoFilePlacesKeepsItsConversationAndANewOneStarts() throws {
         let h = try remoteStarted()
