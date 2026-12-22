@@ -63,6 +63,7 @@ final class CrewRevokeModelTests: XCTestCase {
         let model = model(), box = Box(), done = try reply([]), role = CrewLauncher.Revocation.Role(role: "dev", machine: "box", address: "box/t2", session: "x")
         var whole = CrewLauncher.Revocation(ends: ends(["t1", "t9"]), says: [])
         whole.replaceIfIdle = [role]
+        whole.lead = "create"
         let first = CrewLauncher.Revocation(ends: ends(["t1"]), says: []), later = whole
         let work = CrewRevokeModel.Work(look: { $0 ? later : first }, revoke: { confirmed, expected, _, _, _ in
             box.asked.confirmed.append(confirmed)
@@ -77,6 +78,26 @@ final class CrewRevokeModelTests: XCTestCase {
         XCTAssertEqual(box.asked.confirmed, [later.ends.confirmation])
         XCTAssertEqual(box.asked.expected, [[role]])
         XCTAssertEqual(model.phase, .done(.init(lines: ["Revoked."], failed: false)))
+    }
+
+    /// The sheet says then that it can't tell what happens afterwards, so the result can't say that something else was confirmed.
+    func testWithoutAPlanNothingWasConfirmedOfWhatIsReplaced() async throws {
+        let first = CrewLauncher.Revocation(ends: ends(["t1"]), says: []), done = try reply([])
+        for fails in [true, false] {
+            let model = model(), box = Box()
+            let work = CrewRevokeModel.Work(look: { asks in
+                if asks, fails { throw CoreProtocolError.closed }
+                return first
+            }, revoke: { _, expected, _, _, _ in
+                box.asked.expected.append(expected)
+                return done
+            })
+            await model.look(work)
+            XCTAssertTrue(model.isComplete)
+            await model.revoke(first.ends, work)
+            XCTAssertEqual(box.asked.expected.count, 1)
+            XCTAssertNil(box.asked.expected.first ?? [], fails ? "the plan failed" : "there was no plan")
+        }
     }
 
     func testMachinesThatCannotBeAskedStopNothing() async {

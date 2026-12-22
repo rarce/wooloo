@@ -7,7 +7,7 @@ final class CrewRevokeModel: ObservableObject {
     /// What a Revoke does, replaced in tests.
     struct Work {
         var look: @MainActor (_ asksMachines: Bool) async throws -> CrewLauncher.Revocation
-        /// `expected` is nil when the machines had not answered.
+        /// `expected` is nil when nothing was shown of what is replaced: the machines had not answered, or no plan could be made.
         var revoke: @MainActor (_ confirmed: String, _ expected: [CrewLauncher.Revocation.Role]?, _ startsAgain: Bool, ProcessCancellation,
                                 _ progress: @escaping @Sendable (String) -> Void) async throws -> CrewReply
     }
@@ -75,7 +75,7 @@ final class CrewRevokeModel: ObservableObject {
         announce("Revoking machine access.")
         let outcome: Outcome
         do {
-            let reply = try await work.revoke(shown.confirmation, isComplete ? revocation.replaceIfIdle : nil, startsAgain, cancellation) { said in
+            let reply = try await work.revoke(shown.confirmation, isComplete && revocation.lead != nil ? revocation.replaceIfIdle : nil, startsAgain, cancellation) { said in
                 Task { @MainActor [weak self] in self?.progress(said) }
             }
             outcome = Outcome(lines: reply.warnings.isEmpty ? ["Revoked."] : reply.warnings, failed: false)
