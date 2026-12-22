@@ -437,6 +437,8 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
         }
     }
 
+    var isClosed: Bool { lock.withLock { closed } }
+
     func close() {
         lock.withLock { closed = true }
         available.signal()

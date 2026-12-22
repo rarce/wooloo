@@ -1087,11 +1087,18 @@ private struct DestinationContentView: View {
         }
     }
 
+    /// What became of typed text; it also shows while there is no live terminal.
+    @ViewBuilder
+    private var terminalInputError: some View {
+        if let error = herdr.inputError { Text(error).padding(8).background(theme.contentBackground) }
+    }
+
     /// The main panel showing the selected terminal tab.
     @ViewBuilder
     private var terminalsPanel: some View {
         if !herdr.isConnected {
             connectionState
+                .overlay(alignment: .bottomLeading) { terminalInputError }
         } else if herdr.showsLiveSurface {
             GeometryReader { geometry in
                 TerminalPaneView(
@@ -1122,7 +1129,7 @@ private struct DestinationContentView: View {
                 )
             }
             .overlay(alignment: .bottomLeading) {
-                if let error = herdr.inputError { Text(error).padding(8).background(theme.contentBackground) }
+                terminalInputError
             }
             .overlay(alignment: .topTrailing) {
                 if herdr.hasTerminalFindTarget {
@@ -1149,8 +1156,10 @@ private struct DestinationContentView: View {
                     }
                 }
             }
+            .overlay(alignment: .bottomLeading) { terminalInputError }
         } else if let pane = selectedPanes.first {
             terminalPane(pane)
+                .overlay(alignment: .bottomLeading) { terminalInputError }
         } else if herdr.backendKind == .core, herdr.session?.panes.isEmpty == true {
             ContentUnavailableView {
                 Label("No running terminals", systemImage: "terminal")
