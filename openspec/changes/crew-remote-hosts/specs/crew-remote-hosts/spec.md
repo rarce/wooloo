@@ -218,8 +218,24 @@ that access.
 - **THEN** wooloo removes the terminal's record once the close is answered (also with the machine offline), together with the other finished records of the hub's role that may have granted access, so the machine can no longer read, get or send to them; any other tab, and a crew with no remote role, close as before.
 
 #### Scenario: Revoke replaces the hub and relaunches the remote roles
-- **WHEN** the user confirms Revoke (the confirmation carries what the plan showed: the records to remove, the roles to replace and the conversations to resume)
-- **THEN** wooloo kills the hub's terminal, removes its record and every other record that may have granted a machine access (an earlier lead, a replaced hub), starts a new lead terminal with its conversation resumed, and replaces each idle declared remote role with a new terminal that resumes its conversation and names the new hub as caller, so a machine that was removed has no grant left; a role that is working or has a draft never blocks it and stays on the dead hub with its reason, which the confirmation shows; nothing is touched if the hub's terminal is missing, a declared machine's consent was not accepted, or the confirmation is not the one shown.
+- **WHEN** the user confirms Revoke (the confirmation carries what ends: the hub's terminals and the records to remove, known without asking a machine)
+- **THEN** wooloo kills the hub's terminal, removes its record and every other record that may have granted a machine access (an earlier lead, a replaced hub), starts a new lead terminal with its conversation resumed, and replaces each idle declared remote role with a new terminal that resumes its conversation and names the new hub as caller, so a machine that was removed has no grant left; a role that is working or has a draft never blocks it and stays on the dead hub with its reason, which the reply says; nothing is touched without a confirmation, or with one that names nothing to end or is of another crew or core.
+
+#### Scenario: Nothing that a machine does delays or refuses a Revoke
+- **WHEN** the user confirms Revoke while a machine hangs, after a terminal on it was relabelled, or after the hosts file, the manifest, the consents or the Claude options changed or can no longer be read
+- **THEN** wooloo ends the confirmed hub before it asks anything of a machine and before it waits for another command, and a file, a consent or an option stops only the start of the crew that follows, with the reason.
+
+#### Scenario: Nothing typed in the hub delays a confirmed Revoke
+- **WHEN** the user confirms Revoke while Git does not answer, the project's files cannot be read, or core's list of terminals is larger than a connection takes
+- **THEN** wooloo ends the confirmed hubs by their addresses before it runs Git, reads a file or asks for the list, within 5 seconds also when core's answers about them cannot be read, and does not say "Revoked" until it has read what else gives access: it says what was ended and what it could not check.
+
+#### Scenario: The list cannot be read before anything is confirmed
+- **WHEN** core's list of terminals cannot be read for the preview of a Revoke
+- **THEN** wooloo ends nothing, says that the machines can still reach the hub, and names the `hc` commands that end the access.
+
+#### Scenario: A command was running when the hub was revoked
+- **WHEN** another command holds the project's lock while the Revoke ends the hub
+- **THEN** wooloo looks again once it has the lock, ends a hub that was made meanwhile, and only then says that it is revoked; if the lock does not come free, or the user cancels, it says that the hub was ended, that access may have been given again, and to revoke again.
 
 #### Scenario: A removed machine is named
 - **WHEN** a terminal of the crew runs on a machine that is not in the local state, was launched by the hub and can be seen

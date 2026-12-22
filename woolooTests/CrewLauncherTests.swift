@@ -3465,7 +3465,7 @@ extension CrewLauncherTests {
             let revocation = try revocation(h)
             XCTAssertEqual(revocation.hubs, [hub], what)
             edit(h, to: "{\"format\":")
-            XCTAssertThrowsError(try revoke(h, confirmed: revocation.fingerprint), what) {
+            XCTAssertThrowsError(try revoke(h, confirmed: revocation.ends.confirmation), what) {
                 XCTAssertTrue($0.localizedDescription.hasPrefix("Revoked \(hub): "), "\(what): \($0.localizedDescription)")
             }
             XCTAssertNil(h.terminals().first { $0.address == hub }, what)
@@ -3481,7 +3481,7 @@ extension CrewLauncherTests {
             if unsaid { relabel(h, "build-box/t2", Self.unsaid) }
             let revocation = try revocation(h)
             edit(h, to: "{\"format\":")
-            XCTAssertThrowsError(try revoke(h, confirmed: revocation.fingerprint)) {
+            XCTAssertThrowsError(try revoke(h, confirmed: revocation.ends.confirmation)) {
                 XCTAssertEqual($0.localizedDescription.contains("Nothing on the terminal of fx-dev (build-box/t2) says which session started it. Unless "
                     + "wooloo-crew-hosts.json does, Bring Up will leave it alone: close it on its machine first."), unsaid, $0.localizedDescription)
             }
@@ -3503,9 +3503,11 @@ extension CrewLauncherTests {
                 h.core.update { core in core.onCall = { method, _ in if method == "machine.exec" { self.edit(h, to: "{\"format\":") } } }
             }
             let runs = h.runs().count
-            XCTAssertThrowsError(try revoke(h, confirmed: revocation.fingerprint), when) {
+            XCTAssertThrowsError(try revoke(h, confirmed: revocation.ends.confirmation), when) {
                 XCTAssertTrue($0.localizedDescription.hasPrefix("Revoked t1: "), "\(when): \($0.localizedDescription)")
-                XCTAssertTrue($0.localizedDescription.contains("did not start again: \(Self.unreadable) Press Bring Up to finish."), "\(when): \($0.localizedDescription)")
+                // One that breaks once the start has planned stops it at its next look at the file.
+                let why = when == "while it reads" ? "wooloo-crew-hosts.json cannot be read any more, so the start stopped." : "\(Self.unreadable) Press Bring Up to finish."
+                XCTAssertTrue($0.localizedDescription.contains("did not start again: \(why)"), "\(when): \($0.localizedDescription)")
             }
             XCTAssertNil(h.terminals().first { $0.address == "t1" }, when)
             XCTAssertEqual(h.runs().count, runs, when)
@@ -3589,17 +3591,21 @@ extension CrewLauncherTests {
         }
     }
 
-    /// With a file that cannot be read only what ends is compared, and it must be what was confirmed.
-    func testARevokeOfAnotherHubWithAHostsFileThatCannotBeReadEndsNothing() throws {
-        let h = try remoteStarted()
-        edit(h, to: "{\"format\":")
-        let other = CrewLauncher.Revocation(hubs: ["t9"], remove: [], lead: "create", replaceIfIdle: [], strays: [])
-        for confirmed in [other.fingerprint, "", nil] {
-            XCTAssertThrowsError(try revoke(h, confirmed: confirmed)) {
-                XCTAssertTrue($0.localizedDescription.contains("cannot be read, and the hub is not the one you confirmed. Nothing was ended"), $0.localizedDescription)
+    /// A confirmation is good for the crew and the core it was made for, whatever the hosts file says.
+    func testARevokeWithTheConfirmationOfAnotherCrewOrCoreEndsNothing() throws {
+        for broken in [false, true] {
+            let h = try remoteStarted()
+            let terminals = try CrewPlanTerminal.known(on: h.connection), crew = CrewPlanner.crewID(root: h.root), core = h.core.coreID
+            if broken { edit(h, to: "{\"format\":") }
+            let others = [CrewRevokeEnds(terminals: terminals, crew: crew, hubRole: "fx-lead", core: "another-core").confirmation,
+                          CrewRevokeEnds(terminals: terminals, crew: "another-crew", hubRole: "fx-lead", core: core).confirmation, "", "x", nil]
+            for confirmed in others {
+                XCTAssertThrowsError(try revoke(h, confirmed: confirmed)) {
+                    XCTAssertEqual($0.localizedDescription, "A Revoke needs your confirmation of what it will do: nothing was changed. Preview it again and confirm it.")
+                }
             }
+            XCTAssertEqual(h.core.callsTo("terminal.kill").count, 0)
         }
-        XCTAssertEqual(h.core.callsTo("terminal.kill").count, 0)
     }
 
     /// The one moment left, between the end of the old terminal and the run of the new one: the conversation is kept beyond both.
@@ -3659,21 +3665,31 @@ extension CrewLauncherTests {
         XCTAssertEqual(h.terminals().first { $0.labels["crew.tab"] == "fx-dev" && $0.state == "live" }?.labels["crew.session"], session)
     }
 
-    /// The file is edited while the Revoke reads what it will do, or waits for the project's lock: it refuses, with the hub and the role as they were.
-    func testARevokeWhoseHostsFileChangesBeforeItBeginsEndsNothing() throws {
-        for (name, text) in try edits() where name != "half a file" {
-            let h = try remoteStarted()
-            h.screen("fx-dev", Self.emptyPrompt)
-            let revocation = try revocation(h)
-            h.core.update { [text] core in core.onCall = { method, _ in if method == "machine.exec" { self.edit(h, to: text) } } }
-            XCTAssertThrowsError(try revoke(h, confirmed: revocation.fingerprint), name) {
-                XCTAssertTrue($0.localizedDescription.contains("was changed since you confirmed the Revoke. Nothing was ended"),
-                              "\(name): \($0.localizedDescription)")
-                XCTAssertTrue($0.localizedDescription.contains("the machines can still reach the hub"), "\(name): \($0.localizedDescription)")
+    /// Whoever can type in the hub can edit these files, so a change of theirs keeps no hub alive. The crew does not start with them, here or on a machine.
+    func testARevokeWhoseFilesChangedSinceItWasConfirmedEndsTheHubAndStartsNothing() throws {
+        let manifest = "the manifest"
+        for (name, text) in try edits() + [(manifest, nil)] {
+            for when in ["before it", "during it"] where when == "before it" || name == "another root" || name == "half a file" {
+                let what = "\(name), \(when)"
+                let h = try remoteStarted()
+                h.screen("fx-dev", Self.emptyPrompt)
+                let revocation = try revocation(h), runs = h.runs().count
+                if name == manifest {
+                    let file = h.root + "/.herdr/crew.toml"
+                    try (String(contentsOfFile: file, encoding: .utf8) + "\n[[roles]]\nname = \"fx-two\"\nprompt = \"Two.\"\n").write(toFile: file, atomically: true, encoding: .utf8)
+                } else if when == "before it" { edit(h, to: text) } else {
+                    h.core.update { core in core.onCall = { method, _ in if method == "terminal.kill" { self.edit(h, to: text) } } }
+                }
+                XCTAssertThrowsError(try revoke(h, confirmed: revocation.ends.confirmation), what) {
+                    let said = $0.localizedDescription
+                    XCTAssertTrue(said.hasPrefix("Revoked t1: the hub and "), "\(what): \(said)")
+                    let why = name == "half a file" ? Self.unreadable : "\(name == manifest ? CrewManifest.file : CrewHosts.file) was changed since you confirmed the Revoke."
+                    XCTAssertTrue(said.contains("The crew did not start again: \(why) Press Bring Up to finish."), "\(what): \(said)")
+                }
+                XCTAssertNil(h.terminals().first { $0.address == "t1" }, what)
+                XCTAssertEqual(h.runs().count, runs, what)
+                XCTAssertEqual(h.terminals().first { $0.address == "build-box/t2" }?.state, "live", what)
             }
-            XCTAssertEqual(h.core.callsTo("terminal.kill").count, 0, name)
-            XCTAssertEqual(h.terminals().first { $0.address == "t1" }?.state, "live", name)
-            XCTAssertEqual(h.terminals().first { $0.address == "build-box/t2" }?.state, "live", name)
         }
     }
 
@@ -3849,7 +3865,7 @@ extension CrewLauncherTests {
         let revocation = try revocation(h)
         XCTAssertEqual(revocation.hubs, ["t1"])
         XCTAssertEqual(revocation.replaceIfIdle, [])
-        let reply = try revoke(h, confirmed: revocation.fingerprint)
+        let reply = try revoke(h, confirmed: revocation.ends.confirmation)
         XCTAssertTrue(reply.warnings.contains { $0.hasPrefix("fx-dev was started by another herdr-core") }, "\(reply.warnings)")
         XCTAssertNil(h.terminals().first { $0.address == "t1" })
         XCTAssertEqual(h.terminals().first { $0.address == role }?.state, "live")
@@ -3866,7 +3882,7 @@ extension CrewLauncherTests {
             .write(toFile: h.common + "/" + CrewHosts.file, atomically: true, encoding: .utf8)
         let revocation = try revocation(h)
         XCTAssertEqual(revocation.replaceIfIdle.map(\.address), [role])
-        _ = try revoke(h, confirmed: revocation.fingerprint)
+        _ = try revoke(h, confirmed: revocation.ends.confirmation)
         XCTAssertNil(h.terminals().first { $0.address == role })
         XCTAssertEqual(remoteRuns(h), 2)
         XCTAssertEqual(placement(h)?.core, "core-of-build-box")
@@ -4001,8 +4017,8 @@ extension CrewLauncherTests {
         XCTAssertEqual(revocation.replaceIfIdle, [.init(role: "fx-dev", machine: "build-box", address: "build-box/t2", session: nil)])
         XCTAssertTrue(revocation.lines.contains("replace if idle fx-dev on build-box (build-box/t2): start a new conversation"), "\(revocation.lines)")
         XCTAssertFalse(revocation.lines.joined().contains(provisional))
-        let reply = try revoke(h, confirmed: revocation.fingerprint)
-        XCTAssertFalse(reply.warnings.contains { $0.contains("fx-dev") }, "\(reply.warnings)")
+        let reply = try revoke(h, confirmed: revocation.ends.confirmation)
+        XCTAssertEqual(reply.warnings.filter { $0.contains("fx-dev") }, ["fx-dev was started again on build-box, which has access to the new fx-lead."])
         XCTAssertNil(h.terminals().first { $0.address == "build-box/t2" })
         XCTAssertEqual(remoteRuns(h), 2)
         XCTAssertEqual(newLines(h).count, 1)
@@ -4011,20 +4027,596 @@ extension CrewLauncherTests {
 
     private func revocation(_ h: Harness) throws -> CrewLauncher.Revocation {
         let acceptance = CrewHostsAcceptance.files(in: CrewHostsAcceptance.directory(in: h.runtime))
-        return try XCTUnwrap(CrewLauncher.revocation(root: h.root, appSpace: nil, session: "crew-test", on: h.connection, host: h.tools.host,
-                                                     hostsAcceptance: acceptance)).revocation
+        return try CrewLauncher.revocation(root: h.root, appSpace: nil, session: "crew-test", on: h.connection, host: h.tools.host, hostsAcceptance: acceptance)
     }
 
-    private func revoke(_ h: Harness, confirmed: String?) throws -> CrewReply {
+    private func revoke(_ h: Harness, confirmed: String?, expected: [CrewLauncher.Revocation.Role]? = nil, startsAgain: Bool = true, accepting: Bool = true,
+                        running: CrewRevokesRunning = CrewRevokesRunning(), progress: (String) -> Void = { _ in }) throws -> CrewReply {
         // Not from a plan, which a hosts file that cannot be read refuses.
-        let manifest = try CrewPlanner.load(root: h.root).manifest
-        let options = try CrewPlanInputs.environment(for: manifest, host: h.tools.host, freshRoles: []).claude
-        return try CrewLauncher.revoke(root: h.root, space: "space-1", appSpace: nil, confirmed: confirmed,
-                                acceptedOptions: options.fingerprint, on: h.connection, hc: "/usr/local/bin/hc",
-                                session: "crew-test", crewCLI: h.cli, runtimeRoot: h.runtime, cancellation: nil, tools: h.tools)
+        let options = accepting ? try? CrewPlanInputs.environment(for: CrewPlanner.load(root: h.root).manifest, host: h.tools.host, freshRoles: []).claude : nil
+        return try CrewLauncher.revoke(root: h.root, space: "space-1", appSpace: nil, confirmed: confirmed, expected: expected, startsAgain: startsAgain,
+                                       acceptedOptions: options?.fingerprint, on: h.connection, hc: "/usr/local/bin/hc",
+                                       session: "crew-test", crewCLI: h.cli, runtimeRoot: h.runtime, cancellation: h.cancellation, tools: h.tools,
+                                       running: running, reconnect: { try self.connect(h) }, progress: progress)
     }
 
-    func testARevokeWithoutTheRightFingerprintTouchesNothing() throws {
+    /// Another connection to the harness's core, as the app opens one.
+    private func connect(_ h: Harness) throws -> CoreConnection {
+        let connection = CoreConnection(transport: h.core.connect())
+        try connection.open()
+        return connection
+    }
+
+    private func mark(_ h: Harness, _ address: String, _ labels: [String: String] = [:]) {
+        h.core.update { core in
+            core.terminals.append(CoreTerminal(address: address, argv: ["/bin/zsh"], cwd: h.root, labels: [
+                "crew.project": CrewPlanner.crewID(root: h.root), "crew.remote": "1", "herdr.tab": "x-\(address)", "herdr.space": "x"].merging(labels) { $1 }))
+        }
+    }
+
+    // MARK: A Revoke waits for no machine and no file refuses it (H9)
+
+    func testARevokeEndsTheHubBeforeItAsksAnythingOfAMachine() throws {
+        let h = try remoteStarted()
+        h.screen("fx-dev", Self.emptyPrompt)
+        let ends = try CrewLauncher.revokeEnds(root: h.root, on: h.connection, host: h.tools.host).ends
+        let before = h.core.lock.withLock { h.core.calls.count }
+        _ = try revoke(h, confirmed: ends.confirmation)
+        let calls = h.core.lock.withLock { Array(h.core.calls.dropFirst(before)) }
+        let removed = try XCTUnwrap(calls.firstIndex { $0.method == "terminal.rm" && $0.params["terminal"] as? String == "t1" })
+        XCTAssertEqual(calls.prefix(removed + 1).map(\.method), ["terminal.get", "terminal.kill", "terminal.rm"])
+    }
+
+    /// What `CrewLauncher.revokeEnds` reads is on this Mac too.
+    func testWhatARevokeEndsIsKnownWithoutAskingAMachine() throws {
+        let h = try remoteStarted()
+        let before = h.core.lock.withLock { h.core.calls.count }
+        let (ends, says) = try CrewLauncher.revokeEnds(root: h.root, on: h.connection, host: h.tools.host)
+        XCTAssertEqual(h.core.lock.withLock { h.core.calls.dropFirst(before).map(\.method) }, ["events.subscribe"])
+        XCTAssertEqual(ends.hubs.map(\.address), ["t1"])
+        XCTAssertEqual(says, ["fx-dev is still placed on build-box, so it gets access to the new fx-lead. To keep build-box out, take fx-dev off it first."])
+    }
+
+    /// A machine that relabels its own terminal between the preview and the confirmation used to refuse the Revoke.
+    func testARevokeIsNotRefusedForWhatAMachineSaysAndTheDifferenceIsTold() throws {
+        let h = try remoteStarted()
+        h.screen("fx-dev", Self.emptyPrompt)
+        let revocation = try revocation(h), other = "99999999-9999-4999-8999-999999999999"
+        relabel(h, "build-box/t2", ["crew.session": other])
+        let reply = try revoke(h, confirmed: revocation.ends.confirmation, expected: revocation.replaceIfIdle)
+        XCTAssertNil(h.terminals().first { $0.address == "t1" })
+        XCTAssertNil(h.terminals().first { $0.address == "build-box/t2" })
+        XCTAssertTrue(reply.warnings.contains { $0.hasPrefix("fx-dev on build-box is replaced (build-box/t2, ") && $0.hasSuffix("although that is not what was confirmed") },
+                      "\(reply.warnings)")
+    }
+
+    func testARevokeSaysWhichMachineHasAccessAgainAndWhichRoleWasLeftWithoutIt() throws {
+        for idle in [true, false] {
+            let h = try remoteStarted()
+            let old = try XCTUnwrap(h.address("fx-dev"))
+            if idle { h.screen("fx-dev", Self.emptyPrompt) } else { h.core.update { $0.facts[old]?["status"] = ["app": "claude-code", "state": "working"] } }
+            let revocation = try revocation(h)
+            let reply = try revoke(h, confirmed: revocation.ends.confirmation, expected: revocation.replaceIfIdle)
+            let again = "fx-dev was started again on build-box, which has access to the new fx-lead."
+            let left = "fx-dev was left alone on build-box: it still names the fx-lead that was ended, and has no access to the new one."
+            XCTAssertEqual(reply.warnings.contains(again), idle, "\(reply.warnings)")
+            XCTAssertEqual(reply.warnings.contains(left), !idle, "\(reply.warnings)")
+            XCTAssertFalse(reply.warnings.contains { $0.hasSuffix("although that is not what was confirmed") }, "\(reply.warnings)")
+        }
+    }
+
+    func testARevokeThatDoesNotStartAgainMakesNoTerminal() throws {
+        let h = try remoteStarted()
+        h.screen("fx-dev", Self.emptyPrompt)
+        let runs = h.runs().count
+        let reply = try revoke(h, confirmed: try revocation(h).ends.confirmation, startsAgain: false)
+        XCTAssertEqual(reply.warnings.count, 1)
+        XCTAssertTrue(reply.warnings.first?.hasPrefix("Revoked t1: the hub and ") == true, "\(reply.warnings)")
+        XCTAssertTrue(reply.warnings.first?.contains(" The crew was not started again; Bring Up starts it, and gives access to the machines that still have a role.") == true, "\(reply.warnings)")
+        XCTAssertEqual(h.runs().count, runs)
+        XCTAssertNil(h.terminals().first { $0.address == "t1" })
+        XCTAssertNil(liveAddress(h, "fx-lead"))
+    }
+
+    /// Only one made since is a hub for certain. The mark on one that was there may have been put by typing in the hub.
+    func testARevokeEndsAHubMadeSinceAndOnlyNamesAnOldTerminalThatIsMarkedNow() throws {
+        let h = try remoteStarted()
+        h.screen("fx-dev", Self.emptyPrompt)
+        h.core.update { core in
+            for address in ["t5", "t6"] {
+                core.terminals.append(CoreTerminal(address: address, argv: ["/bin/zsh"], cwd: h.root, labels: ["crew.project": CrewPlanner.crewID(root: h.root), "herdr.space": "x", "herdr.tab": address, "crew.tab": "shell-\(address)"]))
+            }
+        }
+        let revocation = try revocation(h)
+        XCTAssertEqual(revocation.hubs, ["t1"])
+        relabel(h, "t5", ["crew.remote": "1"])
+        mark(h, "t9")
+        mark(h, "t10", ["crew.project": "another-crew"])
+        let reply = try revoke(h, confirmed: revocation.ends.confirmation, startsAgain: false)
+        let said = try XCTUnwrap(reply.warnings.first)
+        XCTAssertTrue(said.hasPrefix("Revoked t1, t9: the hub and "), said)
+        XCTAssertTrue(said.contains(" t9 was also a hub, made after the preview. It was ended too."), said)
+        XCTAssertTrue(said.contains(" t5 is now marked as a hub too. It was not ended. Revoke again to end it."), said)
+        XCTAssertNil(h.terminals().first { $0.address == "t9" })
+        for address in ["t5", "t6", "t10"] { XCTAssertEqual(h.terminals().first { $0.address == address }?.state, "live", address) }
+        // The next one shows it, for the person to decide.
+        XCTAssertTrue(try self.revocation(h).hubs.contains("t5"))
+    }
+
+    /// Without the mark only the writer's role could tell, and after a Revoke of another hub that would offer an ordinary terminal.
+    func testWithABrokenHostsFileAndNoMarkARevokeOffersNothingAndNamesTheUsualTerminal() throws {
+        for closed in [false, true] {
+            let h = try remoteStarted()
+            relabel(h, "t1", ["crew.remote": ""])
+            edit(h, to: "{\"format\":")
+            if closed {
+                _ = try h.connection.call("terminal.kill", ["terminal": "t1"], as: CrewLauncher.Accepted.self)
+                _ = try h.connection.call("terminal.rm", ["terminal": "t1"], as: CrewLauncher.Accepted.self)
+            }
+            let (ends, says) = try CrewLauncher.revokeEnds(root: h.root, on: h.connection, host: h.tools.host)
+            XCTAssertTrue(ends.isEmpty)
+            XCTAssertEqual(says, ["wooloo-crew-hosts.json cannot be read and no terminal of this crew is marked as the hub, so wooloo doesn't know of one to end."
+                + (closed ? "" : " It is usually fx-lead's (t1).") + " Fix the file and revoke again: then the hub's role is known. If you know which terminal it is, close its tab: "
+                + "no machine can type in it then, but one may still read what was on its screen until you do that."])
+            XCTAssertThrowsError(try revoke(h, confirmed: ends.confirmation)) { XCTAssertTrue($0.localizedDescription.hasPrefix("There is no hub terminal to revoke"), "\($0)") }
+            XCTAssertEqual(h.terminals().first { $0.address == "t1" }?.state, closed ? nil : "live")
+        }
+    }
+
+    /// After a Revoke of a hub that is not the writer's, with the file still broken: the writer's terminal is an ordinary one.
+    func testAfterARevokeWithABrokenFileTheWritersTerminalIsNotOffered() throws {
+        let h = try remoteHarness()
+        h.core.update { $0.keepsFinished = true }
+        let manifest = h.root + "/.herdr/crew.toml"
+        try (String(contentsOfFile: manifest, encoding: .utf8) + "\n[[roles]]\nname = \"fx-two\"\nprompt = \"Two.\"\n").write(toFile: manifest, atomically: true, encoding: .utf8)
+        edit(h, to: try CrewHosts(hub: "fx-two").placing(role: "fx-dev", on: "build-box", root: "/home/ci/wooloo").encode())
+        _ = try startRemote(h, try h.plan())
+        let writer = try XCTUnwrap(h.address("fx-lead")), hub = try XCTUnwrap(h.address("fx-two"))
+        edit(h, to: "{\"format\":")
+        XCTAssertThrowsError(try revoke(h, confirmed: try revocation(h).ends.confirmation))
+        XCTAssertNil(h.terminals().first { $0.address == hub })
+        // Nor when a terminal on a machine says that the writer's is its hub: the machine writes that label.
+        relabel(h, "build-box/t3", ["crew.hub": writer])
+        relabel(h, "build-box/t2", ["crew.hub": writer])
+        let again = try revocation(h)
+        XCTAssertTrue(again.ends.isEmpty, "\(again.lines)")
+        XCTAssertTrue(again.says.first?.contains("It is usually fx-lead's (\(writer)).") == true, "\(again.says)")
+        XCTAssertEqual(h.terminals().first { $0.address == writer }?.state, "live")
+    }
+
+    /// A manifest that cannot be read is no reason to keep the access open.
+    func testARevokeWithAManifestThatCannotBeReadEndsTheHubAndStartsNothing() throws {
+        let h = try remoteStarted()
+        let revocation = try revocation(h), runs = h.runs().count
+        try "version = ".write(toFile: h.root + "/.herdr/crew.toml", atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try revoke(h, confirmed: revocation.ends.confirmation)) {
+            XCTAssertTrue($0.localizedDescription.hasPrefix("Revoked t1: "), $0.localizedDescription)
+            XCTAssertTrue($0.localizedDescription.contains("The crew did not start again: "), $0.localizedDescription)
+        }
+        XCTAssertNil(h.terminals().first { $0.address == "t1" })
+        XCTAssertEqual(h.runs().count, runs)
+    }
+
+    /// The lost `terminals.json`: the number is given again, to a terminal that nobody confirmed.
+    func testARevokeDoesNotTouchATerminalThatHasTheConfirmedAddressButWasMadeAtAnotherTime() throws {
+        let h = try remoteStarted()
+        h.core.update { $0.facts["t1"]?["created_ms"] = 5 }
+        let confirmed = try revocation(h).ends.confirmation
+        relabel(h, "t1", ["crew.tab": "", "crew.remote": "", "crew.project": "another"])
+        h.core.update { $0.facts["t1"]?["created_ms"] = 9 }
+        XCTAssertThrowsError(try revoke(h, confirmed: confirmed)) {
+            XCTAssertEqual($0.localizedDescription, "Nothing was left to end. Bring Up starts the crew. t1 is another terminal than the one you confirmed. It was not ended.")
+        }
+        XCTAssertEqual(h.terminals().first { $0.address == "t1" }?.state, "live")
+        XCTAssertEqual(h.core.callsTo("terminal.kill").count, 0)
+    }
+
+    func testASecondRevokeOfTheCrewDuringTheFirstEndsNothing() throws {
+        let h = try remoteStarted()
+        h.screen("fx-dev", Self.emptyPrompt)
+        let confirmed = try revocation(h).ends.confirmation, running = CrewRevokesRunning()
+        XCTAssertTrue(running.begin(core: h.core.coreID, crew: CrewPlanner.crewID(root: h.root)))
+        let calls = h.core.lock.withLock { h.core.calls.count }
+        XCTAssertThrowsError(try revoke(h, confirmed: confirmed, running: running)) {
+            XCTAssertEqual($0.localizedDescription, "A Revoke of this crew is already running.")
+        }
+        XCTAssertEqual(h.core.lock.withLock { h.core.calls.count }, calls)
+        // Another crew's, or this one's on another core, is another Revoke.
+        XCTAssertTrue(running.begin(core: h.core.coreID, crew: "another"))
+        running.end(core: h.core.coreID, crew: CrewPlanner.crewID(root: h.root))
+        _ = try revoke(h, confirmed: confirmed, running: running)
+        XCTAssertTrue(running.begin(core: h.core.coreID, crew: CrewPlanner.crewID(root: h.root)), "one that ended is not running")
+    }
+
+    /// The start that it makes would stop at its own lock (finding 4), so the lock is free by then; while it looks for what else gives access it is taken.
+    func testARevokeHoldsItsLockWhileItLooksAndNotWhileItStartsTheCrew() throws {
+        let h = try remoteStarted()
+        h.screen("fx-dev", Self.emptyPrompt)
+        let confirmed = try revocation(h).ends.confirmation, taken = Locked<[String: Bool]>([:]), common = h.common
+        h.core.update { $0.onCall = { method, _ in
+            if method == "events.subscribe" || method == "terminal.run" { taken.withValue { if $0[method] == nil { $0[method] = CrewRevokeLock.isTaken(in: common) } } }
+        } }
+        _ = try revoke(h, confirmed: confirmed)
+        XCTAssertEqual(taken.withValue { $0 }, ["events.subscribe": true, "terminal.run": false])
+    }
+
+    // MARK: What is typed in the hub holds no Revoke
+
+    /// `git config include.path` with a pipe in it: every Git command waits until its limit.
+    func testAGitThatHangsDoesNotHoldTheEndOfTheHub() throws {
+        var h = try remoteStarted()
+        let confirmed = try revocation(h).ends.confirmation, core = h.core, runs = h.runs().count
+        let atGit = Locked<[Bool]>([])
+        h.tools.host.git = { _, _ in
+            atGit.withValue { $0.append(core.lock.withLock { core.terminals.contains { $0.address == "t1" } }) }
+            throw CrewBoardReader.Failure("git took too long")
+        }
+        XCTAssertThrowsError(try revoke(h, confirmed: confirmed, accepting: false)) {
+            XCTAssertEqual($0.localizedDescription, "The hub was ended, but wooloo could not look again for what else gives access (git took too long). Revoke again.")
+        }
+        XCTAssertFalse(atGit.withValue { $0 }.isEmpty)
+        XCTAssertFalse(atGit.withValue { $0 }.contains(true), "t1 had ended before the first Git command")
+        XCTAssertEqual(h.runs().count, runs)
+    }
+
+    /// Labels that make core's list larger than a connection takes, on a terminal of this Mac or of a machine.
+    func testAListThatIsTooLargeDoesNotHoldTheEndOfTheHubAndTheTextSaysWhatToDo() throws {
+        let h = try remoteStarted()
+        mark(h, "t7")
+        h.core.update { core in
+            core.terminals.append(CoreTerminal(address: "t8", argv: ["/bin/zsh"], cwd: h.root, labels: ["crew.project": CrewPlanner.crewID(root: h.root), "crew.remote": "1",
+                                                                                                       "herdr.tab": "x", "herdr.space": "x"], state: "finished"))
+        }
+        let ends = try revocation(h).ends
+        XCTAssertEqual(ends.hubs.map(\.address), ["t1", "t7"])
+        XCTAssertEqual(ends.records.map(\.address), ["t8"])
+        // What core says of each terminal may be too large as well.
+        h.core.update { $0.repliesTooLarge = { ["events.subscribe", "terminal.list", "terminal.get"].contains($0.method) } }
+        let byHand = "To end an access now, use a terminal of this Mac: `hc ls` shows the terminals and their addresses, and `hc kill` and then `hc rm`, each with the address, "
+            + "end the hub's. If `hc ls` fails too, `hc machine rm build-box` keeps that machine out until it is added again: revoke before that. A terminal with very large labels may be why: once it is removed, "
+            + "Revoke works again."
+        XCTAssertThrowsError(try revoke(h, confirmed: ends.confirmation)) {
+            XCTAssertEqual($0.localizedDescription, "The hub was ended, but wooloo could not read what else herdr-core has (The connection to herdr-core ended), so another "
+                + "terminal may still give access. Revoke again. " + byHand)
+        }
+        XCTAssertEqual(h.terminals().map(\.address), ["build-box/t2"], "the confirmed record goes too")
+        // The preview, which has nothing confirmed to end.
+        mark(h, "t9")
+        XCTAssertThrowsError(try CrewLauncher.revokeEnds(root: h.root, on: try connect(h), host: h.tools.host)) {
+            XCTAssertEqual($0.localizedDescription, "wooloo could not read the terminals of herdr-core (The connection to herdr-core ended), so it doesn't know what to revoke. "
+                + "Nothing was ended: the machines can still reach the hub. " + byHand)
+        }
+        XCTAssertEqual(h.terminals().first { $0.address == "t9" }?.state, "live")
+    }
+
+    /// The labels are the hub's own: what core says of it and of its end cannot be read, and it did end.
+    func testAnEndWhoseAnswerIsTooLargeIsSeenOnAnotherConnection() throws {
+        let h = try remoteStarted()
+        h.screen("fx-dev", Self.emptyPrompt)
+        let confirmed = try revocation(h).ends.confirmation, connection = h.connection
+        h.core.update { $0.repliesTooLarge = { $0.params["terminal"] as? String == "t1" && $0.method != "terminal.rm" } }
+        let reply = try revoke(h, confirmed: confirmed)
+        XCTAssertTrue(reply.warnings.first?.hasPrefix("Revoked t1: the hub and 0 kept record(s) were removed.") == true, "\(reply.warnings)")
+        XCTAssertNil(h.terminals().first { $0.address == "t1" })
+        XCTAssertNotNil(liveAddress(h, "fx-lead"), "it started again, on a connection that works")
+        XCTAssertTrue(connection.isClosed)
+        XCTAssertEqual(h.core.callsTo("terminal.kill").filter { $0.params["terminal"] as? String == "t1" }.count, 1)
+    }
+
+    /// Neither the end nor what became of it could be read: that is no "Revoked", nor "alive".
+    func testAnEndThatNothingConfirmsIsSaidToBeUnknown() throws {
+        for (works, listed) in [(true, false), (false, false), (false, true)] {
+            let h = try remoteStarted()
+            let confirmed = try revocation(h).ends.confirmation, runs = h.runs().count
+            h.core.update { core in
+                if !works { core.overrides["terminal.kill"] = { _ in [String: Any]() } }
+                core.repliesTooLarge = { ["terminal.kill", "terminal.rm"].contains($0.method) || !listed && $0.method == "events.subscribe" }
+            }
+            if !works { h.core.update { $0.overrides["terminal.rm"] = { _ in [String: Any]() } } }
+            XCTAssertThrowsError(try revoke(h, confirmed: confirmed)) {
+                let said = $0.localizedDescription
+                // One that works removes the record at the second try, which says that it is gone.
+                XCTAssertEqual(said.hasPrefix("The hub was ended, but "), works, said)
+                XCTAssertEqual(said.contains("t1 was told to end, but wooloo could not read whether it did (The connection to herdr-core ended): the machines may still reach it. "
+                    + "`hc kill t1` and `hc rm t1` in a terminal of this Mac end it."), !works, said)
+                XCTAssertEqual(said.hasPrefix("t1 was told to end, but "), listed, said)
+                XCTAssertFalse(said.contains("Revoked"), said)
+            }
+            XCTAssertEqual(h.runs().count, runs)
+        }
+    }
+
+    /// Core says nothing of the hub in time: its address is enough.
+    func testAHubThatCoreSaysNothingOfInTimeEndsByItsAddress() throws {
+        let h = try remoteStarted()
+        h.tools.timing.revokeLook = 0.1
+        let confirmed = try revocation(h).ends.confirmation
+        h.core.update { $0.silentGets = ["t1"] }
+        let reply = try revoke(h, confirmed: confirmed, startsAgain: false)
+        XCTAssertTrue(reply.warnings.first?.hasPrefix("Revoked t1: ") == true, "\(reply.warnings)")
+        // An answer that comes late may be the one that is too large, so nothing else is asked on that connection.
+        XCTAssertEqual(h.core.lock.withLock { h.core.connections.first?.methods.last }, "terminal.get")
+    }
+
+    /// Another core at the end of the new connection has other terminals at those addresses.
+    func testARevokeEndsNothingOnAnotherCore() throws {
+        let h = try remoteStarted()
+        let confirmed = try revocation(h).ends.confirmation
+        h.connection.close()
+        h.core.update { $0.coreID = "fedcba9876543210" }
+        XCTAssertThrowsError(try revoke(h, confirmed: confirmed)) {
+            XCTAssertTrue($0.localizedDescription.contains("t1 could not be ended (Another herdr-core answers now), so the machines may still reach it."), $0.localizedDescription)
+        }
+        XCTAssertEqual(h.terminals().first { $0.address == "t1" }?.state, "live")
+        XCTAssertEqual(h.core.callsTo("terminal.kill").count, 0)
+    }
+
+    /// The crew's id follows the links of the project's path, so moving the project away and leaving a link there would make it another crew's.
+    func testAProjectMovedAwayDoesNotRefuseTheConfirmation() throws {
+        let h = try remoteStarted()
+        let confirmed = try revocation(h).ends.confirmation, moved = h.root + "-moved"
+        try FileManager.default.moveItem(atPath: h.root, toPath: moved)
+        try FileManager.default.createSymbolicLink(atPath: h.root, withDestinationPath: moved)
+        defer {
+            try? FileManager.default.removeItem(atPath: h.root)
+            try? FileManager.default.moveItem(atPath: moved, toPath: h.root)
+        }
+        _ = try? revoke(h, confirmed: confirmed, startsAgain: false)
+        XCTAssertNil(h.terminals().first { $0.address == "t1" })
+    }
+
+    /// A record that core does not remove is said, since a machine may read it.
+    func testARecordThatStaysIsSaid() throws {
+        let h = try remoteStarted()
+        let confirmed = try revocation(h).ends.confirmation
+        h.core.update { $0.overrides["terminal.rm"] = { _ in nil } }
+        let reply = try revoke(h, confirmed: confirmed, startsAgain: false)
+        XCTAssertTrue(reply.warnings.first?.contains(" Could not remove t1: the machines may still read them until they are removed.") == true, "\(reply.warnings)")
+    }
+
+    /// The first wait for another command is `revokeWait`, before the hub is known to have no other; the second is a start's own.
+    func testTheFirstWaitForAnotherCommandIsShort() throws {
+        let h = try remoteStarted()
+        h.tools.timing.revokeWait = 0.1
+        h.tools.timing.lockWait = 3
+        let confirmed = try revocation(h).ends.confirmation, other = try CrewProjectLock(commonDirectory: h.common)
+        let began = ProcessInfo.processInfo.systemUptime
+        var looked: TimeInterval?
+        _ = try revoke(h, confirmed: confirmed, startsAgain: false) { _ in
+            looked = ProcessInfo.processInfo.systemUptime - began
+            other.release()
+        }
+        XCTAssertLessThan(try XCTUnwrap(looked), 2)
+    }
+
+    /// Another program that keeps the Revoke's lock stops the starts: it is named.
+    func testAnotherProgramThatHoldsTheRevokesLockIsNamed() throws {
+        let h = try remoteStarted()
+        let confirmed = try revocation(h).ends.confirmation, path = h.common + "/" + CrewRevokeLock.fileName
+        let other = try XCTUnwrap(CrewRevokeLock.take(in: h.common))
+        defer { other.release() }
+        XCTAssertThrowsError(try revoke(h, confirmed: confirmed)) {
+            let said = $0.localizedDescription
+            XCTAssertTrue(said.hasPrefix("Revoked t1: "), said)
+            XCTAssertTrue(said.contains("The crew did not start again: Another program holds \(path), so the start stopped. Close that program first."), said)
+        }
+        XCTAssertThrowsError(try startRemote(h, try planAgain(h))) {
+            XCTAssertTrue($0.localizedDescription.hasPrefix("A Revoke is running, or another program holds \(path), so the start stopped."), $0.localizedDescription)
+        }
+    }
+
+    func testAManifestThatCouldNotBeReadWhenTheRevokeWasConfirmedIsNotSaidToHaveChanged() throws {
+        let h = try remoteStarted()
+        let file = h.root + "/.herdr/crew.toml", text = try String(contentsOfFile: file, encoding: .utf8)
+        try "version = ".write(toFile: file, atomically: true, encoding: .utf8)
+        let confirmed = try revocation(h).ends.confirmation
+        try text.write(toFile: file, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try revoke(h, confirmed: confirmed)) {
+            XCTAssertTrue($0.localizedDescription.contains("crew.toml could not be read when you confirmed the Revoke, so what it says now was not confirmed."), $0.localizedDescription)
+        }
+    }
+
+    /// Another command holds the project for long: the hub ends at once all the same, and it is "Revoked" only after the second look.
+    func testARevokeDuringAnotherCommandEndsTheHubFirstAndLooksAgainAfterIt() throws {
+        for frees in [true, false] {
+            let h = try remoteStarted()
+            h.screen("fx-dev", Self.emptyPrompt)
+            h.tools.timing.revokeWait = 0.1
+            h.tools.timing.lockWait = 0.3
+            let confirmed = try revocation(h).ends.confirmation, runs = h.runs().count
+            let other = try CrewProjectLock(commonDirectory: h.common)
+            defer { other.release() }
+            var said: [String] = []
+            func go() throws -> CrewReply {
+                try revoke(h, confirmed: confirmed) { text in
+                    said.append(text)
+                    XCTAssertNil(h.terminals().first { $0.address == "t1" }, "it has ended by now")
+                    // The other command was a start: it gives access once more before it goes.
+                    self.mark(h, "t9")
+                    if frees { other.release() }
+                }
+            }
+            if frees {
+                let reply = try go()
+                XCTAssertTrue(reply.warnings.first?.hasPrefix("Revoked t1, t9: ") == true, "\(reply.warnings)")
+                XCTAssertTrue(reply.warnings.first?.contains("t9 was also a hub, made after the preview. It was ended too.") == true, "\(reply.warnings)")
+                XCTAssertNil(h.terminals().first { $0.address == "t9" })
+            } else {
+                XCTAssertThrowsError(try go()) {
+                    XCTAssertEqual($0.localizedDescription, "The hub was ended, but another command was still changing this crew and may have given access again. Revoke again.")
+                }
+                XCTAssertEqual(h.runs().count, runs)
+            }
+            XCTAssertEqual(said, ["The hub was ended. Waiting for another Crew command to finish."])
+            XCTAssertFalse(CrewRevokeLock.isTaken(in: h.common))
+        }
+    }
+
+    /// Once the hub has ended a cancel is no silence: the person has to know that the crew was left without its lead.
+    func testACancelAfterTheHubEndedSaysWhatWasDone() throws {
+        for holding in [true, false] {
+            var h = try remoteStarted()
+            h.tools.timing.revokeWait = 0.1
+            let cancellation = ProcessCancellation()
+            h.cancellation = cancellation
+            let confirmed = try revocation(h).ends.confirmation
+            let other = holding ? try CrewProjectLock(commonDirectory: h.common) : nil
+            defer { other?.release() }
+            h.core.update { $0.onCall = { method, _ in if method == "terminal.rm" { cancellation.cancel() } } }
+            XCTAssertThrowsError(try revoke(h, confirmed: confirmed)) {
+                let said = $0.localizedDescription
+                if holding { XCTAssertTrue(said.hasPrefix("The hub was ended, but another command was still changing this crew"), said) } else {
+                    XCTAssertTrue(said.hasPrefix("Revoked t1: ") && said.contains("The crew did not start again: it was cancelled. Press Bring Up to finish."), said)
+                }
+            }
+            XCTAssertNil(h.terminals().first { $0.address == "t1" })
+        }
+    }
+
+    /// A role that no session is named for: noted in the hosts file when the lock is there, else named, since its hub's record is gone.
+    func testARevokeThatCannotLookAgainNamesTheRoleThatNothingSaysTheSessionOf() throws {
+        let h = try remoteStarted()
+        let role = try XCTUnwrap(h.address("fx-dev"))
+        relabel(h, role, Self.unsaid)
+        edit(h, to: try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/wooloo").encode())
+        h.tools.timing.revokeWait = 0.1
+        h.tools.timing.lockWait = 0.1
+        let confirmed = try revocation(h).ends.confirmation
+        let other = try CrewProjectLock(commonDirectory: h.common)
+        defer { other.release() }
+        XCTAssertThrowsError(try revoke(h, confirmed: confirmed)) {
+            XCTAssertTrue($0.localizedDescription.contains("Nothing on the terminal of fx-dev (\(role)) says which session started it."), $0.localizedDescription)
+        }
+        XCTAssertNil(placement(h)?.session)
+    }
+
+    /// One hub that core does not end keeps none of the others, and it is not "Revoked".
+    func testARevokeWhoseHubCannotBeEndedEndsTheOthersAndSaysSo() throws {
+        let h = try remoteStarted()
+        mark(h, "t7", ["crew.tab": "fx-lead"])
+        let confirmed = try revocation(h).ends.confirmation, runs = h.runs().count
+        h.core.update { core in core.overrides["terminal.kill"] = { [unowned core] params in
+            guard params["terminal"] as? String == "t7", let index = core.terminals.firstIndex(where: { $0.address == "t7" }) else { return nil }
+            core.terminals.remove(at: index)
+            return [String: Any]()
+        } }
+        XCTAssertThrowsError(try revoke(h, confirmed: confirmed)) {
+            let said = $0.localizedDescription
+            XCTAssertTrue(said.hasPrefix("t7 was ended. t1 could not be ended ("), said)
+            XCTAssertTrue(said.hasSuffix("so the machines may still reach it. Revoke again."), said)
+        }
+        XCTAssertNil(h.terminals().first { $0.address == "t7" })
+        XCTAssertEqual(h.terminals().first { $0.address == "t1" }?.state, "live")
+        XCTAssertEqual(h.runs().count, runs)
+    }
+
+    /// The options and the accesses that are not accepted stop the start alone.
+    func testARevokeWithAMachineThatIsNotAcceptedEndsTheHubAndDoesNotStart() throws {
+        let h = try remoteStarted()
+        let confirmed = try revocation(h).ends.confirmation, runs = h.runs().count
+        try FileManager.default.removeItem(at: CrewHostsAcceptance.directory(in: h.runtime))
+        h.screen("fx-dev", Self.emptyPrompt)
+        XCTAssertThrowsError(try revoke(h, confirmed: confirmed)) {
+            XCTAssertTrue($0.localizedDescription.hasPrefix("Revoked t1: "), $0.localizedDescription)
+            XCTAssertTrue($0.localizedDescription.contains("The crew did not start again: Running a role on build-box needs your confirmation first."), $0.localizedDescription)
+        }
+        XCTAssertNil(h.terminals().first { $0.address == "t1" })
+        XCTAssertEqual(h.runs().count, runs)
+    }
+
+    /// The id a new tab is made with is no conversation, and the one of a lead that runs is kept beyond its terminal.
+    func testARevokeKeepsTheConversationOfTheLeadOnlyOnceItsAgentWasLaunched() throws {
+        for (launched, broken) in [(true, false), (false, false), (true, true)] {
+            let h = try remoteStarted()
+            let session = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+            if broken { edit(h, to: "{\"format\":") }
+            let confirmed = try revocation(h).ends.confirmation
+            if !launched { relabel(h, "t1", ["crew.agent": ""]) }
+            try? FileManager.default.removeItem(atPath: h.common + "/" + CrewPlanSessions.file)
+            _ = try revoke(h, confirmed: confirmed, startsAgain: false)
+            let file = (try? String(contentsOfFile: h.common + "/" + CrewPlanSessions.file, encoding: .utf8)) ?? ""
+            XCTAssertEqual(file.contains(session), launched)
+        }
+    }
+
+    // MARK: A restart of the hub and a Revoke
+
+    /// Before `/exit` a Revoke that runs leaves the lead alone. After it the resume goes on: stopping would only leave the lead stopped, and the
+    /// Revoke ends its terminal by its address.
+    func testARestartOfTheHubLooksForARevokeOnceBeforeItsExit() throws {
+        for (when, stops) in [("before", true), ("after the exit", false)] {
+            let h = try remoteHarness()
+            h.tools.claudeVersion = { "2.1.69" }
+            _ = try startRemote(h, try h.plan())
+            h.tools.claudeVersion = { "2.1.70" }
+            h.screen("fx-lead", Self.emptyPrompt)
+            let sent = h.sent("fx-lead")
+            var lock: CrewProjectLock?
+            defer { lock?.release() }
+            if stops { lock = CrewRevokeLock.take(in: h.common) } else {
+                h.core.update { $0.onCall = { method, params in
+                    if method == "terminal.send", (params["text"] as? String)?.hasPrefix("/exit") == true, lock == nil { lock = CrewRevokeLock.take(in: h.common) }
+                } }
+            }
+            let report = try h.restart(["fx-lead"])
+            XCTAssertNotNil(lock, when)
+            XCTAssertEqual(report.entries.map(\.outcome), [stops ? .leftAlone("a Revoke is running, or another program holds wooloo-crew-revoke.lock") : .restarted(.init(parsing: "2.1.70"))], when)
+            if stops { XCTAssertEqual(h.sent("fx-lead"), sent, "nothing was typed") }
+        }
+    }
+
+    /// A start can hold the project's lock for minutes while a Revoke waits for it: it stops at the next step that would give access, or in any wait.
+    func testAStartStopsWhenARevokeBegins() throws {
+        for (when, method) in [("before it", nil), ("as the hub is marked", "terminal.label"), ("while the hub's agent starts", "terminal.send")] {
+            let h = try remoteHarness()
+            let plan = try h.plan()
+            var lock: CrewProjectLock?
+            func begin() { if lock == nil { lock = CrewRevokeLock.take(in: h.common) } }
+            if let method {
+                h.core.update { $0.onCall = { called, params in
+                    // The labels of a new tab are given with its run: the first label of its own is the hub's mark.
+                    if called == method, method != "terminal.label" || (params["labels"] as? [String: String])?["crew.remote"] != nil { begin() }
+                } }
+            } else {
+                begin()
+            }
+            XCTAssertThrowsError(try startRemote(h, plan), when) {
+                XCTAssertTrue($0.localizedDescription.contains("A Revoke is running, or another program holds "), "\(when): \($0.localizedDescription)")
+            }
+            XCTAssertNotNil(lock, when)
+            if method != "terminal.send" { XCTAssertEqual(remoteRuns(h), 0, "\(when): no machine was given access") }
+            if method == nil { XCTAssertEqual(h.runs().count, 0, "nothing was made") }
+            // Once the Revoke is over, a start goes on.
+            h.core.update { $0.onCall = nil }
+            lock?.release()
+            XCTAssertNoThrow(try startRemote(h, try planAgain(h)), when)
+        }
+    }
+
+    /// The role's old terminal is read again before it is ended, which can take long: a Revoke that began meanwhile leaves it as it is.
+    func testAStartThatARevokeStopsDoesNotEndTheRoleItWasGoingToReplace() throws {
+        let (h, role, _) = try remoteWithoutHub(.idle)
+        let plan = try planAgain(h)
+        var lock: CrewProjectLock?
+        h.core.update { $0.onCall = { method, params in
+            if method == "terminal.read", params["terminal"] as? String == role, lock == nil { lock = CrewRevokeLock.take(in: h.common) }
+        } }
+        XCTAssertThrowsError(try startRemote(h, plan)) {
+            XCTAssertTrue($0.localizedDescription.contains("A Revoke is running, or another program holds "), $0.localizedDescription)
+        }
+        XCTAssertNotNil(lock)
+        XCTAssertEqual(h.terminals().first { $0.address == role }?.state, "live")
+    }
+
+    func testACrewWithNoPlacedRoleStartsWhileTheLockOfARevokeIsTaken() throws {
+        let h = try harness()
+        let lock = try XCTUnwrap(CrewRevokeLock.take(in: h.common))
+        defer { lock.release() }
+        _ = try startRemote(h, try h.plan())
+        XCTAssertNotNil(h.address("fx-lead"))
+    }
+
+    func testARevokeWithoutAConfirmationTouchesNothing() throws {
         let h = try remoteStarted()
         for confirmed in [nil, "not-it"] {
             XCTAssertThrowsError(try revoke(h, confirmed: confirmed)) {
@@ -4036,14 +4628,31 @@ extension CrewLauncherTests {
         XCTAssertEqual(liveAddress(h, "fx-lead"), "t1")
     }
 
-    func testARevokeWithoutAHubTerminalRefusesAndTouchesNothing() throws {
+    func testARevokeWithNothingToEndRefusesAndTouchesNothing() throws {
         let h = try remoteStarted()
         _ = try h.connection.call("terminal.kill", ["terminal": "t1"], as: CrewLauncher.Accepted.self)
-        let kills = h.core.callsTo("terminal.kill").count
-        XCTAssertThrowsError(try revoke(h, confirmed: "x")) {
-            XCTAssertTrue($0.localizedDescription.contains("There is no hub terminal to revoke"), $0.localizedDescription)
+        _ = try h.connection.call("terminal.rm", ["terminal": "t1"], as: CrewLauncher.Accepted.self)
+        let revocation = try revocation(h), kills = h.core.callsTo("terminal.kill").count
+        XCTAssertTrue(revocation.ends.isEmpty)
+        XCTAssertEqual(revocation.lines, [])
+        XCTAssertThrowsError(try revoke(h, confirmed: revocation.ends.confirmation)) {
+            XCTAssertEqual($0.localizedDescription, "There is no hub terminal to revoke: nothing was changed. Bring Up starts the crew.")
         }
         XCTAssertEqual(h.core.callsTo("terminal.kill").count, kills)
+    }
+
+    /// A kept record still lets a machine read the screen, so with no live hub it is what a Revoke removes.
+    func testARevokeWithNoLiveHubRemovesTheRecordsThatGiveAccess() throws {
+        let h = try remoteStarted()
+        h.screen("fx-dev", Self.emptyPrompt)
+        _ = try h.connection.call("terminal.kill", ["terminal": "t1"], as: CrewLauncher.Accepted.self)
+        let revocation = try revocation(h)
+        XCTAssertEqual(revocation.hubs, [])
+        XCTAssertEqual(revocation.ends.records.map(\.address), ["t1"])
+        let reply = try revoke(h, confirmed: revocation.ends.confirmation)
+        XCTAssertEqual(reply.warnings.first, "Revoked: 1 kept record(s) were removed.")
+        XCTAssertNil(h.terminals().first { $0.address == "t1" })
+        XCTAssertNotNil(liveAddress(h, "fx-lead"))
     }
 
     func testAConfirmedRevokeEndsTheHubAndItsRecordsAndStartsTheCrewOnANewOne() throws {
@@ -4055,7 +4664,7 @@ extension CrewLauncherTests {
         XCTAssertEqual(revocation.hubs, ["t1"])
         XCTAssertEqual(revocation.lead, "resume (session \(leadSession))")
         XCTAssertEqual(revocation.replaceIfIdle, [.init(role: "fx-dev", machine: "build-box", address: "build-box/t2", session: session)])
-        let reply = try revoke(h, confirmed: revocation.fingerprint)
+        let reply = try revoke(h, confirmed: revocation.ends.confirmation)
         XCTAssertTrue(reply.warnings.first?.hasPrefix("Revoked t1:") == true, "\(reply.warnings)")
 
         XCTAssertNil(h.terminals().first { $0.address == "t1" }, "the old hub and its record are gone")
@@ -4084,10 +4693,10 @@ extension CrewLauncherTests {
                 h.core.terminals.removeAll { $0.address == "build-box/t2" }
             }
         } }
-        XCTAssertThrowsError(try revoke(h, confirmed: revocation.fingerprint)) {
+        XCTAssertThrowsError(try revoke(h, confirmed: revocation.ends.confirmation)) {
             let message = $0.localizedDescription
             XCTAssertTrue(message.hasPrefix("Revoked t1:"), message)
-            XCTAssertTrue(message.contains("other-box needs your confirmation first"), message)
+            XCTAssertTrue(message.contains("wooloo-crew-hosts.json was changed since you confirmed the Revoke."), message)
             XCTAssertTrue(message.contains("Press Bring Up"), message)
         }
         XCTAssertNil(h.core.lock.withLock { h.core.sent.keys.first { $0.hasPrefix("other-box/") } }, "nothing ran on it")
@@ -4101,15 +4710,15 @@ extension CrewLauncherTests {
         let h = try remoteStarted()
         let old = try XCTUnwrap(h.address("fx-dev"))
         h.core.update { $0.facts[old]?["status"] = ["app": "claude-code", "state": "working"] }
-        // What a role is doing is not in the fingerprint: it is the same idle or working.
+        // What a role is doing is not confirmed: it is the same idle or working.
         let working = try revocation(h)
         h.core.update { $0.facts[old]?["status"] = ["app": "claude-code", "state": "idle"] }
         let idle = try revocation(h)
-        XCTAssertEqual(working.fingerprint, idle.fingerprint)
+        XCTAssertEqual(working.ends.confirmation, idle.ends.confirmation)
         XCTAssertFalse(working.lines.joined().contains("working"))
         h.core.update { $0.facts[old]?["status"] = ["app": "claude-code", "state": "working"] }
         // Confirmed while it was idle, it is working when the Revoke runs: the Revoke goes on, and the role stays on the dead hub.
-        let reply = try revoke(h, confirmed: idle.fingerprint)
+        let reply = try revoke(h, confirmed: idle.ends.confirmation)
         XCTAssertNil(h.terminals().first { $0.address == "t1" })
         XCTAssertEqual(h.terminals().first { $0.address == old }?.state, "live", "what is working is not touched")
         XCTAssertTrue(reply.warnings.contains("fx-dev: working; Bring Up replaces it when idle"), "\(reply.warnings)")
@@ -4124,19 +4733,16 @@ extension CrewLauncherTests {
                 "crew.project": crew, "crew.tab": "fx-lead", "crew.remote": "1", "herdr.tab": "\(crew)-other", "herdr.space": crew]))
         }
         // The plan of the crew as it is refuses two terminals of a role; the Revoke is what cuts access, so it does not.
-        let found = try XCTUnwrap(CrewLauncher.revocation(root: h.root, appSpace: nil, session: "crew-test", on: h.connection, host: h.tools.host,
-                                                          hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime))))
-        XCTAssertEqual(found.revocation.hubs, ["t1", "t7"])
-        _ = try CrewLauncher.revoke(root: h.root, space: "space-1", appSpace: nil, confirmed: found.revocation.fingerprint,
-                                    acceptedOptions: found.bundle.preview.claude?.fingerprint, on: h.connection, hc: "/usr/local/bin/hc",
-                                    session: "crew-test", crewCLI: h.cli, runtimeRoot: h.runtime, cancellation: nil, tools: h.tools)
+        let revocation = try revocation(h)
+        XCTAssertEqual(revocation.hubs, ["t1", "t7"])
+        _ = try revoke(h, confirmed: revocation.ends.confirmation)
         XCTAssertNil(h.terminals().first { $0.address == "t1" })
         XCTAssertNil(h.terminals().first { $0.address == "t7" })
         XCTAssertEqual(h.core.callsTo("terminal.kill").filter { ["t1", "t7"].contains($0.params["terminal"] as? String ?? "") }.count, 2)
         XCTAssertNotNil(liveAddress(h, "fx-lead"))
     }
 
-    func testAMachineTheHostsFileNoLongerNamesIsOfferedARevokeWithItsFingerprint() throws {
+    func testAMachineTheHostsFileNoLongerNamesIsOfferedARevokeWithWhatItEnds() throws {
         let h = try remoteStarted()
         let nonce = h.terminals().first { $0.address == "t1" }?.labels["crew.core"] ?? ""
         h.core.update { core in
@@ -4145,7 +4751,8 @@ extension CrewLauncherTests {
         }
         let plan = try planAgain(h)
         XCTAssertEqual(plan.revoke?.machines, ["old-box"])
-        XCTAssertEqual(plan.revoke?.fingerprint, try revocation(h).fingerprint)
+        XCTAssertEqual(plan.revoke?.confirmation, try revocation(h).ends.confirmation)
+        XCTAssertEqual(plan.revoke?.says, ["fx-dev is still placed on build-box, so it gets access to the new fx-lead. To keep build-box out, take fx-dev off it first."])
         XCTAssertTrue(plan.warnings.contains("old-box can still reach fx-lead until its terminal is replaced; Revoke ends it"), "\(plan.warnings)")
         XCTAssertEqual(h.core.callsTo("terminal.kill").count, 0, "a stray is never killed")
         // A crew with no stray offers none.

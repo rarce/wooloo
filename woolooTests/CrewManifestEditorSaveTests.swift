@@ -524,7 +524,7 @@ final class CrewManifestEditorSaveTests: XCTestCase {
         try "{".write(toFile: repo + "/.git/" + CrewHosts.file, atomically: true, encoding: .utf8)
         try edit([changedLead, dev], over: connection)
         assertFails("wooloo-crew-hosts.json cannot be read, so the roles on other machines cannot be checked. "
-                    + "Fix it before changing instructions, peers or board writer.") { try edit([changedLead, changedDev], over: connection) }
+                    + "Fix it. Move it aside only if no role runs on another machine: wooloo would start them all on this Mac.") { try edit([changedLead, changedDev], over: connection) }
         // Each placed role that the edit touches is asked about, `machine.list` once; one that is no role of the crew is not.
         try write(CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/srv/a").placing(role: "fx-gone", on: "third-box", root: "/srv/a"))
         try edit([changedLead, changedDev], over: connection)

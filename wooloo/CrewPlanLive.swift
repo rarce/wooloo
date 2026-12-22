@@ -1,3 +1,8 @@
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 import Foundation
 
 extension CrewPlanTerminal {
@@ -81,5 +86,49 @@ extension CrewPlanner {
         // `files::validate_config`: every file a start writes must be inside the checkout.
         if let problem = manifest.generatedPathProblem() { throw Failure(problem.message) }
         return (manifest, text)
+    }
+
+    /// The hub's role of the crew `crew`, for one of its terminals whose labels do not say that it was the hub: nil unless its hosts file
+    /// places a role on a machine. `directory` is where core started the terminal, which typing in it does not change; it is believed only
+    /// if the project it belongs to is this crew's, whose label is a digest of its folder. Nil also when anything cannot be read. It is asked as a
+    /// tab closes, so it runs no process, and for a crew with no hosts file it only looks for that file.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func hubRoleOfPlacedCrew(_ crew: String, startedIn directory: String) -> String? {
+        guard let root = mainCheckout(of: directory), case .hosts(let hosts) = CrewHostsStore.load(path: root + "/.git/" + CrewHosts.file),
+              !hosts.isEmpty, crewID(root: root) == crew else { return nil }
+        if let hub = hosts.hub { return hub }
+        guard let manifest = try? load(root: root).manifest else { return nil }
+        return hosts.hubRole(writer: manifest.board.writer, roles: manifest.roles.map(\.name))
+    }
+
+    /// The main checkout of the repository that `directory` is in, read from its files as Git does: the nearest `.git` above it, which is the
+    /// common directory, or in a worktree a file that names the worktree's own (`gitdir:`), which names the common one (`commondir`). Nil for a
+    /// repository whose common directory is not the `.git` of a checkout. What it returns is not checked here.
+    private static func mainCheckout(of directory: String) -> String? {
+        func firstLine(_ path: String) -> String? {
+            var status = stat()
+            guard stat(path, &status) == 0, status.st_mode & S_IFMT == S_IFREG, status.st_size <= 8192,
+                  let data = FileManager.default.contents(atPath: path) else { return nil }
+            return String(decoding: data, as: UTF8.self).split(separator: "\n").first.map(String.init)
+        }
+        func resolved(_ path: String, in folder: String) -> String {
+            ((path.hasPrefix("/") ? path : folder + "/" + path) as NSString).standardizingPath
+        }
+        guard directory.hasPrefix("/") else { return nil }
+        var folder = (directory as NSString).standardizingPath
+        while true {
+            let git = folder == "/" ? "/.git" : folder + "/.git"
+            var status = stat()
+            if stat(git, &status) == 0 {
+                if status.st_mode & S_IFMT == S_IFDIR { return folder }
+                guard let line = firstLine(git), line.hasPrefix("gitdir:") else { return nil }
+                let own = resolved(line.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces), in: folder)
+                guard let named = firstLine(own + "/commondir") else { return nil }
+                let common = resolved(named, in: own)
+                return common.hasSuffix("/.git") ? String(common.dropLast("/.git".count)) : nil
+            }
+            guard folder != "/" else { return nil }
+            folder = (folder as NSString).deletingLastPathComponent
+        }
     }
 }

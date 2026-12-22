@@ -34,6 +34,10 @@ extension CrewLauncher {
         private var launchVersion: String??
         /// A restart resumes without a fallback: it never starts a new conversation (`restartAgent`).
         var restarting = false
+        /// The role is the hub of roles on machines: it is not exited while a Revoke runs.
+        var restartsHub = false
+        /// The start that a Revoke makes once it is over.
+        var followsRevoke = false
 
         init(manifest: CrewManifest, root: String, crew: String, place: String, space: String, connection: CoreConnection,
              hc: String, session: String, tools: Tools, commonDirectory: String, cancellation: ProcessCancellation?) {
@@ -52,7 +56,11 @@ extension CrewLauncher {
 
         // MARK: Checks before anything changes
 
-        func checkCancelled() throws { if cancellation?.isCancelled == true { throw CancellationError() } }
+        /// Every wait of a start asks this. One of a crew with a role on a machine also ends when a Revoke runs, which ends the hub under it.
+        func checkCancelled() throws {
+            if cancellation?.isCancelled == true { throw CancellationError() }
+            try checkNoRevoke()
+        }
 
         /// `herdr::execute`'s first loop: every file a start writes and every worktree it makes is
         /// checked before the first change, so a refusal leaves nothing half done.
@@ -572,6 +580,7 @@ extension CrewLauncher {
             if let outcome = said(verdict) { return outcome }
             guard case .ready(let sendIf) = verdict else { return .leftAlone("not ready") }
             try checkCancelled()
+            if restartsHub, CrewRevokeLock.isTaken(in: commonDirectory) { return .leftAlone("a Revoke is running, or another program holds \(CrewRevokeLock.fileName)") }
             var parameters: [String: Any] = ["terminal": pane, "text": CrewRestart.exitText]
             if let sendIf { parameters["if"] = sendIf }
             do {
@@ -976,6 +985,7 @@ extension CrewLauncher.Run {
     /// person can edit the file. Nothing is asked once no role of a machine is left among them: what is made follows the plan, as if edited after it.
     func checkPlacements(of roles: [String]) throws {
         guard roles.contains(where: isRemote) else { return }
+        try checkNoRevoke()
         let held: CrewHosts
         switch CrewHostsStore.load(path: CrewBoardPath.join(commonDirectory, CrewHosts.file)) {
         case .hosts(let hosts): held = hosts
@@ -986,6 +996,14 @@ extension CrewLauncher.Run {
         if let changed = remote.hosts.firstChange(in: held, of: roles + [remote.hub].compactMap { $0 }) {
             throw CrewLauncher.Failure("\(changed) was changed since the plan was read, so the start stopped. Preview it again")
         }
+    }
+
+    /// Stops the start while a Revoke runs (`CrewRevokeLock`). It looks and then acts, so a hub can still be made just after: the Revoke looks again
+    /// once this start is over. A crew with no role on a machine does not look at the file. A restart looks
+    /// once, before `/exit` (`exitClaude`): after it the lead would only be left stopped.
+    func checkNoRevoke() throws {
+        guard !restarting, !remote.hosts.isEmpty, CrewRevokeLock.isTaken(in: commonDirectory) else { return }
+        throw CrewLauncher.Failure(CrewRevokeLock.stopped(in: commonDirectory, afterRevoke: followsRevoke))
     }
 
     /// Ends a remote role's terminal whose hub is gone, so that the same plan makes it again: what runs there is read again first
@@ -1111,6 +1129,8 @@ extension CrewLauncher.Run {
         // The mark next: a machine is given access by this run, so the hub is known to have granted it even if the run fails
         // half way, and without the mark no run is sent.
         let core = try markHub(hubAddress, before: label, on: machine)
+        // The last moment: this run is what gives the machine access.
+        try checkNoRevoke()
         let instance = tools.hex(8)
         let terminal = CrewRemoteLaunch.Terminal(machine: machine, hub: hubAddress, root: cwd, instance: instance, hubCore: core,
                                                  server: remote.server, session: session,
