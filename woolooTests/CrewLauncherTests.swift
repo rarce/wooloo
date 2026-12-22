@@ -2014,6 +2014,72 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(stuck.sent("fx-lead"), [])
     }
 
+    /// oh-my-zsh asks whether to update and reads one key: the first character of a line that wooloo types would answer it, and the shell would run the rest.
+    func testAShellThatAsksForAKeyGetsNothingUntilThePersonAnswers() throws {
+        let h = try harness()
+        h.core.update { $0.startupPhases = [.computes(0.02), .asksForKey, .computes(0.1)] }
+        let person = Thread {
+            for address in ["t1", "t2"] {
+                for _ in 0..<50 {
+                    // Later than the time after which a slow shell is typed to.
+                    Thread.sleep(forTimeInterval: 0.3)
+                    let answered = h.core.lock.withLock { () -> Bool in
+                        guard h.core.facts[address] != nil else { return false }
+                        let before = h.core.keysTyped.count
+                        h.core.pressKey("n", in: address)
+                        return h.core.keysTyped.count > before
+                    }
+                    if answered { break }
+                }
+            }
+        }
+        person.start()
+        let reply = try h.previewAndStart()
+        XCTAssertEqual(reply.warnings, [])
+        XCTAssertEqual(h.core.lock.withLock { h.core.keysTyped }, ["n", "n"], "only the person answered")
+        for role in ["fx-lead", "fx-dev"] { XCTAssertEqual(claudeLines(h, role), 1, "\(h.sent(role))") }
+    }
+
+    func testAShellThatAsksForAKeyAndIsNotAnsweredStopsTheStartAndSaysSo() throws {
+        let h = try harness()
+        h.tools.timing.shellWait = 0.2
+        h.core.update { $0.startupPhases = [.asksForKey] }
+        XCTAssertThrowsError(try h.previewAndStart()) {
+            let said = "could not start fx-lead: the shell in t1 is asking something and waits for a key; answer it there, and press Bring Up again"
+            XCTAssertTrue($0.localizedDescription.contains(said), $0.localizedDescription)
+        }
+        XCTAssertEqual(h.core.lock.withLock { h.core.keysTyped }, [])
+        XCTAssertEqual(h.sent("fx-lead"), [])
+    }
+
+    /// The line was typed ahead, and what comes to the front next is the profile's: its end is not Claude's.
+    func testProgramsOfASlowProfileAreNotTakenForAClaudeThatEnded() throws {
+        let h = try harness()
+        h.core.update { $0.startupPhases = [.computes(0.2), .runs(0.05), .computes(0.02), .runs(0.05), .computes(0.02)] }
+        let reply = try h.previewAndStart()
+        XCTAssertEqual(reply.warnings, [])
+        XCTAssertFalse(h.core.lock.withLock { h.core.typedAhead }.isEmpty)
+        for role in ["fx-lead", "fx-dev"] { XCTAssertEqual(claudeLines(h, role), 1, "\(h.sent(role))") }
+    }
+
+    /// Taken for an end, it would be followed by a second line that starts a new conversation.
+    func testAResumeTypedAheadOfASlowProfileIsTypedOnce() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        let sessions = try ["fx-lead", "fx-dev"].map { try XCTUnwrap(h.labels($0)?["crew.session"]) }
+        h.core.update { core in
+            (core.terminals, core.facts, core.sent) = ([], [:], [:])
+            core.startupPhases = [.computes(0.2), .runs(0.05), .computes(0.3)]
+        }
+        let reply = try h.previewAndStart()
+        XCTAssertEqual(reply.warnings, [])
+        XCTAssertFalse(h.core.lock.withLock { h.core.typedAhead }.isEmpty)
+        for (role, session) in zip(["fx-lead", "fx-dev"], sessions) {
+            XCTAssertEqual(claudeLines(h, role), 1, "\(h.sent(role))")
+            XCTAssertTrue(h.sent(role).first?.hasPrefix("claude --resume \(session) ") == true, "\(h.sent(role))")
+        }
+    }
+
     /// One that does not answer in the time a new shell is given: its line may still be read, so no second one follows it.
     func testAShellThatNeverAnswersGetsOneLineAndTheStartSaysToLook() throws {
         let h = try harness()

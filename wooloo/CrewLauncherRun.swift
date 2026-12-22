@@ -644,7 +644,8 @@ extension CrewLauncher {
         }
 
         /// Waits until the pane's shell is in front, and has been for `steady`, and says what the terminal is then. `starting` is one that may
-        /// still run its startup files, whose programs core does not always tell from the shell (`CrewMachines.readers`).
+        /// still run its startup files, whose programs core does not always tell from the shell (`CrewMachines.readers`), and which may ask
+        /// something that one key answers (the update question of oh-my-zsh): what wooloo types would be the answer, so the person's is waited for.
         private func awaitShell(name: String, pane: String, starting: Bool = false, steady: TimeInterval = 0) throws -> Facts {
             try awaitShell(name: name, pane: pane, starting: starting, prompt: false, steady: steady).facts
         }
@@ -656,7 +657,8 @@ extension CrewLauncher {
         }
 
         private func awaitShell(name: String, pane: String, starting: Bool, prompt: Bool, steady: TimeInterval) throws -> (facts: Facts, reads: Bool) {
-            let since = tools.clock()
+            var since = tools.clock()
+            var asksForKey = false
             var inLineMode: TimeInterval?
             var inFront: TimeInterval?
             var readers: [CrewMachines.Reader] = []
@@ -669,8 +671,12 @@ extension CrewLauncher {
                     inFront = start
                     if looked - start >= steady {
                         let answer = starting ? input(of: pane, now) : nil
+                        let asked = asksForKey
+                        asksForKey = answer.flatMap(CrewMachines.mode) == .key
+                        // Answered: the shell goes on with its files, and has the time of a new one for them.
+                        if asked, !asksForKey { since = looked }
                         readers = answer.flatMap(CrewMachines.readers) ?? []
-                        if readers.isEmpty {
+                        if readers.isEmpty, !asksForKey {
                             guard prompt, let answer, startsUp(now, answer) else { return (now, true) }
                             inLineMode = inLineMode ?? looked
                             if looked - inLineMode! >= tools.timing.exitGrace { return (now, false) }
@@ -679,9 +685,14 @@ extension CrewLauncher {
                         }
                     }
                 } else {
-                    (inFront, inLineMode, readers) = (nil, nil, [])
+                    if asksForKey { since = looked }
+                    (inFront, inLineMode, readers, asksForKey) = (nil, nil, [], false)
                 }
                 if inFront == nil, looked - since >= tools.timing.shellWait {
+                    if asksForKey {
+                        throw Failure("could not start \(name): the shell in \(pane) is asking something and waits for a key; answer it there, "
+                            + "and press Bring Up again")
+                    }
                     guard !readers.isEmpty else { throw Failure("could not start \(name) in \(pane): its shell is not in the foreground") }
                     throw Failure("could not start \(name): \(CrewMachines.named(readers)) may be reading the terminal \(pane); answer it or end it, "
                         + "and press Bring Up again")
@@ -699,7 +710,11 @@ extension CrewLauncher {
 
         /// The shell in front is not at its prompt, though it is one that would show it there: it reads its startup files, or runs a line.
         private func startsUp(_ facts: Facts, _ answer: CrewMachines.Exec) -> Bool {
-            CrewMachines.editsItsLine(facts.foreground?.argv) && CrewMachines.isInLineMode(answer) == true
+            switch CrewMachines.mode(answer) {
+            case .key: true
+            case .line: CrewMachines.editsItsLine(facts.foreground?.argv)
+            case .prompt, nil: false
+            }
         }
 
         private func type(_ line: String, name: String, pane: String) throws {
@@ -770,6 +785,7 @@ extension CrewLauncher {
             let sent = tools.clock()
             // Since when the shell may have been done with the line, as far as is known.
             var quiet = sent
+            // A program was in front since then: Claude, or while the line waits to be read, one that the startup files run.
             var seen = false
             while true {
                 try checkCancelled()
@@ -785,21 +801,24 @@ extension CrewLauncher {
                     return .reported(waiting: asking || !["idle", "done", "working"].contains(state))
                 }
                 if current.shellInFront {
-                    if seen { return .exited }
+                    if seen, reads { return .exited }
                     // A line that the shell may not have read yet is not one that ended, and a second one would be typed into the first one's Claude.
-                    if tools.clock() - sent >= timing.shellWait { return reads ? .exited : .unread }
-                    if tools.clock() - quiet >= timing.exitGrace {
+                    if seen || tools.clock() - quiet >= timing.exitGrace {
                         let answer = input(of: pane, current)
                         if let answer, startsUp(current, answer) {
                             // Not back at its prompt: it starts slowly, or is about to run the line.
-                            (quiet, reads) = (tools.clock(), false)
+                            (quiet, reads, seen) = (tools.clock(), false, false)
                         } else if reads {
                             return .exited
-                        } else if let answer, CrewMachines.isInLineMode(answer) == false {
-                            // At its prompt now: it has read the line, and Claude is given the time that any launch has.
-                            (quiet, reads) = (tools.clock(), true)
+                        } else if let answer, CrewMachines.mode(answer) == .prompt {
+                            // At its prompt now: it has read the line, or is about to, and Claude is given the time that any launch has.
+                            (quiet, reads, seen) = (tools.clock(), true, false)
+                        } else if seen {
+                            // One whose prompt cannot be told.
+                            return .exited
                         }
                     }
+                    if !reads, tools.clock() - sent >= timing.shellWait { return .unread }
                 } else if current.foreground?.argv?.contains(where: { $0.contains(Self.shellLabel + "=") }) != true {
                     // Anything in front but the check of the shell, which a late sample may still show.
                     seen = true
