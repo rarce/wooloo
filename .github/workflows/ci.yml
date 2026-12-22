@@ -1,145 +1,59 @@
+# Throwaway: the preparation of the 0.6.0 list, for real, on a disposable Mac. Never merged.
 name: CI
-
-# The quick check: both builds and every test that is not slow. The slow tests and the rest of the
-# verification run in full.yml, before a release is published and whenever someone starts it by hand.
-
 on:
   push:
-    branches: [main]
-  pull_request:
-
+    branches: [throwaway/mac-list]
 permissions:
   contents: read
-
 concurrency:
-  group: ci-${{ github.ref }}
+  group: mac-list
   cancel-in-progress: true
-
 jobs:
-  changes:
-    name: Classify changes
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      run_tests: ${{ steps.changes.outputs.run_tests }}
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
         with:
-          # The PR's merge commit includes its head, even for forks. The complete
-          # history lets the detector compare merge-base..head across every commit.
+          persist-credentials: false
           fetch-depth: 0
-          persist-credentials: false
-
-      - name: Classify changes
-        id: changes
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 scripts/ci_policy.py changes
-
-  # Two jobs so that each compile mode is checked. The strict one spends its time compiling, so the plain one runs
-  # most of the tests: scripts/ci-quick-tests.txt says which are slow and which classes the strict job takes.
-  plain:
-    name: macOS plain build and quick tests
-    needs: changes
-    if: needs.changes.outputs.run_tests == 'true'
-    runs-on: macos-26
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-
-      - name: Prepare the runner
-        id: prepare
-        uses: ./.github/actions/prepare-macos
-
-      - name: Test the Python tooling
-        run: python3 -m unittest discover -s scripts/tests -v
-
-      # Without strict concurrency, like the command in CLAUDE.md: the strict flag accepts code this rejects (an
-      # initializer whose default argument is main-actor isolated built strictly and failed plain).
-      - name: Test
-        run: bash scripts/ci-xcodebuild-test.sh plain
-
-      - name: Check what wooloo-crew links
-        run: scripts/check-crew-tool.sh links build/DerivedData/Build/Products/Debug/wooloo.app
-
-      - name: Compact Swift package cache
-        id: compact-swift-packages
-        if: steps.prepare.outputs.packages-hit != 'true'
-        continue-on-error: true
-        run: sh scripts/compact-swift-package-cache.sh build/DerivedData/SourcePackages
-
-      - name: Save Swift packages
-        if: steps.compact-swift-packages.outcome == 'success'
-        uses: actions/cache/save@v5
-        with:
-          path: build/DerivedData/SourcePackages
-          key: ${{ steps.prepare.outputs.packages-key }}
-
-      - name: Upload test results
-        # Also when the job times out, so a hang leaves its results behind.
-        if: failure() || cancelled()
-        uses: actions/upload-artifact@v6
-        with:
-          name: wooloo-test-results-plain
-          path: build/wooloo.xcresult
-
-  strict:
-    name: macOS strict build, audit and quick tests
-    needs: changes
-    if: needs.changes.outputs.run_tests == 'true'
-    runs-on: macos-26
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-
-      - name: Prepare the runner
-        uses: ./.github/actions/prepare-macos
-
-      - name: Test
-        run: bash scripts/ci-xcodebuild-test.sh strict
-
-      # The audit needs fresh compilation evidence for every migrated app source.
-      - name: Audit migrated concurrency boundaries
-        if: always() && !cancelled()
-        run: python3 scripts/concurrency_audit.py build/test.log
-
-      - name: Upload compiler log
+      - uses: ./.github/actions/prepare-macos
+      - name: Install hc and herdr
+        run: |
+          set -e
+          mkdir -p ~/.local/bin ~/dl; echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          curl -fsSL https://releases.herdr.dev/core/0.1.23/herdr-core-macos-aarch64.tar.gz -o ~/dl/hc.tar.gz
+          echo "42627cb9328d181b80aaa82f64e4f404fd7df12f9f8c723269d7208d5ea76d09  $HOME/dl/hc.tar.gz" | shasum -a 256 -c -
+          tar -xzf ~/dl/hc.tar.gz -C ~/dl; ls ~/dl
+          HC_INSTALL_DIR="$HOME/.local/bin" "$HOME/dl/Herdr Core.app/Contents/MacOS/herdr-core" --hc-install-bundle "$HOME/dl/Herdr Core.app/Contents/MacOS/herdr-core" "$HOME/.local/bin/herdr-core" || cp ~/dl/herdr-core ~/.local/bin/herdr-core
+          [ -e ~/.local/bin/hc ] || ln -s herdr-core ~/.local/bin/hc
+          scripts/bundle-herdr.sh --prepare; cp build/herdr/0.9.5/herdr-macos-aarch64 ~/.local/bin/herdr; chmod 755 ~/.local/bin/herdr
+          ~/.local/bin/hc --version; ~/.local/bin/herdr --version
+      - name: The list, in zsh
+        timeout-minutes: 45
+        run: |
+          printf 'export USERS=yes' > ~/.zprofile; mkdir -p ~/.ssh; printf 'ssh-ed25519 AAA me' > ~/.ssh/authorized_keys
+          git worktree add -q --detach ~/wooloo-0.6.0 HEAD
+          cat > ~/try.sh <<'X'
+          . ~/wooloo-0.6.0/scripts/manual-mac-checks.sh
+          cd $W
+          show() { sleep 12; echo "-- processes"; pgrep -fl 'core-review.*MacOS/wooloo'; for p in $(pgrep -f 'core-review.*MacOS/wooloo'); do ps eww -p $p | tr ' ' '\n' | grep -E '^(PATH|WOOLOO_|ZDOTDIR)'; done; find $T/state | head; screencapture -x ~/shot-$1.png; }
+          quit() { pkill -f 'core-review.*MacOS/wooloo'; sleep 3; }
+          t() { H run --bg --keep /usr/bin/env zsh -l > /tmp/o; a=$(grep -o '"t[0-9]*"' /tmp/o | sed -n 1p | tr -d '"'); s=$(date +%s); sleep 0.3; H send $a 'echo "U=[$USERS] Z=[$ZDOTDIR] H=[$HISTFILE]" end' > /dev/null; for i in $(seq 150); do H read $a 2>/dev/null | grep -c '^U=' > /dev/null && break; sleep 0.1; done; echo "$a $(H read $a | grep '^U=') after $(($(date +%s)-s)) s"; }
+          echo "== prepare"; prepare > ~/prepare.log 2>&1; echo "exit $?"; grep -E "BUILD|STOP|READY|error:|^hc " ~/prepare.log; tail -5 ~/prepare.log | cut -c1-300
+          show old; defaults read $ID | cut -c1-200 | head -30
+          echo "== shells"; t; slowshell on; t; slowshell off; t
+          echo "== core stopped and started"; H server stop; sleep 3; H server start; t; H ls --all --json | cut -c1-600
+          echo "== refusal, then app and slowapp"; cleanup; quit; app; show new; quit; slowapp; show slow
+          line down; sleep 2; T0=$T; HC_SESSION=$SESSION $T0/line/hc connect < /dev/null; echo "down: exit $?"; line normal; quit
+          echo "== again"; again; show again; quit
+          echo "== files of the session"; find ~ -name "*wooloo-060-check*" -not -path "*/dl/*" 2>/dev/null; launchctl list | grep -i herdr
+          echo "== cleanup"; save_keys; printf '\nssh-ed25519 BBB phone\n' >> ~/.ssh/authorized_keys; cleanup; cleanup keep-key; echo "exit $?"; pwd
+          echo "== left"; find ~ -name "*wooloo-060-check*" -not -path "*/dl/*" 2>/dev/null; launchctl list | grep -i herdr; ls -d ~/wooloo*; git worktree list; defaults read $ID 2>&1 | head -3; defaults read dev.wooloo.app 2>&1 | head -3; cat ~/.zprofile; echo; pgrep -fl "herdr|hc " | head
+          X
+          sed -i '' 's/^          //' ~/try.sh; zsh -f ~/try.sh
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v6
         with:
-          name: wooloo-concurrency-log
-          path: build/test.log
-          if-no-files-found: warn
-
-      - name: Upload test results
-        if: failure() || cancelled()
-        uses: actions/upload-artifact@v6
-        with:
-          name: wooloo-test-results-strict
-          path: build/wooloo.xcresult
-
-  result:
-    # Keep the required check's name stable. A skipped dependency by itself can
-    # satisfy branch protection; explicitly reject failures and unintended skips.
-    name: Build and test
-    needs: [changes, plain, strict]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-
-      - name: Check CI results
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          RUN_TESTS: ${{ needs.changes.outputs.run_tests }}
-          PLAIN_RESULT: ${{ needs.plain.result }}
-          STRICT_RESULT: ${{ needs.strict.result }}
-        run: python3 scripts/ci_policy.py result
+          name: shots
+          path: ~/*.png

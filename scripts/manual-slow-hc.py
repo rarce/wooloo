@@ -4,7 +4,8 @@
 A stand-in for herdr-core's `hc` whose line can be slow, silent or down, to see what wooloo does
 with typing then, without touching the Mac's network. Copied as `hc` into a folder of its own that
 only one test app has first in its PATH, it passes everything to the real hc, whose path is in the
-file `real` beside it. docs/releases/v0.6.0-mac-checks.md has the steps.
+file `real` beside it. manual-mac-checks.sh sets it up, and docs/releases/v0.6.0-mac-checks.md has
+the steps.
 
 The file `line` beside it says how `hc connect` behaves, and can change at any time:
   normal     nothing changes
