@@ -161,12 +161,12 @@ extension CrewLauncher {
 
     /// What a Revoke would end now, for the person to confirm, and what to say with it. Read on this Mac: no machine is asked, so it is there at once.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
-    static func revokeEnds(root: String, on connection: CoreConnection, host: CrewBoardHost) throws -> (ends: CrewRevokeEnds, says: [String]) {
+    static func revokeEnds(root: String, session: String, on connection: CoreConnection, host: CrewBoardHost) throws -> (ends: CrewRevokeEnds, says: [String]) {
         let files = RevokeFiles(root: root, host: host), crew = CrewPlanner.crewID(root: root)
         let terminals: [CrewPlanTerminal]
         do { terminals = try CrewPlanTerminal.known(on: connection) } catch {
             throw Failure("wooloo could not read the terminals of herdr-core (\(CrewLauncher.reason(error))), so it doesn't know what to revoke. Nothing was "
-                + "ended: the machines can still reach the hub. \(cutByHand(files.hosts))")
+                + "ended: the machines can still reach the hub. \(cutByHand(files.hosts, session: session))")
         }
         let ends = CrewRevokeEnds(terminals: terminals, crew: crew, hubRole: files.hubRole, core: connection.hello?.core.id ?? "", root: root, hosts: files.hosts,
                                   manifest: files.text.map(CrewManifestStore.revision(of:)))
@@ -198,11 +198,12 @@ extension CrewLauncher {
     /// What ends an access when core's list cannot be read, as with labels that make it larger than a connection takes: `hc` reads less of each terminal.
     /// With a machine's own terminals that large `hc ls` may fail too. Removing the machine takes its terminals off the list, and it reaches nothing until
     /// it is added again.
-    private static func cutByHand(_ hosts: CrewHosts?) -> String {
+    private static func cutByHand(_ hosts: CrewHosts?, session: String) -> String {
+        func hc(_ words: String) -> String { CrewMachines.advised(words, session: session) }
         let machines = hosts?.machines.keys.sorted() ?? []
-        return "To end an access now, use a terminal of this Mac: `hc ls` shows the terminals and their addresses, and `hc kill` and then `hc rm`, each with the "
-            + "address, end the hub's. If `hc ls` fails too, "
-            + (machines.isEmpty ? "`hc machine rm` with a machine's name" : machines.map { "`hc machine rm \($0)`" }.joined(separator: ", "))
+        return "To end an access now, use a terminal of this Mac: \(hc("ls")) shows the terminals and their addresses, and \(hc("kill")) and then \(hc("rm")), each with the "
+            + "address, end the hub's. If that list fails too, "
+            + (machines.isEmpty ? "\(hc("machine rm")) with a machine's name" : machines.map { hc("machine rm \($0)") }.joined(separator: ", "))
             + " keeps that machine out until it is added again: revoke before that. A terminal with very large labels may be why: once it is removed, Revoke works again."
     }
 
@@ -211,7 +212,7 @@ extension CrewLauncher {
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func revocation(root: String, appSpace: String?, session: String, on connection: CoreConnection, host: CrewBoardHost,
                            hostsAcceptance: CrewHostsAcceptance) throws -> Revocation {
-        let (ends, says) = try revokeEnds(root: root, on: connection, host: host)
+        let (ends, says) = try revokeEnds(root: root, session: session, on: connection, host: host)
         var revocation = Revocation(ends: ends, says: says)
         guard !ends.isEmpty, let dry = try? CrewPlanner.planBundle(root: root, appSpace: appSpace, revoking: true, session: session, on: connection, host: host,
                                                                    hostsAcceptance: hostsAcceptance) else { return revocation }
@@ -502,7 +503,7 @@ extension CrewLauncher {
                     var why = "another command was still changing this crew and may have given access again", advice = ""
                     if !isListed {
                         why = "wooloo could not read what else herdr-core has (\(CrewLauncher.reason(error))), so another terminal may still give access"
-                        advice = " " + CrewLauncher.cutByHand(RevokeFiles(root: root, commonDirectory: commonDirectory).hosts)
+                        advice = " " + CrewLauncher.cutByHand(RevokeFiles(root: root, commonDirectory: commonDirectory).hosts, session: here.session)
                     } else if !(error is CancellationError), error as? CrewSaveError != .busy {
                         why = "wooloo could not look again for what else gives access (\(CrewLauncher.reason(error)))"
                     }
@@ -716,7 +717,7 @@ extension CrewLauncher {
         private var notEnded: String {
             alive.sorted { $0.key < $1.key }.map { " \($0.key) could not be ended (\($0.value)), so the machines may still reach it." }.joined()
                 + unsure.sorted { $0.key < $1.key }.map { " \($0.key) was told to end, but wooloo could not read whether it did (\($0.value)): the machines may still reach it. "
-                    + "`hc kill \($0.key)` and `hc rm \($0.key)` in a terminal of this Mac end it." }.joined() + othersNow + markedNow + keptNow
+                    + "\(CrewMachines.advised("kill \($0.key)", session: here.session)) and \(CrewMachines.advised("rm \($0.key)", session: here.session)) in a terminal of this Mac end it." }.joined() + othersNow + markedNow + keptNow
         }
         var openMessagesNow: String { openMessages.map { " \($0)." }.joined() }
         var unclaimable: String {

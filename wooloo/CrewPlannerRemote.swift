@@ -24,9 +24,9 @@ extension CrewPlanner {
 
         for (role, recorded, replaced) in deferred {
             guard let verdict = found.first(where: { $0.role == role.name }), verdict.ready else {
-                let sentences = CrewRemotePlan.warnings(found.filter { $0.role == role.name })
+                let sentences = CrewRemotePlan.warnings(found.filter { $0.role == role.name }, session: remote.here.session)
                 plan.verdicts.append((role.name, .leaveAlone(sentences.first ?? "it cannot start on its machine")))
-                let nobody = CrewRemotePlan.Problem.noRoleHere.message(role: role.name, machine: "")
+                let nobody = CrewRemotePlan.Problem.noRoleHere.message(role: role.name, machine: "", session: remote.here.session)
                 for sentence in sentences where sentence != nobody { plan.steps.append(.warn(sentence)) }
                 continue
             }
@@ -58,13 +58,13 @@ extension CrewPlanner {
         }
         // A hub that the file places on a machine is its mistake too, whatever the plan decided for the lead: it runs here, or nothing does.
         if hub == nil, !roles.isEmpty {
-            plan.steps.append(.warn(CrewRemotePlan.Problem.noRoleHere.message(role: "", machine: "")))
+            plan.steps.append(.warn(CrewRemotePlan.Problem.noRoleHere.message(role: "", machine: "", session: remote.here.session)))
         } else if let hub, let machine = remote.hosts.machine(of: hub), roles.contains(where: { $0.name == hub }), !deferred.contains(where: { $0.role.name == hub }) {
-            plan.steps.append(.warn(CrewRemotePlan.Problem.isTheHub.message(role: hub, machine: machine)))
+            plan.steps.append(.warn(CrewRemotePlan.Problem.isTheHub.message(role: hub, machine: machine, session: remote.here.session)))
         }
         // A role the hosts file places that the crew does not have is the file's mistake, said once.
         for verdict in found where verdict.problems.contains(.unknownRole) {
-            plan.steps.append(.warn(CrewRemotePlan.Problem.unknownRole.message(role: verdict.role, machine: verdict.machine)))
+            plan.steps.append(.warn(CrewRemotePlan.Problem.unknownRole.message(role: verdict.role, machine: verdict.machine, session: remote.here.session)))
         }
         // The plan lists the roles in the manifest's order, whoever was decided last.
         let order = Dictionary(uniqueKeysWithValues: roles.enumerated().map { ($1.name, $0) })
@@ -169,11 +169,11 @@ extension CrewPlanner {
         }
         // It is replaced only on the machine it was launched on, and on another one no session can bring it up or stop it.
         if let placement = remote.hosts.placement(on: machine), CrewMachines.isAnother(machine, than: placement, in: remote.facts.machines) {
-            return CrewRemotePlan.Problem.anotherMachine.message(role: role, machine: machine)
+            return CrewRemotePlan.Problem.anotherMachine.message(role: role, machine: machine, session: remote.here.session)
         }
         guard terminals(of: role, on: machine, crew: crew, in: remote.terminals).isEmpty else { return nil }
         if let session = heldBy(role, on: machine, in: remote) { return started(role, from: session) }
-        return CrewRemotePlan.presenceProblem(on: machine, facts: remote.facts)?.message(role: role, machine: machine)
+        return CrewRemotePlan.presenceProblem(on: machine, facts: remote.facts)?.message(role: role, machine: machine, session: remote.here.session)
     }
 
     // MARK: Which core and session a role comes from (design.md, "Phase 4", H5 and H6)
@@ -218,7 +218,7 @@ extension CrewPlanner {
         /// It names the conversation that the plan would resume. Two agents would then work as the role, under one id. A machine can know that
         /// id without having run the role (design.md, "What a machine's row counts for"), so it never holds back the hub.
         let sameConversation: Bool
-        /// The core's session that lists it. A command for a terminal names it, or it reaches whichever core that terminal's `hc` uses.
+        /// The core's session that lists it, for the commands to run.
         let session: String
 
         private var seen: String { "\(machine) has a terminal that says it is \(role) (\(address))" }
@@ -227,13 +227,13 @@ extension CrewPlanner {
         var why: String {
             "\(seen) with the conversation that \(role) would resume, and \(CrewHosts.file) does not place \(role) there, so its role is left as it is. "
                 + "Start a new conversation for \(role), or close that terminal on \(machine) (its conversation stays there), or take \(machine) out of "
-                + "herdr-core with `HC_SESSION=\(session) hc machine rm \(machine)`, which only suspends the access it has until it is added again"
+                + "herdr-core with \(CrewMachines.advised("machine rm \(machine)", session: session)), which only suspends the access it has until it is added again"
         }
 
         /// What is said when it holds nothing back.
         var warning: String {
             "\(seen), and \(CrewHosts.file) does not place \(role) there. It does not count as \(role): if its agent still runs there, close it "
-                + "(`HC_SESSION=\(session) hc kill \(address)` on this Mac ends it), or two agents work as \(role)"
+                + "(\(CrewMachines.advised("kill \(address)", session: session)) on this Mac ends it), or two agents work as \(role)"
         }
     }
 

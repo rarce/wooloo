@@ -4059,7 +4059,7 @@ extension CrewLauncherTests {
     func testARevokeEndsTheHubBeforeItAsksAnythingOfAMachine() throws {
         let h = try remoteStarted()
         h.screen("fx-dev", Self.emptyPrompt)
-        let ends = try CrewLauncher.revokeEnds(root: h.root, on: h.connection, host: h.tools.host).ends
+        let ends = try CrewLauncher.revokeEnds(root: h.root, session: "crew-test", on: h.connection, host: h.tools.host).ends
         let before = h.core.lock.withLock { h.core.calls.count }
         _ = try revoke(h, confirmed: ends.confirmation)
         let calls = h.core.lock.withLock { Array(h.core.calls.dropFirst(before)) }
@@ -4071,7 +4071,7 @@ extension CrewLauncherTests {
     func testWhatARevokeEndsIsKnownWithoutAskingAMachine() throws {
         let h = try remoteStarted()
         let before = h.core.lock.withLock { h.core.calls.count }
-        let (ends, says) = try CrewLauncher.revokeEnds(root: h.root, on: h.connection, host: h.tools.host)
+        let (ends, says) = try CrewLauncher.revokeEnds(root: h.root, session: "crew-test", on: h.connection, host: h.tools.host)
         XCTAssertEqual(h.core.lock.withLock { h.core.calls.dropFirst(before).map(\.method) }, ["events.subscribe"])
         XCTAssertEqual(ends.hubs.map(\.address), ["t1"])
         XCTAssertEqual(says, ["fx-dev is still placed on build-box, so it gets access to the new fx-lead. To keep build-box out, take fx-dev off it first."])
@@ -4153,7 +4153,7 @@ extension CrewLauncherTests {
                 _ = try h.connection.call("terminal.kill", ["terminal": "t1"], as: CrewLauncher.Accepted.self)
                 _ = try h.connection.call("terminal.rm", ["terminal": "t1"], as: CrewLauncher.Accepted.self)
             }
-            let (ends, says) = try CrewLauncher.revokeEnds(root: h.root, on: h.connection, host: h.tools.host)
+            let (ends, says) = try CrewLauncher.revokeEnds(root: h.root, session: "crew-test", on: h.connection, host: h.tools.host)
             XCTAssertTrue(ends.isEmpty)
             XCTAssertEqual(says, ["wooloo-crew-hosts.json cannot be read and no terminal of this crew is marked as the hub, so wooloo doesn't know of one to end."
                 + (closed ? "" : " It is usually fx-lead's (t1).") + " Fix the file and revoke again: then the hub's role is known. If you know which terminal it is, close its tab: "
@@ -4272,8 +4272,8 @@ extension CrewLauncherTests {
         XCTAssertEqual(ends.records.map(\.address), ["t8"])
         // What core says of each terminal may be too large as well.
         h.core.update { $0.repliesTooLarge = { ["events.subscribe", "terminal.list", "terminal.get"].contains($0.method) } }
-        let byHand = "To end an access now, use a terminal of this Mac: `hc ls` shows the terminals and their addresses, and `hc kill` and then `hc rm`, each with the address, "
-            + "end the hub's. If `hc ls` fails too, `hc machine rm build-box` keeps that machine out until it is added again: revoke before that. A terminal with very large labels may be why: once it is removed, "
+        let byHand = "To end an access now, use a terminal of this Mac: `env -u HC_SOCKET HC_SESSION=crew-test hc ls` shows the terminals and their addresses, and `env -u HC_SOCKET HC_SESSION=crew-test hc kill` and then `env -u HC_SOCKET HC_SESSION=crew-test hc rm`, each with the address, "
+            + "end the hub's. If that list fails too, `env -u HC_SOCKET HC_SESSION=crew-test hc machine rm build-box` keeps that machine out until it is added again: revoke before that. A terminal with very large labels may be why: once it is removed, "
             + "Revoke works again."
         XCTAssertThrowsError(try revoke(h, confirmed: ends.confirmation)) {
             XCTAssertEqual($0.localizedDescription, "The hub was ended, but wooloo could not read what else herdr-core has (The connection to herdr-core ended), so another "
@@ -4282,7 +4282,7 @@ extension CrewLauncherTests {
         XCTAssertEqual(h.terminals().map(\.address), ["build-box/t2"], "the confirmed record goes too")
         // The preview, which has nothing confirmed to end.
         mark(h, "t9")
-        XCTAssertThrowsError(try CrewLauncher.revokeEnds(root: h.root, on: try connect(h), host: h.tools.host)) {
+        XCTAssertThrowsError(try CrewLauncher.revokeEnds(root: h.root, session: "crew-test", on: try connect(h), host: h.tools.host)) {
             XCTAssertEqual($0.localizedDescription, "wooloo could not read the terminals of herdr-core (The connection to herdr-core ended), so it doesn't know what to revoke. "
                 + "Nothing was ended: the machines can still reach the hub. " + byHand)
         }
@@ -4318,7 +4318,7 @@ extension CrewLauncherTests {
                 // One that works removes the record at the second try, which says that it is gone.
                 XCTAssertEqual(said.hasPrefix("The hub was ended, but "), works, said)
                 XCTAssertEqual(said.contains("t1 was told to end, but wooloo could not read whether it did (The connection to herdr-core ended): the machines may still reach it. "
-                    + "`hc kill t1` and `hc rm t1` in a terminal of this Mac end it."), !works, said)
+                    + "`env -u HC_SOCKET HC_SESSION=crew-test hc kill t1` and `env -u HC_SOCKET HC_SESSION=crew-test hc rm t1` in a terminal of this Mac end it."), !works, said)
                 XCTAssertEqual(said.hasPrefix("t1 was told to end, but "), listed, said)
                 XCTAssertFalse(said.contains("Revoked"), said)
             }

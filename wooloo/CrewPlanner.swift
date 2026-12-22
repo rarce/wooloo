@@ -301,9 +301,9 @@ enum CrewPlanner {
                     // Resuming the tab that is here would open the conversation twice if the role runs on its machine.
                     plan.verdicts.append((role.name, .leaveAlone(why)))
                     plan.steps.append(.warn(why))
-                } else if let machine = remote?.hosts.machine(of: role.name), let front, let doubt = front.doubt,
+                } else if let remote, let machine = remote.hosts.machine(of: role.name), let front, let doubt = front.doubt,
                           let problem = CrewRemotePlan.hubProblem(doubt, hub: front.role) {
-                    let why = problem.message(role: role.name, machine: machine)
+                    let why = problem.message(role: role.name, machine: machine, session: remote.here.session)
                     plan.verdicts.append((role.name, .leaveAlone(why)))
                     plan.steps.append(.warn(why))
                 } else {

@@ -108,8 +108,8 @@ enum CrewPlacementChange {
         }
         let names = manifest.roles.map(\.name), hub = hosts.hubRole(writer: manifest.board.writer, roles: names)
         if let place {
-            if known?.worktree == true { throw refused(.worktreeRole, role, place.machine) }
-            if role == hub { throw refused(.isTheHub, role, place.machine) }
+            if known?.worktree == true { throw refused(.worktreeRole, role, place.machine, session) }
+            if role == hub { throw refused(.isTheHub, role, place.machine, session) }
         }
         let next = try placing(role, in: place, over: hosts, hub: hub, writer: manifest.board.writer, names: names)
 
@@ -225,7 +225,7 @@ enum CrewPlacementChange {
         terminal.address.firstIndex(of: "/").map { String(terminal.address[..<$0]) }
     }
 
-    private static func refused(_ problem: CrewRemotePlan.Problem, _ role: String, _ machine: String) -> CrewSaveError {
-        .refused(problem.message(role: role, machine: machine) + ".")
+    private static func refused(_ problem: CrewRemotePlan.Problem, _ role: String, _ machine: String, _ session: String) -> CrewSaveError {
+        .refused(problem.message(role: role, machine: machine, session: session) + ".")
     }
 }

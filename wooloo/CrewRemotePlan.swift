@@ -140,8 +140,8 @@ enum CrewRemotePlan {
         /// The root has a `'` or a `\` (`CrewHostsPath.shellSafe`): nothing is run on the machine for it.
         case unsafeRoot
 
-        /// One plain sentence, for a plan's warning; `role` and `machine` name who it is about.
-        func message(role: String, machine: String) -> String {
+        /// One plain sentence, for a plan's warning; `role` and `machine` name who it is about, and `session` this core's.
+        func message(role: String, machine: String, session: String) -> String {
             switch self {
             case .worktreeRole:
                 "\(role) uses a worktree; roles on another machine can't use one yet: set worktree = false or keep it on this Mac"
@@ -154,7 +154,7 @@ enum CrewRemotePlan {
             case .machinesUnreadable:
                 "could not read the machines of this core, so \(machine) cannot be checked"
             case .unknownMachine:
-                "\(machine) is not among the machines of this core: add it with `hc machine add`"
+                "\(machine) is not among the machines of this core: add it with \(CrewMachines.advised("machine add", session: session))"
             case .machineNotConnected(let state, let why):
                 "\(machine) is not connected (\(state)\(why.map { ": \($0)" } ?? ""))"
             case .anotherMachine:
@@ -169,7 +169,7 @@ enum CrewRemotePlan {
             case .hubCoreUnknown:
                 "could not tell which version of herdr-core runs the hub; remote roles need \(CrewRemotePlan.minimumCore) or newer"
             case .hubCoreOld(let version):
-                "the hub's herdr-core is \(version); remote roles need \(CrewRemotePlan.minimumCore) or newer. Update it with `hc update`"
+                "the hub's herdr-core is \(version); remote roles need \(CrewRemotePlan.minimumCore) or newer. Update it with \(CrewMachines.advised("update", session: session))"
             case .machineCoreUnknown:
                 "could not tell which version of herdr-core runs on \(machine); remote roles need \(CrewRemotePlan.minimumCore) or newer"
             case .machineCoreOld(let version):
@@ -313,9 +313,9 @@ enum CrewRemotePlan {
     }
 
     /// The plan's warnings: each problem of each role as its sentence, once (the hub's problems are the same for every role).
-    static func warnings(_ verdicts: [Verdict]) -> [String] {
+    static func warnings(_ verdicts: [Verdict], session: String) -> [String] {
         var seen: Set<String> = []
-        return verdicts.flatMap { verdict in verdict.problems.map { $0.message(role: verdict.role, machine: verdict.machine) } }
+        return verdicts.flatMap { verdict in verdict.problems.map { $0.message(role: verdict.role, machine: verdict.machine, session: session) } }
             .filter { seen.insert($0).inserted }
     }
 }

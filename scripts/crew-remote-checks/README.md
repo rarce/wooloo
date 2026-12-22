@@ -63,4 +63,4 @@ network), several unix users on M, or two hubs to one M, and it does not read `~
 
 `Dockerfile` (one image for both hosts), `run.sh` (network, containers, key, cores, `hc machine add`), `all.sh`,
 `checks/lib.sh` (shared helpers: the launch parameters of §8 as `role_params`), `tools/fake-claude`, `tools/rpc.py` (a one-call
-JSON-RPC client for a core's socket), `mac/place.py` (places a role of a test crew by hand, for `docs/crew-remote-mac-check.md`), `tools/draft.py` (a person typing a draft into the hub terminal).
+JSON-RPC client for a core's socket), `mac/session.sh` and `mac/place.py` (the commands of `docs/crew-remote-mac-check.md`, and the placement of its role), `tools/draft.py` (a person typing a draft into the hub terminal).
