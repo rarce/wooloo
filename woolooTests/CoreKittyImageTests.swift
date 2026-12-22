@@ -360,6 +360,8 @@ final class CoreKittyImageTests: XCTestCase {
         let extraPaintIDs = OSAllocatedUnfairLock(initialState: [UInt32]())
         let drainHeld = OSAllocatedUnfairLock(initialState: false)
         let watchersHeld = OSAllocatedUnfairLock(initialState: false)
+        /// Run once on the presentation's thread, where a pass has attached the tab's terminals and is about to start the watchers.
+        let beforeWatchers = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
         var worker: Task<Void, Error>?
 
         /// A new presentation of the same backend and core, as a reconnect makes.
@@ -396,8 +398,11 @@ final class CoreKittyImageTests: XCTestCase {
             }
             presentation.imageClock = { [clock] in clock.withLock { $0 } }
             presentation.watchesImages = watches
-            let drainHeld = drainHeld, watchersHeld = watchersHeld
-            presentation.watchersHeld = { watchersHeld.withLock { $0 } }
+            let drainHeld = drainHeld, watchersHeld = watchersHeld, beforeWatchers = beforeWatchers
+            presentation.watchersHeld = {
+                beforeWatchers.withLock { action in defer { action = nil }; return action }?()
+                return watchersHeld.withLock { $0 }
+            }
             presentation.drainHeld = { drainHeld.withLock { $0 } }
             presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: focused)
             presentation.focus(tabID: "tab-t1")
@@ -408,12 +413,20 @@ final class CoreKittyImageTests: XCTestCase {
             core.lock.withLock { core.calls.filter { $0.method == "terminal.attach" && $0.params["terminal"] as? String == terminal }.map(\.params) }
         }
 
-        /// Channels opened by `observe: true` attaches of `terminal`, in the order they attached.
-        func observerChannels() -> [UInt32] {
+        /// The channels of the watchers' attaches, of `terminal` or of any, in the order they attached.
+        func observerChannels(of terminal: String? = nil) -> [UInt32] { channels(watching: true, of: terminal) }
+
+        /// The channels of the window's own attaches of `terminal`, in the order they attached.
+        func windowChannels(of terminal: String) -> [UInt32] { channels(watching: false, of: terminal) }
+
+        /// A watcher and the tab the window goes to attach in either order, so a channel is found by its call and not by its place.
+        private func channels(watching: Bool, of terminal: String?) -> [UInt32] {
             // Attach order is the channel order of the server.
             let calls = core.lock.withLock { core.calls.filter { $0.method == "terminal.attach" } }
-            let all = channels()
-            return zip(calls, all).filter { $0.0.params["observe"] as? Bool == true && $0.0.params["history"] as? Int == 0 }.map(\.1)
+            return zip(calls, channels()).filter { call, _ in
+                (call.params["observe"] as? Bool == true && call.params["history"] as? Int == 0) == watching
+                    && (terminal == nil || call.params["terminal"] as? String == terminal)
+            }.map(\.1)
         }
 
         func frames(on channel: UInt32, _ kind: CoreFrameKind? = nil) -> [CoreFrame] {
@@ -786,16 +799,22 @@ final class CoreKittyImageTests: XCTestCase {
 
     // MARK: Watcher (commit 2)
 
-    /// The program draws image 31 in `t1`, and the window goes to `t2`, which starts t1's watcher.
+    /// The program draws image 31 in `t1`, and the window goes to `t2`, which starts t1's watcher: its channel. With `watcherFirst` the
+    /// window goes there while a pass is under way, so that the watcher attaches before `t2` does. Otherwise either may be first.
     @MainActor
-    private func leaveWatched(_ rig: Rig) async throws -> UInt32 {
+    private func leaveWatched(_ rig: Rig, watcherFirst: Bool = false) async throws -> UInt32 {
         rig.start()
         try await rig.wait("first attach") { rig.channels().count == 1 }
         rig.server?.send(transmit(31) + place(31) + placeholders(31), on: rig.channels()[0])
         try await rig.wait("the image on screen") { rig.surfaces(of: "t1").contains { $0.graphics.count == 2 } }
-        rig.presentation.focus(tabID: "tab-t2")
-        try await rig.wait("the watcher") { rig.channels().count == 3 && !rig.surfaces(of: "t2").isEmpty }
-        let watcher = rig.channels()[2]
+        let presentation = rig.presentation
+        if watcherFirst {
+            rig.beforeWatchers.withLock { $0 = { presentation.focus(tabID: "tab-t2") } }
+        } else {
+            presentation.focus(tabID: "tab-t2")
+        }
+        try await rig.wait("the watcher") { rig.observerChannels(of: "t1").count == 1 && !rig.surfaces(of: "t2").isEmpty }
+        let watcher = rig.observerChannels(of: "t1")[0]
         try await rig.wait("the old stream closed") { !rig.frames(on: rig.channels()[0], .close).isEmpty }
         return watcher
     }
@@ -838,6 +857,26 @@ final class CoreKittyImageTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(150))
         let again = try await returnToT1(rig)
         XCTAssertEqual(again.first?.graphics.count, 4, "The image drawn while away is restored with the older one")
+        XCTAssertTrue(again.allSatisfy { $0.graphics.count == 4 })
+        await rig.stop()
+    }
+
+    /// The window left `t1` while a pass was under way, so its watcher attached before the tab the window went to (#544).
+    @MainActor
+    func testTheImagesStayWhenTheWatcherAttachesBeforeTheNextTab() async throws {
+        let rig = Rig(focused: true, owner: self, watches: true)
+        defer { Task { await rig.stop() } }
+        let watcher = try await leaveWatched(rig, watcherFirst: true)
+        XCTAssertEqual(rig.channels().count, 3)
+        XCTAssertEqual(rig.channels()[1], watcher, "This is the order the test is about")
+        XCTAssertEqual(rig.windowChannels(of: "t2"), [rig.channels()[2]])
+        rig.extraPaintIDs.withLock { $0 = [51] }
+        rig.server?.send(transmit(51) + place(51), on: watcher)
+        try await Task.sleep(for: .milliseconds(150))
+        let kinds = Set(rig.frames(on: watcher).map(\.kind))
+        XCTAssertTrue(kinds.isSubset(of: [.credit]), "Only the window's own stream sends focus: \(kinds)")
+        let again = try await returnToT1(rig)
+        XCTAssertEqual(again.first?.graphics.count, 4)
         XCTAssertTrue(again.allSatisfy { $0.graphics.count == 4 })
         await rig.stop()
     }
@@ -1182,7 +1221,7 @@ final class CoreKittyImageTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
         }
         try await rig.wait("a watcher for each terminal left") { rig.observerChannels().count == 9 }
-        try await rig.wait("the first watcher gave way") { !rig.frames(on: rig.observerChannels()[0], .close).isEmpty }
+        try await rig.wait("the first watcher gave way") { !rig.frames(on: rig.observerChannels(of: "t1")[0], .close).isEmpty }
         let again = try await returnToT1(rig, channels: 1)
         XCTAssertEqual(again.first?.graphics.count, 2, "Its images went to the store, not nowhere")
         await rig.stop()
@@ -1251,6 +1290,8 @@ final class CoreKittyImageTests: XCTestCase {
         rig.core.holdReplyIf = nil
         rig.server?.releaseReplies()
         try await rig.wait("the old stream closed") { !rig.frames(on: rig.channels()[0], .close).isEmpty }
+        // A watcher that attached first kept t2 waiting for its reply.
+        try await rig.wait("t2") { !rig.surfaces(of: "t2").isEmpty }
         rig.extraPaintIDs.withLock { $0 = [51] }
         let again = try await returnToT1(rig, channels: 4)
         XCTAssertEqual(again.first?.graphics.count, 4)
@@ -1413,7 +1454,7 @@ final class CoreKittyImageTests: XCTestCase {
         let rig = Rig(focused: true, owner: self, watches: true)
         defer { Task { await rig.stop() } }
         _ = try await leaveWatched(rig)
-        let visible = rig.channels()[1]
+        let visible = try XCTUnwrap(rig.windowChannels(of: "t2").first)
         rig.server?.send(Data((1...300).map { "needle \($0)" }.joined(separator: "\r\n").utf8), on: visible)
         try await rig.wait("output in") { rig.surfaces(of: "t2").count > 1 }
         let presentation = rig.presentation
@@ -1453,7 +1494,7 @@ final class CoreKittyImageTests: XCTestCase {
             let rig = Rig(focused: true, owner: self, watches: true)
             defer { Task { await rig.stop() } }
             _ = try await leaveWatched(rig)
-            let visible = rig.channels()[1]
+            let visible = try XCTUnwrap(rig.windowChannels(of: "t2").first)
             var written = 0, index = 0
             while written < 12 << 20 {
                 var block = ""
@@ -1516,7 +1557,7 @@ final class CoreKittyImageTests: XCTestCase {
             let rig = Rig(focused: true, owner: self, watches: true)
             defer { Task { await rig.stop() } }
             let watcher = try await leaveWatched(rig)
-            let visible = rig.channels()[1]
+            let visible = try XCTUnwrap(rig.windowChannels(of: "t2").first)
             let shots = (1...4).map { screenshotChunks(id: 100 + $0) }
             CoreImageWatcher.diagnosticMode = load == .noScan ? .discard : load == .scanOnly ? .scanOnly : .normal
             defer { CoreImageWatcher.diagnosticMode = .normal }
