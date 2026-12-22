@@ -1234,7 +1234,10 @@ final class WorkspaceExplorerModelTests: XCTestCase {
     }
 
     func testAClosedFolderOpensWhileADragHoldsOverIt() async throws {
+        let probe = Probe551("explorer")
+        defer { probe.end() }
         try await loadNested()
+        probe.lap("loadNested")
         model.dragEntered(row: "docs", folder: "docs", location: repo)
         XCTAssertEqual(model.dropFolder, "docs")
         model.dragEntered(row: "src", folder: "src", location: repo)

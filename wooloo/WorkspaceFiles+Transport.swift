@@ -354,6 +354,8 @@ enum WorkspaceProcessLog {
         var succeeded: Bool { status == 0 }
     }
 
+    // THROWAWAY (#551)
+    nonisolated(unsafe) static var probe: ((String) -> Void)?
     private static let lock = NSLock()
     private static var collected: [Record]?
     private static let logger = Logger(subsystem: "dev.wooloo.workspace", category: "process")
@@ -371,6 +373,7 @@ enum WorkspaceProcessLog {
             let reason = summary(of: errors ?? "")
             logger.error("SSH \(label, privacy: .public) failed: status \(statusText, privacy: .public) after \(nanos / 1_000_000) ms, \(bytes) output bytes; stderr: \(reason, privacy: .public)")
         }
+        probe?("process \(label) remote \(remote) \(nanos / 1_000_000) ms status \(status ?? -99)")
         lock.lock()
         collected?.append(Record(label: label, remote: remote, nanos: nanos, bytes: bytes, status: status))
         lock.unlock()

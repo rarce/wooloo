@@ -1038,15 +1038,21 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
     /// the explorer, including in later listings.
     @MainActor
     func testALinkedFolderOpenedAsAFileShowsAsAFolder() async throws {
+        let probe = Probe551("folder")
+        defer { probe.end() }
+        probe.lap("body starts")
         try sandbox.write(["f.txt": "x\n", "sub/g.txt": "x\n"], in: "undescribed")
         try sandbox.sh("ln -s sub folder", in: "undescribed")
+        probe.lap("files and ln")
         let location = remote("undescribed")
         let store = WorkspaceDocumentStore(persistence: nil)
         let posted = expectation(forNotification: WorkspaceFiles.folderOpenedAsFile, object: nil) {
             $0.object as? String == location.identity && $0.userInfo?["path"] as? String == "folder"
         }
         store.open(.file, path: "folder", at: location, preview: true)
-        await fulfillment(of: [posted], timeout: 5)
+        probe.lap("open returned")
+        await fulfillment(of: [posted], timeout: 60)
+        probe.lap("told that it is a folder")
         XCTAssertTrue(store.documents.isEmpty, "The tab of the folder is closed")
 
         let model = WorkspaceExplorerModel()
@@ -1055,11 +1061,14 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
             WorkspaceFileListing(files: ["f.txt", "folder", "sub/g.txt"], changes: [], hasGit: false, totalFiles: 3)
         }
         await model.loadListing(at: location)?.value
+        probe.lap("listing")
         await model.showLinkedFolder("folder", atLocation: location.identity)?.value
+        probe.lap("linked folder")
         XCTAssertEqual(model.ignoredContents["folder"]?.files, ["folder/g.txt"])
         XCTAssertTrue(model.tree.expanded.contains("\(location.identity)|files|folder"))
         WorkspaceFiles.forgetRecentResults()
         await model.loadListing(at: location)?.value
+        probe.lap("listing again")
         XCTAssertEqual(model.listing?.symbolicLinks["folder"]?.isDirectory, true, "Still a folder after a reload")
         XCTAssertEqual(model.ignoredContents["folder"]?.files, ["folder/g.txt"], "Read again, as it is open")
     }
@@ -2257,5 +2266,59 @@ final class WorkspaceHerdrCommandTests: XCTestCase {
 
         let modes: [WorkspaceCommitMode] = [.staged, .tracked, .all, .amend]
         XCTAssertEqual(modes.map(\.title), ["Commit", "Commit Tracked", "Commit All", "Amend"])
+    }
+}
+
+/// THROWAWAY (#551): what a slow first test waits for: its parts, each process, how long the main thread takes to answer, and what uses the machine.
+final class Probe551: @unchecked Sendable {
+    private let name: String, lock = NSLock()
+    private var last = Date(), over = false
+    init(_ name: String) {
+        self.name = name
+        say("begins")
+        WorkspaceProcessLog.probe = { [weak self] in self?.say("  " + $0) }
+        Thread.detachNewThread { [self] in
+            while !lock.withLock({ over }) {
+                let asked = Date()
+                DispatchQueue.main.async { [self] in
+                    let late = Int(Date().timeIntervalSince(asked) * 1000)
+                    if late > 100 { say("  main answered after \(late) ms") }
+                }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+        }
+        Thread.detachNewThread { [self] in
+            while !lock.withLock({ over }) {
+                let process = Process(), output = Pipe(), asked = Date()
+                process.executableURL = URL(fileURLWithPath: "/bin/ps")
+                process.arguments = ["-Aro", "%cpu=,time=,comm="]
+                process.standardOutput = output
+                guard (try? process.run()) != nil else { return }
+                let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                let top = text.split(separator: "\n").prefix(7).map { line in
+                    let parts = line.split(separator: " ", maxSplits: 2).map(String.init)
+                    return parts.count == 3 ? "\(parts[0])% \((parts[2] as NSString).lastPathComponent)" : String(line)
+                }
+                var load = [0.0, 0.0, 0.0]
+                getloadavg(&load, 3)
+                say("  machine (ps took \(Int(Date().timeIntervalSince(asked) * 1000)) ms) load \(load[0]): \(top.joined(separator: ", "))")
+                Thread.sleep(forTimeInterval: 0.7)
+            }
+        }
+    }
+    func lap(_ what: String) {
+        let now = Date()
+        say("\(what): \(Int(now.timeIntervalSince(last) * 1000)) ms")
+        last = now
+    }
+    func end() { lap("ends"); WorkspaceProcessLog.probe = nil; lock.withLock { over = true } }
+    private func say(_ line: String) {
+        lock.lock(); defer { lock.unlock() }
+        let path = "/private/tmp/wooloo-probe.log"
+        if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+        guard let file = FileHandle(forWritingAtPath: path) else { return }
+        file.seekToEndOfFile()
+        file.write(Data("\(Date().timeIntervalSince1970) [\(getpid())] \(name) \(line)\n".utf8))
+        try? file.close()
     }
 }
