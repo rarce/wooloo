@@ -375,9 +375,14 @@ struct CrewSpaceView: View {
                             detail(manifest: manifest, draft: draft)
                                 .padding().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         } else {
-                            ScrollView {
-                                detail(manifest: manifest, draft: draft)
-                                    .padding().frame(maxWidth: .infinity, alignment: .leading)
+                            VStack(spacing: 0) {
+                                ScrollView {
+                                    detail(manifest: manifest, draft: draft)
+                                        .padding().frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                if shownPage == .machine, let placements, let role = roleIndex.map({ draft.roles[$0] }), role.original == role.name {
+                                    CrewPlacementActions(role: role.name, model: placement, work: placements).id(role.id)
+                                }
                             }
                         }
                     }
@@ -646,9 +651,9 @@ struct CrewSpaceView: View {
                     }
                     .pickerStyle(.segmented).labelsHidden().frame(maxWidth: offersMachines ? 340 : 260, alignment: .leading)
                 }
-                if shownPage == .machine, let placements {
+                if shownPage == .machine {
                     CrewPlacementPage(role: role.original ?? role.name, isSaved: role.original != nil && role.original == role.name,
-                                      model: placement, work: placements)
+                                      model: placement)
                         .id(role.id)
                 } else if editable && shownPage == .options {
                     siblingNotice
