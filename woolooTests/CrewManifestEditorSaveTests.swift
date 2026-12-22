@@ -298,8 +298,8 @@ final class CrewManifestEditorSaveTests: XCTestCase {
 
     /// `fx-dev` with another prompt, saved over `connection` as the app does.
     @discardableResult
-    private func edit(_ roles: [CrewDraft.Role]? = nil, over connection: CoreConnection) throws -> CrewManifestStore.Saved {
-        try save(roles ?? [lead, changedDev], terminals: { try connection.call("terminal.list", [:], as: CoreTerminalRows<CoreTerminal>.self).terminals },
+    private func edit(_ roles: [CrewDraft.Role]? = nil, writer: String = "fx-lead", over connection: CoreConnection) throws -> CrewManifestStore.Saved {
+        try save(roles ?? [lead, changedDev], writer: writer, terminals: { try connection.call("terminal.list", [:], as: CoreTerminalRows<CoreTerminal>.self).terminals },
                  remote: { .asking(connection) })
     }
 
@@ -463,7 +463,7 @@ final class CrewManifestEditorSaveTests: XCTestCase {
         let unlisted = "build-box has a terminal of this crew that this core did not list. Close it on build-box before changing the instructions, peers or board writer of fx-dev."
         let old = "build-box could not be checked: if fx-dev runs there, it keeps its old instructions until it is brought up again"
         let other = "fx-dev was started on another machine that was called build-box, which cannot be checked; if it no longer runs there, "
-            + "take the role off the machine and place it again"
+            + "place fx-dev again, there or elsewhere"
         let held = "fx-dev was started from session a; edit from there or stop it first"
         // Nil: the edit goes through with nothing to say.
         func expected(_ session: String?, _ core: String?, _ machine: Machine) -> (refused: Bool, text: String?) {
@@ -508,6 +508,36 @@ final class CrewManifestEditorSaveTests: XCTestCase {
                 }
                 XCTAssertLessThanOrEqual(fake.callsTo("machine.list").count, 1, name)
                 if state == .down || state == .another || session == "a" && core == nil { XCTAssertEqual(fake.callsTo("machine.exec").count, 0, name) }
+            }
+        }
+    }
+
+    /// Only a new choice is refused: a crew that has such a writer already is still edited, and can go back to one of this Mac.
+    func testARoleOnAMachineCannotBeMadeTheBoardsWriter() throws {
+        let (core, connection) = try machine()
+        defer { connection.close() }
+        try declare()
+        let refused = "fx-dev runs on build-box, and a role on another machine can't write the board, which stays on this Mac. Choose a board writer that runs on this Mac."
+        XCTAssertThrowsError(try edit(writer: "fx-dev", over: connection)) { XCTAssertEqual($0.localizedDescription, refused) }
+        XCTAssertEqual(content, try restore)
+        XCTAssertEqual(core.callsTo("machine.exec").count, 0, "no machine is asked for what can't be")
+        let written = try restore.replacingOccurrences(of: "writer = \"fx-lead\"", with: "writer = \"fx-dev\"")
+        XCTAssertNotEqual(written, try restore)
+        try written.write(toFile: manifestPath, atomically: true, encoding: .utf8)
+        try edit(writer: "fx-dev", over: connection)
+        XCTAssertTrue(content.contains("Changed."))
+        XCTAssertTrue(content.contains("writer = \"fx-dev\""))
+        try edit(over: connection)
+        XCTAssertTrue(content.contains("writer = \"fx-lead\""))
+    }
+
+    func testAnEditAfterItsMachineWasRenamedSaysHowToGoOn() throws {
+        for others in [[], [["name": "build-box", "state": "connected", "id": "core-new"]]] {
+            let (_, connection) = try machine { $0.machines = [["name": "old-box", "state": "connected", "id": "core-box"]] + others }
+            defer { connection.close() }
+            try declare(session: "crew-fixtures", core: "core-box")
+            XCTAssertThrowsError(try edit(over: connection)) {
+                XCTAssertEqual($0.localizedDescription, "build-box is now called old-box: first place fx-dev on old-box, in the same folder, to go on with it")
             }
         }
     }

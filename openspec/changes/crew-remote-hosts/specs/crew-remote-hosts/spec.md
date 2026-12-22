@@ -9,6 +9,18 @@ local state in Git's common directory and never in a versioned file, with at mos
 - **WHEN** the user assigns a connected machine and an absolute root to a role
 - **THEN** wooloo shows what the grant allows (a process of the account on the machine can type into the hub as the person and read its screen, scrollback and record (with the conversation's id), and keeps that access through restarts of the core and of the lead in the same terminal; removing the machine only suspends it; it ends only when the hub's terminal is replaced, which Revoke does and closing the lead's tab does by deleting its record), requires confirmation, and Bring Up plans the role there.
 
+#### Scenario: No machines
+- **WHEN** core lists no machine and the crew places no role on one
+- **THEN** the crew's sheet offers no machine and looks as before.
+
+#### Scenario: A chosen place that was not saved
+- **WHEN** a person chose another place for a role and did not save it
+- **THEN** the sheet says so and does not start the crew until it is saved or cancelled.
+
+#### Scenario: The access is for one machine
+- **WHEN** a role would start on another machine than the one whose access the person accepted, also when that machine has the name of the first
+- **THEN** nothing starts there until they accept the access of that machine.
+
 #### Scenario: Role started from another session
 - **WHEN** an edit would change the roster, board writer or a prompt of a crew with a remote role that was started from a session other than the selected one
 - **THEN** the edit is refused with "<role> was started from session <s>; edit from there or stop it first", unless the same machine (by its core's id, not by its name) is connected in the selected session and answers that the role is not running.
@@ -55,7 +67,7 @@ local state in Git's common directory and never in a versioned file, with at mos
 
 ### Requirement: Moving a role
 
-Wooloo SHALL put a role in another place (a machine, another folder of it, or this Mac) only when its old place let it go, or when its old machine cannot tell and the person accepted what that risks. A moved role SHALL start a new conversation.
+Wooloo SHALL put a role in another place (a machine, another folder of it, or this Mac) only when its old place let it go, or when its old machine cannot tell and the person accepted what that risks. A moved role SHALL start a new conversation. A machine SHALL be told by the id of its core, never by its name when that id is known: for the place of a role, for the answer about it and for an old copy of it.
 
 #### Scenario: The role may run in its old place
 - **WHEN** a role is moved while it has a live terminal on this Mac or on its machine, its machine has a terminal of the crew that the list does not show, or another core or session started it and did not release it
@@ -69,6 +81,18 @@ Wooloo SHALL put a role in another place (a machine, another folder of it, or th
 - **WHEN** the person moves the role anyway and its old machine answers by then that the role runs there
 - **THEN** the move is refused as if nothing had been accepted.
 
+#### Scenario: The old machine was renamed
+- **WHEN** core lists the machine where the role was started under another name
+- **THEN** it is asked under that name and its answer counts, moving anyway is not offered while it answers, and what is said gives both names.
+
+#### Scenario: The name of a renamed machine is corrected
+- **WHEN** the session that started the role places it on the same machine and folder under the machine's present name
+- **THEN** only the name changes: the role may go on running, with its conversation.
+
+#### Scenario: An old copy may be where the role goes
+- **WHEN** a role is placed on a machine that does not answer, where the person had let a role of the crew run
+- **THEN** the move is saved and says that an old copy may still run there.
+
 #### Scenario: Another machine has the name
 - **WHEN** the machine that has the name now is not the one where the role was started, by its core's id
 - **THEN** nothing that it says of the role counts as an answer of the old one.
@@ -79,7 +103,7 @@ Wooloo SHALL put a role in another place (a machine, another folder of it, or th
 
 #### Scenario: The old copy is back
 - **WHEN** core lists a live terminal of the role on a machine where it is not placed
-- **THEN** the plan says so and how to end it, also while the role runs in its place, and stops neither.
+- **THEN** the plan says so, also while the role runs in its place, and stops neither. It gives the command that ends the copy only when the copy is proved to be this core's; of another core's, or one that nothing proves, it says that it may be another Mac's.
 
 ### Requirement: The roster shows where a role runs
 
@@ -95,7 +119,11 @@ The Crew tab SHALL show the machine of each role that is placed on one and what 
 
 #### Scenario: A second copy of the role
 - **WHEN** core lists a live terminal that says it is a role on a machine where the crew does not place it, also while the role runs in its place
-- **THEN** the roster says so and offers the command that ends it.
+- **THEN** the roster says so, and offers the command that ends it only when this core is proved to have started it.
+
+#### Scenario: The role's machine has another name
+- **WHEN** core lists the machine of a placed role, by its core's id, under another name
+- **THEN** the role's row says both names and to place it under the new one, and what runs there is not called a second copy.
 
 #### Scenario: A crew of this Mac
 - **WHEN** no role is placed on a machine
@@ -118,6 +146,20 @@ separate id.
 #### Scenario: Existing labels
 - **WHEN** a crew gains a remote role
 - **THEN** the labels of its local terminals still match and need no migration.
+
+### Requirement: The board is written on this Mac
+
+A role on another machine SHALL write nothing to the crew's board. Wooloo SHALL say when the board's writer is placed on a machine, SHALL NOT let a save choose such a writer, and SHALL NOT change the writer by itself.
+
+#### Scenario: The crew already has a writer on a machine
+- **WHEN** the crew's file names as the board's writer a role that the hosts file places on a machine
+- **THEN** the crew opens and starts, and the plan, the Crew tab and the board say that nobody writes the board and that a writer of this Mac must be chosen.
+
+#### Scenario: The writer is chosen or moved
+- **WHEN** a save would make a role that is placed on a machine the board's writer
+- **THEN** it is refused with the reason and nothing is written.
+- **WHEN** the role that is the writer is about to be placed on a machine
+- **THEN** the picker says before the move that the board will have no writer, and offers no silent change of writer.
 
 ### Requirement: Remote roles reach the hub
 
@@ -174,7 +216,7 @@ list leaves out, without an error, the terminals of a machine that does not answ
 
 #### Scenario: Another machine with the same name
 - **WHEN** the placement records the id of the machine's core and the connected machine of that name has another id
-- **THEN** the role is not taken as absent: nothing is started, replaced or edited, and the reason says to take the role off the machine and place it again if it no longer runs there.
+- **THEN** the role is not taken as absent: nothing is started, replaced or edited, and the reason says to place the role again, there or elsewhere, if it no longer runs there.
 
 #### Scenario: Another role of the crew on the machine
 - **WHEN** a placed role has no terminal on its machine and another role of the crew has a live one there

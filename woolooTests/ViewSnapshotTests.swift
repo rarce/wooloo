@@ -269,7 +269,7 @@ final class ViewSnapshotTests: XCTestCase {
                 CrewRevokeEnds(terminals: hubs.map { CrewPlanTerminal(address: $0, state: "live", labels: ["crew.project": "crew-1", "crew.remote": "1"]) },
                                crew: "crew-1", hubRole: lead, core: "core-1", root: space.root, hosts: nil, manifest: nil)
             }
-            let placed = "\(dev) is still placed on \(machine), so it gets access to the new \(lead). To keep \(machine) out, take \(dev) off it first."
+            let placed = "\(dev) is still placed on \(machine), so it gets access to \(lead)'s new terminal. To keep \(machine) out, take \(dev) off it first."
             let first = CrewLauncher.Revocation(ends: ends(["t3"]), says: [placed])
             var whole = first
             whole.lead = "resume (session 1)"
@@ -277,7 +277,7 @@ final class ViewSnapshotTests: XCTestCase {
             whole.strays = [long ? "old-laptop-that-nobody-uses-any-more" : "old-laptop"]
             let done = CrewReply.native(root: space.root)
             var revoked = done
-            revoked.warnings = ["Revoked t3: the hub was ended, and 1 record of an ended terminal was removed.", "\(dev) was started again on \(machine), which has access to the new \(lead)."]
+            revoked.warnings = ["Revoked: \(lead)'s terminal was ended, and 1 record of an ended terminal was removed.", "\(dev) was started again on \(machine), which has access to \(lead)'s new terminal."]
             // What a look that never ends, or a machine that does not answer, leaves on the screen.
             func hang() async throws -> CrewLauncher.Revocation { try await Task.sleep(for: .seconds(3600)); throw CancellationError() }
             @MainActor func show(_ state: String, _ work: CrewRevokeModel.Work, confirming: Bool = false,
@@ -391,6 +391,52 @@ final class ViewSnapshotTests: XCTestCase {
                 return try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject: payload))
             }, focus: { _ in false })
             try attach(render(view, size: size, theme: theme, settle: 2) { planned }, "crew-consent-\(look)")
+        }
+    }
+
+    /// The Machine page of a role, in the sheet: what is chosen, what a machine that doesn't answer asks, what came of it, and the lead, which stays.
+    func testCrewMachinePage() throws {
+        try eachLook((NSSize(width: 860, height: 600), NSSize(width: 700, height: 480))) { theme, size, long, look in
+            let lead = long ? "release-coordinator-and-integration-lead" : "lead", dev = long ? "backend-developer-for-the-payments-service" : "dev"
+            let suffix = long ? "-in-the-frankfurt-office" : "", box = "build-box" + suffix, studio = "studio" + suffix
+            let space = CrewSpace(id: "machines", label: "Release review", root: "/workspace/review", context: "fixture",
+                                  backend: CoreSessionBackend(target: .local(hc: "/unused", session: "fixture")))
+            let payload: [String: Any] = ["version": 1, "root": space.root, "crew": "crew-1", "supported": true, "exists": true, "revision": "one", "writer": lead,
+                                          "instances": [], "actions": [], "warnings": [], "roles": [["name": lead, "agent": "claude"], ["name": dev, "agent": "claude"]]]
+            let reply = try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject: payload))
+            var hosts = try CrewHosts().placing(role: dev, on: box, root: "/srv/review")
+            hosts = try hosts.launched(XCTUnwrap(hosts.placement(on: box)), on: box, by: "fixture", core: "box-1")
+            let machines = [CrewMachines.Machine(name: box, state: "unreachable", id: "box-1"), .init(name: studio, state: "connected", id: "studio-1")]
+            let place = CrewPlacementChange.Place(machine: studio, root: "/srv/review")
+            let moved = try CrewHosts().placing(role: dev, on: studio, root: "/srv/review")
+            let question = CrewPlacementChange.Unanswered(role: dev, machine: box, now: box, why: .silent, hub: lead)
+            @MainActor func show(_ state: String, role: String, hosts: CrewHosts, choosing: Bool = false, _ outcome: CrewPlacementChange.Outcome? = nil,
+                                 until ready: @escaping @MainActor (CrewPlacementModel) -> Bool) throws {
+                let model = CrewPlacementModel(), facts = CrewPlacementFacts(hosts: .hosts(hosts), machines: machines, writer: lead, roles: [lead, dev])
+                model.announce = { _ in }
+                let work = CrewPlacementModel.Work(load: { facts }, save: { _, _, _, _ in
+                    guard let outcome else { try await Task.sleep(for: .seconds(3600)); throw CancellationError() }
+                    return outcome
+                })
+                var view = CrewSpaceView(space: space, initialRole: role, request: { _, _, _, _ in reply }, focus: { _ in false }, placements: work, placement: model)
+                view.opensMachinePage = true
+                var asked = false
+                let bitmap = render(view, size: size, theme: theme, settle: 2) {
+                    if choosing, !asked, model.facts != nil {
+                        asked = true
+                        model.choose(.init(machine: place.machine, folder: place.root), for: role)
+                        if state != "chosen" { Task { await model.save(role, to: place, work) } }
+                    }
+                    return ready(model)
+                }
+                try attach(bitmap, "crew-machine-\(state)-\(look)")
+            }
+            try show("lead", role: lead, hosts: CrewHosts()) { $0.facts != nil }
+            try show("here", role: dev, hosts: CrewHosts()) { $0.facts != nil }
+            try show("chosen", role: dev, hosts: hosts, choosing: true) { $0.pending == [dev] }
+            try show("checking", role: dev, hosts: hosts, choosing: true) { $0.saving != nil }
+            try show("unanswered", role: dev, hosts: hosts, choosing: true, .unanswered(question)) { $0.questions[dev] != nil }
+            try show("saved", role: dev, hosts: hosts, choosing: true, .saved(moved, warnings: ["\(box) keeps its access to \(lead) until you press Revoke"])) { $0.said[dev] != nil }
         }
     }
 
@@ -530,6 +576,7 @@ final class ViewSnapshotTests: XCTestCase {
                            ready: { FileManager.default.fileExists(atPath: ready) })
         let output = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("build/mobile-remote-settings.png")
+        try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
         try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: output)
         try assertSnapshot(image, named: "settings-remote-access")
         try skipIfRecorded()

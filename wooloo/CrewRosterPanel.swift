@@ -89,6 +89,11 @@ struct CrewRosterPanel: View {
                                                    terminals: terminals, states: agentStates, board: content,
                                                    installed: installedClaude, star: star)
                         if let problem = star.problem { note(problem) }
+                        if let problem = star.writerProblem {
+                            Label(problem, systemImage: "exclamationmark.triangle")
+                                .font(.system(size: typography.caption)).foregroundStyle(theme.warningText)
+                                .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 8)
+                        }
                         ForEach(rows) { row in
                             roleRow(row)
                             if let copy = row.copy { copyNotice(copy, of: row.name) }
@@ -169,7 +174,10 @@ struct CrewRosterPanel: View {
             guard let space else { return }
             do {
                 let incoming = try await boardModel.inspect(identity: space.identity) { try await space.read(.inspect) }
+                // Before the rows: a role on a machine is never said to be not running, also while core's list fails.
+                let places = incoming.exists == true ? await space.rosterPlaces(incoming) : CrewRosterStar()
                 try Task.checkCancellation()
+                if star != places { star = places }
                 manifest = incoming
                 terminals = []
                 problem = nil
@@ -454,10 +462,14 @@ struct CrewRosterPanel: View {
             Label(copy.line, systemImage: "exclamationmark.triangle")
                 .foregroundStyle(theme.warningText)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Copy the Command That Ends It") { copyToClipboard(copy.endCommand) }
+            if let command = copy.endCommand {
+                Button { copyToClipboard(command) } label: {
+                    Text("Copy the Command That Ends the One on \(copy.machine)").multilineTextAlignment(.leading)
+                }
                 .buttonStyle(.link)
-                .help("Copies: \(copy.endCommand). Run it in a terminal of this Mac.")
+                .help("Copies: \(command). Run it in a terminal of this Mac.")
                 .accessibilityLabel("Copy the command that ends the terminal of \(role) on \(copy.machine)")
+            }
         }
         .font(.system(size: typography.caption))
         .padding(.leading, 24)
@@ -485,6 +497,19 @@ struct CrewRosterPanel: View {
             : "Open the terminal for \(row.name)"
     }
 
+    /// The dot of an agent's state. A role that is not seen on its machine has a question mark instead: a dot, also an empty one, would say
+    /// something of it that isn't known.
+    @ViewBuilder private func stateMark(_ row: CrewRosterRow) -> some View {
+        if let place = row.place, !row.live {
+            AgentStatusDot(state: nil).hidden().overlay {
+                Image(systemName: "questionmark.circle").font(.system(size: typography.caption, weight: .semibold))
+                    .foregroundStyle(place.isWarning ? theme.warningText : theme.subtext)
+            }
+        } else {
+            AgentStatusDot(state: row.state)
+        }
+    }
+
     /// A role: its state mark and name, and what the board says it is doing. Clicking opens its
     /// terminal; editing the role is in its context menu.
     private func roleRow(_ row: CrewRosterRow) -> some View {
@@ -492,7 +517,7 @@ struct CrewRosterPanel: View {
             if let address = row.addresses.first { open(address, for: row.name) } else { manage(false, row.name) }
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
-                AgentStatusDot(state: row.state)
+                stateMark(row)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
@@ -522,9 +547,11 @@ struct CrewRosterPanel: View {
                         let text = Text(line)
                             .font(.system(size: typography.caption))
                         if let place = row.place {
-                            text.foregroundStyle(place.isWarning ? theme.warningText : theme.subtext)
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                if place.isWarning { Image(systemName: "exclamationmark.triangle").font(.system(size: typography.caption)) }
+                                text.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                            }
+                            .foregroundStyle(place.isWarning ? theme.warningText : theme.subtext)
                         } else {
                             text.dimForeground().lineLimit(1)
                         }

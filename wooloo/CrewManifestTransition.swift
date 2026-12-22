@@ -51,6 +51,11 @@ enum CrewManifestTransition {
         func promptChanged(_ role: CrewManifest.Role) -> Bool {
             new.role(role.name).map { !same($0.prompt, role.prompt) } ?? true
         }
+        // Only a new choice: a crew that has such a writer already can be edited, and its plan and its board say it.
+        if writerChanged, case .hosts(let placed) = hosts, let machine = placed.machine(of: new.board.writer) {
+            throw CrewSaveError.refused("\(new.board.writer) runs on \(machine), and a role on another machine can't write the board, which stays on this Mac. "
+                + "Choose a board writer that runs on this Mac.")
+        }
         func isTold(_ role: CrewManifest.Role) -> Bool { rosterChanged || writerChanged || promptChanged(role) }
         func checkTerminal(_ label: String, _ session: String) throws {
             guard let role = old.sessionRole(label), isTold(role) else { return }
@@ -102,28 +107,9 @@ enum CrewManifestTransition {
         static func asking(_ connection: CoreConnection, limit: TimeInterval = Remote.limit) -> Remote {
             Remote(core: connection.hello?.core.id ?? "") { placed, crew, listed in
                 let deadline = ProcessInfo.processInfo.systemUptime + limit
-                let machines = try? CrewMachines.list(on: connection, timeout: limit)
-                let answers = Answers(), group = DispatchGroup()
-                for (machine, placement) in placed {
-                    group.enter()
-                    // A thread for each, as `BlockingWork` has: a machine that hangs must not hold another's answer.
-                    Thread {
-                        let left = max(0.1, deadline - ProcessInfo.processInfo.systemUptime)
-                        answers.set(machine, CrewMachines.presence(of: placement, crew: crew, on: machine, machines: machines, listed: listed,
-                                                                   limit: left, connection: connection))
-                        group.leave()
-                    }.start()
-                }
-                group.wait()
-                return answers.all
+                return CrewMachines.presences(of: placed, crew: crew, machines: try? CrewMachines.list(on: connection, timeout: limit), listed: listed,
+                                              deadline: deadline, connection: connection)
             }
-        }
-
-        private final class Answers: @unchecked Sendable {
-            private let lock = NSLock()
-            private var held: [String: CrewMachines.Presence] = [:]
-            func set(_ machine: String, _ presence: CrewMachines.Presence) { lock.withLock { held[machine] = presence } }
-            var all: [String: CrewMachines.Presence] { lock.withLock { held } }
         }
     }
 
@@ -241,7 +227,9 @@ enum CrewManifestTransition {
             return .warned("\(machine) could not be checked: if \(role) runs there, it keeps its old instructions until it is brought up again")
         case .unknown(.anotherMachine):
             return .refused("\(role) was started on another machine that was called \(machine), which cannot be checked; if it no longer runs there, "
-                + "take the role off the machine and place it again")
+                + "place \(role) again, there or elsewhere")
+        case .unknown(.renamed(let now)):
+            return .refused("\(machine) is now called \(now): first \(CrewMachines.renamedAdvice(role, now: now))")
         case .unknown: return .refused("The crew places \(role) on \(machine), which cannot be checked")
         }
     }

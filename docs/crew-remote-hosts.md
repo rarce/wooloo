@@ -231,11 +231,12 @@ live in **per-checkout local state in Git's common directory**, `wooloo-crew-hos
   is their own checkout's state.
 - **Consent text.** Assigning a machine to a role (the editor control) and the plan's first start of that role
   show, as a confirmation, what the grant means (§6, "The grant"), in the scope the user accepted on 2026-12-21: *"Any
-  process of that account on <machine> can type into <hub>'s terminal as if it were you, read its screen and
-  scrollback, and read its record (the command line, with the conversation's id). That access survives restarts of
-  the core and of <hub>'s agent in the same terminal, and removing the machine only suspends it. It ends only when
-  <hub>'s terminal is **replaced** by a new one: the Revoke button does that, and closing <hub>'s tab deletes its
-  record, which ends it too."* Start does not proceed without it. Because the state is
+  program of your account on <machine> can type into <hub>'s terminal and read it, as if it were you. They can read its
+  screen, its scrollback and its record: the command line, with the conversation's id. The access stays when
+  herdr-core restarts, and when <hub>'s agent restarts in the same terminal. Removing <machine> only suspends it. It
+  ends only when <hub>'s terminal is **replaced** by a new one, which the Revoke button does, or when you close
+  <hub>'s tab, which deletes its record."* Each sentence is a line of its own (the words are of 2026-12-22, the scope is
+  the same). Start does not proceed without it. Because the state is
   local, no repository can cause a start on a host; the confirmation is about the user's own choice.
 
 ## 5. Identity
@@ -505,10 +506,10 @@ on the machine with the same rules as local (never over a dirty one), and the pl
 ## 9. Board and UI
 
 - **Board.** Each role's live state comes from the terminal record (status, title, progress), local or remote.
-  The memory files of a remote role live on its host (`~/.local/share/herdr-crew/memory`, resolved there); the
-  board reads them with `file.read on:<machine>` (a core method that exists, `api.rs:~150`), through the same
-  decoders, each file marked with its machine and its read time. A machine that is down shows the last read,
-  dated, as the board already does when it can't read.
+  A role on a machine keeps no notes for the board: its prompt says that the board stays on the hub's Mac and that what
+  it learns goes in its messages to the hub. So there is nothing to read on the machine, and **the board's writer must
+  run on this Mac**: one that is placed on a machine writes nothing, which the plan, the Crew tab and the board say.
+  A save refuses to choose such a writer; a crew that already has one still opens and starts.
 - **Crew tab and roster.** A role row shows a machine badge and the §3 states ("cannot reach the hub", "machine
   unreachable"). A remote role appears **only in the Crew tab**: the Space (its layout, sidebar tabs and panes)
   stays local in v1, so the core's layout is unchanged. Every `/` filter in the code base is decided below.

@@ -8,6 +8,8 @@ struct MobileSSHAccessView: View {
     let machine: HerdrMachineProfile?
     let session: String
     let tunnelHostname: String?
+    var tunnelIsUnpublished = false
+    var acceptsLocalSSH: Bool = true
     @Binding var authorizing: Bool
     @State private var connection: MobileSSHConnection?
     @State private var hostname = ""
@@ -42,6 +44,11 @@ struct MobileSSHAccessView: View {
                 .font(.system(size: typography.body))
                 .fixedSize(horizontal: false, vertical: true)
                 .task { await load() }
+                .onChange(of: acceptsLocalSSH) { _, accepts in
+                    if accepts, machine == nil, connection?.fingerprints.isEmpty == true {
+                        Task { await load() }
+                    }
+                }
                 .alert("Authorize mobile SSH access?", isPresented: Binding(
                     get: { pending != nil }, set: { if !$0 { pending = nil } }
                 ), presenting: pending) { authorization in
@@ -87,7 +94,8 @@ struct MobileSSHAccessView: View {
                     .labelsHidden()
                     .textFieldStyle(.roundedBorder)
                     .disabled(authorizing)
-                    if connection.link(hostname: hostname, port: port) != nil, let number = Int(port) {
+                    let trimmedPort = port.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if connection.link(hostname: hostname, port: trimmedPort) != nil, let number = Int(trimmedPort) {
                         RemoteAccessConnectionView(hostname: hostname.trimmingCharacters(in: .whitespacesAndNewlines),
                                                    connection: connection, transport: .ssh, port: number)
                     } else {
@@ -96,6 +104,11 @@ struct MobileSSHAccessView: View {
                     }
                 } else if let tunnelHostname {
                     RemoteAccessConnectionView(hostname: tunnelHostname, connection: connection)
+                    if tunnelIsUnpublished {
+                        Label("wooloo can't confirm yet that Cloudflare has published this address. If the phone can't connect, wait a minute and try again.",
+                              systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(theme.warning)
+                    }
                 } else {
                     Text("Start the local tunnel to show this Mac's connection QR. You can authorize the phone's public key first.")
                         .foregroundStyle(theme.subtext)

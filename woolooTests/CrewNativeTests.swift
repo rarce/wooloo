@@ -557,7 +557,7 @@ final class CrewNativeTests: XCTestCase {
         XCTAssertEqual(CrewPlanWords.missing(asksOptions: false, options: false, machines: [], access: false), [])
         XCTAssertEqual(CrewPlanWords.missing(asksOptions: true, options: true, machines: ["build-box"], access: true), [])
         XCTAssertEqual(CrewPlanWords.missing(asksOptions: true, options: false, machines: ["build-box", "studio"], access: false),
-                       ["To start, tick “\(CrewPlanWords.allowsOptions)” below.", "To start, tick “I allow build-box, studio to have this access” below."])
+                       ["To start, tick “\(CrewPlanWords.allowsOptions)” below.", "To start, tick “I allow build-box and studio to have this access” below."])
     }
 
     func testAPlanThatStartsANewConversationSaysSo() {
@@ -676,6 +676,44 @@ final class CrewNativeTests: XCTestCase {
             XCTAssertEqual(star.copies.mapValues(\.address), ["fx-dev": "other/t1", "fx-qa": "build-box/t3"])
             XCTAssertEqual(star.places["fx-dev"]?.openCommand, "env -u HC_SOCKET HC_SESSION=\(backend.target.arguments[2]) hc attach build-box/t2")
         }, ["terminal.list", "machine.list"])
+    }
+
+    /// Until the first list arrives, or while it fails, the rows of the roles on machines say so.
+    func testTheRosterKnowsThePlacesWithoutCore() async throws {
+        let none = try await backend.crewRosterPlaces(root: repo, roles: ["fx-dev"])
+        XCTAssertEqual(none, CrewRosterStar())
+        try place(CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/x"))
+        let star = try await backend.crewRosterPlaces(root: repo, roles: ["fx-lead", "fx-dev"])
+        XCTAssertEqual(star.places, ["fx-dev": .init(machine: "build-box")])
+        XCTAssertEqual(core.lock.withLock { core.calls.filter { $0.method.hasSuffix(".list") }.count }, 0, "core is not asked")
+        let rows = { CrewRoster.rows(roles: ["fx-dev"], writer: nil, terminals: [], board: nil, star: $0) }
+        XCTAssertEqual(rows(star).first?.notRunningLine, "Checking build-box…")
+        XCTAssertEqual(rows(star.unread).first?.spokenState, "Could not be checked")
+    }
+
+    // MARK: The machine picker
+
+    func testThePickerReadsTheCrewAndCoreOnly() async throws {
+        core.lock.withLock { core.machines = [["name": "build-box", "state": "connected", "version": "0.1.23", "id": "box-1"]] }
+        _ = try backend.connection()
+        let before = core.lock.withLock { core.calls.count }
+        var facts = try await backend.crewPlacements(root: repo)
+        XCTAssertEqual(core.lock.withLock { core.calls.dropFirst(before).map(\.method) }, ["machine.list"])
+        XCTAssertTrue(facts.isOffered)
+        XCTAssertEqual(facts.roles, try CrewPlanner.load(root: repo).0.roles.map(\.name))
+        XCTAssertNotNil(facts.staysHere(facts.hub))
+
+        let role = try XCTUnwrap(facts.roles.first { facts.staysHere($0) == nil }), place = CrewPlacementChange.Place(machine: "build-box", root: "/srv/app")
+        let outcome = try await backend.placeCrewRole(role, from: nil, to: place, root: repo)
+        guard case .saved = outcome else { return XCTFail("\(outcome)") }
+        facts = try await backend.crewPlacements(root: repo)
+        XCTAssertEqual(facts.place(of: role), place)
+        core.lock.withLock { core.machines = [] }
+        facts = try await backend.crewPlacements(root: repo)
+        XCTAssertTrue(facts.isOffered, "the role can be taken off")
+        try write("{", to: repo + "/.git/" + CrewHosts.file)
+        facts = try await backend.crewPlacements(root: repo)
+        XCTAssertNotNil(facts.problem)
     }
 
     // MARK: Support

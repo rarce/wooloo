@@ -17,14 +17,14 @@ ALLOWED = "/private/tmp/wooloo-crew-check"
 
 
 def consent(machine, hub):
-    """The words of `CrewHostsConsent.text`; a test compares them. The start asks again if one differs."""
-    return (
-        f"Any process of that account on {machine} can type into {hub}’s terminal as if it were you, read its screen "
-        "and scrollback, and read its record (the command line, with the conversation’s id). That access survives "
-        f"restarts of the core and of {hub}’s agent in the same terminal, and removing the machine only suspends it. "
-        f"It ends only when {hub}’s terminal is replaced by a new one: the Revoke button does that, and closing "
-        f"{hub}’s tab deletes its record, which ends it too."
-    )
+    """The words of `CrewHostsConsent.text`; a test compares them. The start asks again in any case: the app keeps an answer with the machine's id."""
+    return "\n".join((
+        f"Any program of your account on {machine} can type into {hub}’s terminal and read it, as if it were you.",
+        "They can read its screen, its scrollback and its record: the command line, with the conversation’s id.",
+        f"The access stays when herdr-core restarts, and when {hub}’s agent restarts in the same terminal. Removing {machine} only suspends it.",
+        f"It ends only when {hub}’s terminal is replaced by a new one, which the Revoke button does, or when you close {hub}’s tab, "
+        "which deletes its record.",
+    ))
 
 
 def crew_id(root):

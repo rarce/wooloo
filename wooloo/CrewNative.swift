@@ -178,6 +178,14 @@ extension CoreSessionBackend {
                                  machines: { try? CrewMachines.list(on: connection, timeout: 3) }))
     }
 
+    /// Where the crew of `directory` places its `roles`, from the hosts file alone: what the roster knows before core's first list, or without one.
+    func crewRosterPlaces(root directory: String, roles: [String]) async throws -> CrewRosterStar {
+        try checkLocalCrewTarget()
+        return try await BlockingWork.run {
+            .placed(roles: roles, hosts: CrewPlanner.mainCheckout(of: directory).map { CrewHostsStore.load(path: $0 + "/.git/" + CrewHosts.file) } ?? .missing)
+        }
+    }
+
     /// Whether the crew of `directory` may give a machine access. The roster asks it for every crew, most of which have no role on a machine: for
     /// those it looks for two files of this Mac and at the terminals the app already knows, starts no process and makes no call to core. `crew` is
     /// what the roster knows it by, for a repository whose folder these files don't tell.
@@ -243,15 +251,33 @@ extension CoreSessionBackend {
         }
     }
 
+    /// What the machine picker of the crew of `directory` offers. Core is asked for its machines, and no machine for anything.
+    func crewPlacements(root directory: String) async throws -> CrewPlacementFacts {
+        try checkLocalCrewTarget()
+        return try await BlockingWork.run { try self.crewPlacementsNow(root: directory) }
+    }
+
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    func crewPlacementsNow(root directory: String) throws -> CrewPlacementFacts {
+        let connection = try connectedCrewSession()
+        let root = try CrewManifest.mainRootBlocking(of: directory)
+        let (manifest, _) = try CrewPlanner.load(root: root)
+        let common = try CrewRoot.commonDirectory(of: root, git: CrewManifest.workspaceGit)
+        return CrewPlacementFacts(hosts: CrewHostsStore.load(path: CrewBoardPath.join(common, CrewHosts.file)),
+                                  machines: try? CrewMachines.list(on: connection, timeout: 3), writer: manifest.board.writer,
+                                  roles: manifest.roles.map(\.name), worktreeRoles: Set(manifest.roles.filter(\.worktree).map(\.name)), session: target.arguments[2])
+    }
+
     /// Puts `role` on a machine, or on this Mac when `place` is nil (`CrewPlacementChange.save`). `accepted` moves it although its machine did not answer.
     func placeCrewRole(_ role: String, from machine: String?, to place: CrewPlacementChange.Place?, accepted: CrewPlacementChange.Unanswered? = nil,
-                       root directory: String, cancellation: ProcessCancellation? = nil) async throws -> CrewPlacementChange.Outcome {
+                       root directory: String, runtimeRoot: URL = HerdrRuntimePaths.supportRoot,
+                       cancellation: ProcessCancellation? = nil) async throws -> CrewPlacementChange.Outcome {
         try checkLocalCrewTarget()
         let connection = try connectedCrewSession(), session = target.arguments[2]
         // Unlimited: it can wait long for the project's lock.
         return try await BlockingWork.run(limited: false) {
-            try CrewPlacementChange.save(role, from: machine, to: place, accepted: accepted, root: try CrewManifest.mainRootBlocking(of: directory),
-                                         session: session, core: .asking(connection), isCancelled: { cancellation?.isCancelled == true })
+            try CrewPlacementChange.save(role, from: machine, to: place, accepted: accepted, in: directory, session: session, connection: connection,
+                                         runtimeRoot: runtimeRoot, isCancelled: { cancellation?.isCancelled == true })
         }
     }
 
