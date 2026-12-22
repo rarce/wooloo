@@ -1,4 +1,4 @@
-# Throwaway (#551): the strict job as it was at a31d95c, saying what its slow first test waits for. Never merged.
+# Throwaway (#551): the strict job as it was at a31d95c, with samples of its test processes. Never merged.
 name: CI
 on:
   push:
@@ -15,7 +15,22 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/prepare-macos
       - name: Test
-        run: bash scripts/ci-xcodebuild-test.sh strict > whole.log 2>&1 || true
+        run: |
+          mkdir -p samples
+          # Each test process from its start, one second after another, for its first half minute.
+          cat > sampler.sh <<'END'
+          one() { for n in $(seq 1 25); do kill -0 "$1" 2>/dev/null || return; echo "$(date +%s) $1 $n" >> samples/times.log; sample "$1" 1 5 -file "samples/$1-$(printf %02d "$n").txt" > /dev/null 2>> samples/errors.log || true; done; }
+          seen=" "
+          while true; do
+            for pid in $(pgrep -f 'Debug/wooloo.app/Contents/MacOS/wooloo'); do
+              case "$seen" in *" $pid "*) ;; *) seen="$seen$pid "; one "$pid" & ;; esac
+            done
+            command sleep 0.2
+          done
+          END
+          bash sampler.sh & sampler=$!
+          bash scripts/ci-xcodebuild-test.sh strict > whole.log 2>&1 || true
+          kill "$sampler" || true
       - name: What it said
         if: always()
         run: |
@@ -26,4 +41,6 @@ jobs:
         if: always()
         with:
           name: probe-strict
-          path: "*.log"
+          path: |
+            *.log
+            samples
