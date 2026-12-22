@@ -1,0 +1,24 @@
+## ADDED Requirements
+
+### Requirement: The editor's chrome is composed from items in files of their own
+The editor's status bar and the "…" menu of its document header SHALL each be composed from a list of items, each item defined in the file of the feature that owns it, so that adding an item does not edit another item's code. The status bar SHALL have two lists: the **leading items**, on the left and outside any width-dependent hiding, so that none of them is dropped for lack of room, and the **trailing items**, on the right, which compact as the width shrinks. The closures the window passes to the editor SHALL be one value, `EditorHostActions`, with a default for every field, so that adding an action adds one field and callers that do not use it do not change.
+
+The items, in order, are:
+- Status bar, leading: the document status text (which truncates) and the save progress.
+- Status bar, trailing, with room: the cursor position (with the selection and cursor counts), the file facts (encoding and line endings), the syntax picker, the indentation menu and the wrap button.
+- Status bar, trailing, compact: the cursor position, the options menu (encoding and line endings, selection counts, wrap, indentation) and the syntax picker.
+- "…" menu: the location, the path actions (the path, Copy Path, and for a file on this Mac Reveal in Finder and Open in the default application), the commit, Inline Git Blame, and the file's symbols after a divider.
+
+Splitting the chrome this way SHALL NOT change what is shown: the same items in the same order, the same compaction as the width shrinks, and the same accessibility labels, identifiers, help texts and shortcuts.
+#### Scenario: The status bar keeps its items and compaction
+- **WHEN** a source file is open in an editor of 900 pt, then of 360 pt
+- **THEN** the status bar shows the document status, then the cursor position, the file facts, the syntax picker, the indentation menu and the wrap button when there is room, and the compact position, the options menu and the syntax picker when there is not.
+#### Scenario: The leading items come first and do not compact away
+- **WHEN** the status bar is drawn at any width
+- **THEN** the document status and the save progress are the first items of the leading list, before the trailing items, and are not part of what the width-dependent layout chooses between.
+#### Scenario: The menu keeps its items
+- **WHEN** the person opens the "…" menu of a saved local file in a Git repository
+- **THEN** it lists the location, the path, Copy Path, Reveal in Finder, Open in the default application, the commit if any, Inline Git Blame, and the file's symbols after a divider, in that order.
+#### Scenario: An action is added as a field
+- **WHEN** a feature needs a new action from the window
+- **THEN** it adds one field to `EditorHostActions`, defaulted so that existing callers and tests do not change, and an action that opens Review defaults to nil.

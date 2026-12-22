@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Classify PR changes, enforce the required CI check, and verify release CI."""
+"""Classify PR changes, enforce the required CI check, and judge the full verification."""
 import argparse
-import json
 import os
 from pathlib import Path
 import re
@@ -9,16 +8,17 @@ import subprocess
 import sys
 
 
-MACOS_JOB = "macOS build and test"
 SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def docs_only(paths):
-    # Unknown paths run the full suite. In particular, Markdown inside Vendor is
+    # Unknown paths run the check. In particular, Markdown inside Vendor or the app is
     # not exempt, and scripts/workflows/resources are never classified as docs.
+    # No test or build step reads docs/ or openspec/.
     return bool(paths) and all(
-        path in {"README.md", "TODO.md"}
-        or (path.startswith("site/") and all(part not in {"", ".", ".."} for part in path.split("/")))
+        re.fullmatch(r"[^/]+\.md", path) is not None
+        or (path.split("/")[0] in {"docs", "openspec", "site"} and "/" in path
+            and all(part not in {"", ".", ".."} for part in path.split("/")))
         for path in paths
     )
 
@@ -43,71 +43,27 @@ def requires_tests(event, base, head, root):
             raise ValueError("Empty or incomplete changed-file list")
         return not docs_only(diff[:-1].decode("utf-8").split("\0"))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        print(f"Cannot safely classify the PR; running the full suite: {error}", file=sys.stderr)
+        print(f"Cannot safely classify the PR; running the macOS check: {error}", file=sys.stderr)
         return True
 
 
-def ci_succeeded(event, changes_result, run_tests, test_result):
+def ci_succeeded(event, changes_result, run_tests, plain_result, strict_result):
     if changes_result != "success":
         return False
+    results = {plain_result, strict_result}
     if run_tests == "true":
-        return test_result == "success"
-    return event == "pull_request" and run_tests == "false" and test_result == "skipped"
+        return results == {"success"}
+    return event == "pull_request" and run_tests == "false" and results == {"skipped"}
 
 
-def github_pages(endpoint, key):
-    result = subprocess.run(
-        ["gh", "api", endpoint, "--paginate", "--slurp"],
-        check=True, capture_output=True, text=True, timeout=60,
-    )
-    pages = json.loads(result.stdout)
-    if not isinstance(pages, list) or not pages:
-        raise ValueError("Missing GitHub API pages")
-    items = []
-    for page in pages:
-        if not isinstance(page, dict) or not isinstance(page.get(key), list):
-            raise ValueError(f"Invalid GitHub API page: expected {key}")
-        if any(not isinstance(item, dict) for item in page[key]):
-            raise ValueError(f"Invalid GitHub API {key}")
-        items.extend(page[key])
-    return items
-
-
-def release_ci_succeeded(repository, sha):
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) or not SHA.fullmatch(sha):
-        raise ValueError("Missing or invalid release repository/SHA")
-    endpoint = (
-        f"repos/{repository}/actions/workflows/ci.yml/runs"
-        f"?per_page=100&event=push&branch=main&head_sha={sha}&status=success"
-    )
-    for run in github_pages(endpoint, "workflow_runs"):
-        if not (
-            run.get("path") == ".github/workflows/ci.yml"
-            and run.get("event") == "push" and run.get("head_branch") == "main"
-            and run.get("head_sha") == sha
-            and run.get("status") == "completed" and run.get("conclusion") == "success"
-        ):
-            continue
-        run_id, attempt = run.get("id"), run.get("run_attempt")
-        if type(run_id) is not int or run_id <= 0 or type(attempt) is not int or attempt <= 0:
-            raise ValueError("Missing or invalid CI run/attempt ID")
-        jobs = github_pages(
-            f"repos/{repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", "jobs",
-        )
-        for job in jobs:
-            if (job.get("name") == MACOS_JOB and job.get("status") == "completed"
-                    and job.get("conclusion") == "success" and "macos-26" in job.get("labels", [])):
-                steps = job.get("steps", [])
-                if all(any(step.get("name") == name and step.get("conclusion") == "success"
-                           and step.get("status") == "completed" for step in steps)
-                       for name in ("Test", "Audit migrated concurrency boundaries")):
-                    return True
-    return False
+def full_succeeded(results):
+    # Skipped, cancelled or missing parts are not evidence.
+    return bool(results) and all(result == "success" for result in results)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("changes", "result", "release"))
+    parser.add_argument("command", choices=("changes", "result", "full"))
     args = parser.parse_args(argv)
     env = os.environ
     try:
@@ -119,20 +75,19 @@ def main(argv=None):
             value = "true" if run else "false"
             with Path(env["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
                 output.write(f"run_tests={value}\n")
-            print("Run the full macOS suite." if run else "PR changes only README.md, TODO.md or site/; macOS omitted.")
+            print("Run the macOS check." if run else "PR changes only documentation or the site; macOS omitted.")
             return 0
         if args.command == "result":
             if ci_succeeded(env.get("GITHUB_EVENT_NAME", ""), env.get("CHANGES_RESULT", ""),
-                            env.get("RUN_TESTS", ""), env.get("TEST_RESULT", "")):
-                print("CI passed (full suite or explicitly permitted documentation-only PR).")
+                            env.get("RUN_TESTS", ""), env.get("PLAIN_RESULT", ""), env.get("STRICT_RESULT", "")):
+                print("CI passed (quick check or explicitly permitted documentation-only PR).")
                 return 0
-            print("CI failed: classification or required macOS tests did not complete as expected.", file=sys.stderr)
+            print("CI failed: classification or a required macOS job did not complete as expected.", file=sys.stderr)
             return 1
-        if release_ci_succeeded(env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_SHA", "")):
-            print("Release commit passed the full macOS suite in a CI push to main.")
+        if full_succeeded([env.get("TESTS_RESULT", ""), env.get("PLAIN_RESULT", "")]):
+            print("The full verification passed.")
             return 0
-        print("CI has not passed the full suite on this main commit; wait for it, then push the tag again.",
-              file=sys.stderr)
+        print("The full verification failed: a part did not complete successfully.", file=sys.stderr)
         return 1
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"CI policy failed: {error}", file=sys.stderr)

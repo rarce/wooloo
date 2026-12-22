@@ -102,6 +102,10 @@ final class HerdrRemoteBridgeTests: XCTestCase {
     func testHerdrErrorAnswersPassUnchanged() throws {
         let bridge = try HerdrRemoteBridge(machine: machine, sshExecutable: fakeRemote())
         defer { bridge.stop() }
+        // Start the loop first, as the patient client waits for it: `HerdrSocket.request` gives up
+        // after 3 s, and a slow start of the fake must not decide this test. It then meets a warm
+        // loop, which answers at once.
+        _ = try answer(bridge, "session.snapshot")
         XCTAssertThrowsError(try HerdrSocket.request(path: bridge.apiPath, method: "refuse")) { error in
             guard case HerdrSocketError.refused(let code, let message) = error else { return XCTFail("\(error)") }
             XCTAssertEqual(code, "denied")
@@ -115,7 +119,8 @@ final class HerdrRemoteBridgeTests: XCTestCase {
         let path = bridge.apiPath
         let results = OSAllocatedUnfairLock(initialState: [Bool]())
         DispatchQueue.concurrentPerform(iterations: 4) { _ in
-            let ok = (try? HerdrSocket.request(path: path, method: "slow")) != nil
+            // An error reply, such as the bridge's own bridge_failed, is not an answer.
+            let ok = (try? Self.patientResult(path: path, method: "slow"))?["method"] as? String == "slow"
             results.withLock { $0.append(ok) }
         }
         XCTAssertEqual(results.withLock { $0 }, [true, true, true, true])
@@ -127,7 +132,11 @@ final class HerdrRemoteBridgeTests: XCTestCase {
     func testALostRequestIsNotResentAndItsLoopIsReplaced() throws {
         let bridge = try HerdrRemoteBridge(machine: machine, sshExecutable: fakeRemote())
         defer { bridge.stop() }
-        XCTAssertThrowsError(try HerdrSocket.request(path: bridge.apiPath, method: "die"))
+        // The patient client returns only once the bridge has answered or given up: a lost request
+        // closes the connection after its loop is discarded, so the client sees the end of input.
+        XCTAssertThrowsError(try Self.patientRequest(path: bridge.apiPath, method: "die")) { error in
+            XCTAssertEqual(error as? TestError, .unexpectedEOF, "The bridge closes a lost request, it does not answer")
+        }
         XCTAssertEqual(channels(), ["loop"], "A request that may have run is never sent again")
         XCTAssertEqual(try answer(bridge, "ping")["method"] as? String, "ping")
         XCTAssertEqual(channels(), ["loop", "loop"])
@@ -151,9 +160,28 @@ final class HerdrRemoteBridgeTests: XCTestCase {
     }
 
     private func answer(_ bridge: HerdrRemoteBridge, _ method: String) throws -> [String: Any] {
-        let line = try HerdrSocket.request(path: bridge.apiPath, method: method)
+        try Self.patientResult(path: bridge.apiPath, method: method)
+    }
+
+    /// The `result` of the bridge's reply; a reply without one, such as an error, throws.
+    nonisolated private static func patientResult(path: String, method: String) throws -> [String: Any] {
+        let line = try patientRequest(path: path, method: method)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: line) as? [String: Any])
         return try XCTUnwrap(object["result"] as? [String: Any])
+    }
+
+    /// A client that outwaits the bridge. `HerdrSocket.request` gives up after 3 s, but the bridge
+    /// may spend `startTimeout` starting a request loop (the fake is `/usr/bin/python3`, slow to
+    /// launch on a busy runner) and `answerTimeout` on the answer. A shorter client returns
+    /// while the bridge is still working, and the test then reads side effects that have not
+    /// happened yet. This one returns when the bridge has replied or closed the connection, and
+    /// adds no delay when things go well.
+    nonisolated private static func patientRequest(path: String, method: String) throws -> Data {
+        let client = try Client(path: path)
+        let request: [String: Any] = ["id": UUID().uuidString, "method": method, "params": [String: Any]()]
+        try client.write(JSONSerialization.data(withJSONObject: request) + Data([0x0A]))
+        return try client.readLine(timeout: .seconds(HerdrRemoteRequestChannel.startTimeout
+            + HerdrRemoteRequestChannel.answerTimeout + 5))
     }
 
     private func channels() -> [String] {
@@ -234,7 +262,7 @@ final class HerdrRemoteBridgeTests: XCTestCase {
         }
     }
 
-    private enum TestError: Error {
+    private enum TestError: Error, Equatable {
         case timeout
         case unexpectedEOF
     }
@@ -300,6 +328,23 @@ final class HerdrRemoteBridgeTests: XCTestCase {
 
         func readToEOF() throws -> Data {
             try receive(count: nil)
+        }
+
+        /// The first line, without its newline; the end of input before one throws `unexpectedEOF`.
+        func readLine(timeout: Duration) throws -> Data {
+            let deadline = ContinuousClock.now + timeout
+            var result = Data()
+            var buffer = [UInt8](repeating: 0, count: 8192)
+            while true {
+                try ready(POLLIN, until: deadline)
+                let count = Darwin.read(fd, &buffer, buffer.count)
+                if count > 0 {
+                    result.append(contentsOf: buffer.prefix(count))
+                    if let newline = result.firstIndex(of: 0x0A) { return Data(result[..<newline]) }
+                } else if count == 0 { throw TestError.unexpectedEOF }
+                else if [EAGAIN, EWOULDBLOCK, EINTR].contains(errno) { continue }
+                else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            }
         }
 
         private func receive(count expected: Int?) throws -> Data {

@@ -105,6 +105,87 @@ public struct TerminalScrollbackState: Equatable, Sendable {
     }
 }
 
+/// The kitty graphics memory budget, one set of numbers for every place that holds images.
+public enum KittyImageBudget {
+    /// Decoded bytes one emulator keeps per screen, and one snapshot or watcher holds. libghostty's
+    /// own default (10 MB) holds only two or three browser screenshots.
+    public static let storageLimit: UInt64 = 32 * 1024 * 1024
+    /// Decoded bytes all the snapshots and watchers of one presentation hold together.
+    public static let presentationLimit = 128 * 1024 * 1024
+}
+
+/// One virtual placement (Unicode placeholders) of a kitty image.
+public struct TerminalImagePlacement: Equatable, Sendable {
+    public var placementID: UInt32
+    /// Zero when the program gave no size: the placement then follows the image.
+    public var columns: UInt32
+    public var rows: UInt32
+    public var xOffset: UInt32 = 0
+    public var yOffset: UInt32 = 0
+    public var sourceX: UInt32 = 0
+    public var sourceY: UInt32 = 0
+    public var sourceWidth: UInt32 = 0
+    public var sourceHeight: UInt32 = 0
+    public var z: Int32 = 0
+
+    public init(placementID: UInt32, columns: UInt32, rows: UInt32) {
+        self.placementID = placementID
+        self.columns = columns
+        self.rows = rows
+    }
+}
+
+/// An image the program transmitted that Unicode placeholders show, with its pixels copied out
+/// of the emulator. Memory only: these are screenshots.
+public struct TerminalImageRecord: Equatable, Sendable {
+    public let id: UInt32
+    public let width: Int
+    public let height: Int
+    public let format: TerminalImage.Format
+    public let pixels: Data
+    public var placements: [TerminalImagePlacement]
+    /// Whether the image was on the alternate screen.
+    public let alternateScreen: Bool
+
+    public var byteCount: Int { pixels.count }
+
+    public init(id: UInt32, width: Int, height: Int, format: TerminalImage.Format, pixels: Data,
+                placements: [TerminalImagePlacement], alternateScreen: Bool = false) {
+        self.id = id
+        self.width = width
+        self.height = height
+        self.format = format
+        self.pixels = pixels
+        self.placements = placements
+        self.alternateScreen = alternateScreen
+    }
+}
+
+/// The images of one terminal, oldest first.
+public struct TerminalImageSet: Equatable, Sendable {
+    public var images: [TerminalImageRecord]
+
+    public init(images: [TerminalImageRecord] = []) { self.images = images }
+
+    public var isEmpty: Bool { images.isEmpty }
+    public var byteCount: Int { images.reduce(0) { $0 + $1.byteCount } }
+
+    /// This set with `newer`'s images on top: an image with the same id and screen is replaced.
+    public func merging(_ newer: TerminalImageSet) -> TerminalImageSet {
+        var merged = images.filter { old in !newer.images.contains { $0.id == old.id && $0.alternateScreen == old.alternateScreen } }
+        merged += newer.images
+        return TerminalImageSet(images: merged)
+    }
+
+    /// The newest images that fit in `limit` decoded bytes.
+    public func trimmed(toBytes limit: Int) -> TerminalImageSet {
+        var total = byteCount
+        var kept = images
+        while total > limit, !kept.isEmpty { total -= kept.removeFirst().byteCount }
+        return TerminalImageSet(images: kept)
+    }
+}
+
 public enum VTTerminalError: Error, Equatable {
     case failed(String, Int32)
 }
@@ -131,6 +212,8 @@ public final class VTTerminal {
     /// Bytes the terminal answers the program with, such as replies to queries herdr-core
     /// forwards to the viewer. Send them as `AUTOMATIC_INPUT` when the attach allows it.
     public var onReply: ((Data) -> Void)?
+    /// Replies are dropped while this is above zero (see `withoutReplies`).
+    private var repliesSuppressed = 0
     /// The title the program set.
     public var onTitle: ((String) -> Void)?
     /// Text the program put on the system clipboard (OSC 52, OSC 1337 Copy or OSC 5522), at
@@ -144,7 +227,14 @@ public final class VTTerminal {
     public private(set) var prunedRows: Int = 0
     private var historyAnchor: GhosttyTrackedGridRef?
 
-    public init(cols: Int, rows: Int) throws {
+    /// What an emulator that shows a terminal keeps of its history: the cap herdr-app uses. libghostty's
+    /// own default is 10,000 bytes, which is one page: about 1,000 lines at 80 columns and 250 at 200.
+    public static let defaultScrollbackBytes = 10 << 20
+
+    /// `scrollbackBytes` caps the history kept above the screen (libghostty keeps whole pages, so it
+    /// is a little over). With 0 it keeps at most the page libghostty always holds (the header says 0
+    /// disables scrollback; what we observe is about one page), for emulators nobody scrolls.
+    public init(cols: Int, rows: Int, scrollbackBytes: Int = VTTerminal.defaultScrollbackBytes) throws {
         _ = VTSystem.installed
         self.cols = max(cols, 1)
         self.rows = max(rows, 1)
@@ -163,6 +253,7 @@ public final class VTTerminal {
         let writePty: GhosttyTerminalWritePtyFn = { _, userdata, data, length in
             guard let userdata, let data, length > 0 else { return }
             let owner = Unmanaged<VTTerminal>.fromOpaque(userdata).takeUnretainedValue()
+            guard owner.repliesSuppressed == 0 else { return }
             owner.onReply?(Data(bytes: data, count: length))
         }
         _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, unsafeBitCast(writePty, to: UnsafeRawPointer.self))
@@ -189,6 +280,14 @@ public final class VTTerminal {
         }
         _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
                                  unsafeBitCast(clipboardWrite, to: UnsafeRawPointer.self))
+        var scrollbackLimit = scrollbackBytes
+        _ = withUnsafePointer(to: &scrollbackLimit) {
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, UnsafeRawPointer($0))
+        }
+        var imageLimit = KittyImageBudget.storageLimit
+        _ = withUnsafePointer(to: &imageLimit) {
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, UnsafeRawPointer($0))
+        }
         // OSC 5522 writes buffer up to this before the callback; OSC 52 is bounded by its sequence.
         var clipboardLimit = Self.maximumClipboardBytes
         _ = withUnsafePointer(to: &clipboardLimit) {
@@ -219,6 +318,43 @@ public final class VTTerminal {
     /// Feeds the program's output.
     public func write(_ data: Data) {
         guard !data.isEmpty else { return }
+        tracked {
+            data.withUnsafeBytes { buffer in
+                guard let base = buffer.bindMemory(to: UInt8.self).baseAddress else { return }
+                ghostty_terminal_vt_write(terminal, base, buffer.count)
+            }
+        }
+    }
+
+    /// Feeds output up to and including the first byte that leaves the parser between
+    /// sequences (not inside an escape sequence or a partial UTF-8 character), and returns how
+    /// many bytes it took: 0 when the stream is already there, `data.count` with `reached`
+    /// false when `data` never gets there. The rest is for a later call.
+    public func writeToGround(_ data: Data) -> (consumed: Int, reached: Bool) {
+        var stop = GhosttyTerminalWriteStop()
+        stop.size = MemoryLayout<GhosttyTerminalWriteStop>.size
+        var result = GHOSTTY_NO_VALUE
+        tracked {
+            if data.isEmpty {
+                result = ghostty_terminal_vt_write_until(terminal, nil, 0, GHOSTTY_TERMINAL_BOUNDARY_GROUND.rawValue, &stop)
+            } else {
+                data.withUnsafeBytes { buffer in
+                    guard let base = buffer.bindMemory(to: UInt8.self).baseAddress else { return }
+                    result = ghostty_terminal_vt_write_until(terminal, base, buffer.count,
+                                                             GHOSTTY_TERMINAL_BOUNDARY_GROUND.rawValue, &stop)
+                }
+            }
+        }
+        // NO_VALUE: the whole input was consumed without reaching a boundary.
+        guard result == GHOSTTY_SUCCESS else { return (result == GHOSTTY_NO_VALUE ? data.count : 0, false) }
+        return (stop.consumed, true)
+    }
+
+    /// Whether the parser is between sequences, where bytes of our own can be inserted.
+    public var isAtGround: Bool { writeToGround(Data()).reached }
+
+    /// Runs a write of the program's output and keeps the scrollback bookkeeping.
+    private func tracked(_ body: () -> Void) {
         let oldAlt = isAlternateScreen
         let oldBar = scrollPosition
         let oldAnchorY = max(0, oldBar.total - oldBar.length)
@@ -238,10 +374,7 @@ public final class VTTerminal {
                 }
             }
         }
-        data.withUnsafeBytes { buffer in
-            guard let base = buffer.bindMemory(to: UInt8.self).baseAddress else { return }
-            ghostty_terminal_vt_write(terminal, base, buffer.count)
-        }
+        body()
         let newAlt = isAlternateScreen
         let newBar = scrollPosition
         if newAlt != oldAlt {
@@ -528,12 +661,61 @@ public final class VTTerminal {
     /// chunk. True once it has caught up with the terminal.
     public func continueFind() -> Bool {
         guard let search else { return true }
-        guard ghostty_search_feed(search) == GHOSTTY_SUCCESS else { return true }
+        let started = searchClock()
+        defer { lastFindStepNanoseconds = searchClock() &- started }
+        guard timedFeed(search) else { return true }
         var status = GHOSTTY_SEARCH_STATUS_RUNNING
         repeat {
             guard ghostty_search_tick(search, &status) == GHOSTTY_SUCCESS else { return true }
         } while status == GHOSTTY_SEARCH_STATUS_RUNNING
         return status == GHOSTTY_SEARCH_STATUS_COMPLETE
+    }
+
+    /// The clock the search's pacing reads (nanoseconds); tests replace it.
+    public var searchClock: () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
+    /// How long the last `continueFind` step took: a caller that holds a lock around it sleeps
+    /// a multiple of this between steps to keep the lock's duty low.
+    public private(set) var lastFindStepNanoseconds: UInt64 = 0
+    /// After a feed slower than this, `followMatch` waits for the terminal to be quiet.
+    public static let slowFeedNanoseconds: UInt64 = 3_000_000
+    /// How long the terminal must be quiet before a put-off feed runs.
+    public static let quietNanoseconds: UInt64 = 250_000_000
+    private var lastChangeAt: UInt64?
+    private var firstPendingAt: UInt64?
+    /// The longest a put-off feed waits while the terminal keeps changing.
+    public static let maximumStalenessNanoseconds: UInt64 = 1_000_000_000
+    /// How many times the search was fed, for tests of the pacing.
+    public private(set) var searchFeedCount = 0
+    private var lastFeedNanoseconds: UInt64 = 0
+
+    /// Where the viewport was at the last feed: a scroll since then makes the cached match list wrong.
+    private var viewportAtFeed = ViewportKey(place: 0, cols: 0, rows: 0)
+
+    /// A key for the viewport's place that output at the bottom does not change: the live screen, or the
+    /// first row of the older lines shown.
+    private struct ViewportKey: Equatable {
+        let place: Int
+        let cols: Int
+        let rows: Int
+    }
+
+    /// A resize counts as moving the viewport: the cached match list is in the old grid's cells.
+    private var viewportKey: ViewportKey {
+        let position = scrollPosition
+        return ViewportKey(place: position.offset + position.length >= position.total ? -1 : position.offset,
+                           cols: cols, rows: rows)
+    }
+
+    private func timedFeed(_ search: GhosttySearch) -> Bool {
+        viewportAtFeed = viewportKey
+        let started = searchClock()
+        let result = ghostty_search_feed(search)
+        searchFeedCount += 1
+        cachedViewportMatches = result == GHOSTTY_SUCCESS ? readViewportMatches() : []
+        followPending = false
+        firstPendingAt = nil
+        lastFeedNanoseconds = searchClock() &- started
+        return result == GHOSTTY_SUCCESS
     }
 
     /// Selects the next older or newer match, wrapping around, and scrolls to show it.
@@ -564,10 +746,104 @@ public final class VTTerminal {
 
     /// The selected match's place after the terminal changed: the search first catches up
     /// (one bounded step), which also drops a match that left the scrollback.
+    ///
+    /// With a long history a feed takes tens of milliseconds, under the lock a frame holds. After a
+    /// slow one, frames that keep changing do not feed: the match keeps its place and the feed
+    /// follows once the terminal has been quiet (`followIsDue`, then `followWhenQuiet`).
     public func followMatch() -> (start: (column: Int, row: Int), end: (column: Int, row: Int))? {
         guard let search else { return nil }
-        _ = ghostty_search_feed(search)
+        // A scroll moved what the cached viewport matches refer to: the list is read after a feed.
+        if lastFeedNanoseconds > Self.slowFeedNanoseconds, viewportKey == viewportAtFeed {
+            let now = searchClock()
+            lastChangeAt = now
+            if !followPending { firstPendingAt = now }
+            followPending = true
+            // Output that never pauses still catches the search up once its staleness bound is reached.
+            if followIsDue { _ = timedFeed(search) }
+            return selectedMatchInViewport()
+        }
+        _ = timedFeed(search)
         return selectedMatchInViewport()
+    }
+
+    /// Whether a feed was put off and the terminal has been quiet long enough for it.
+    public var followIsDue: Bool {
+        guard followPending, let last = lastChangeAt else { return false }
+        let now = searchClock()
+        if now &- last >= Self.quietNanoseconds { return true }
+        // A terminal that never goes quiet (an agent redrawing its status line) still catches up:
+        // at most one feed per max(1 s, 10 × a feed), so about 10% of the lock at the worst.
+        if let first = firstPendingAt, now &- first >= max(Self.maximumStalenessNanoseconds, lastFeedNanoseconds &* 10) { return true }
+        return false
+    }
+
+    /// Whether a feed is waiting for the terminal to be quiet (the caller should look again later).
+    public private(set) var followPending = false
+
+    /// The trailing feed: catches the search up after the terminal went quiet.
+    public func followWhenQuiet() -> (start: (column: Int, row: Int), end: (column: Int, row: Int))? {
+        guard let search else { followPending = false; return nil }
+        _ = timedFeed(search)
+        return selectedMatchInViewport()
+    }
+
+    /// The matches in the viewport after the last feed, in viewport cells (both ends included), clipped to the
+    /// visible rows: libghostty lists whole pages, so a match above or below is dropped, and one that starts
+    /// above (or ends below) is clamped to the first (or last) cell. In reading order.
+    ///
+    /// The list is read from libghostty only right after a feed, when its page references are fresh, and kept
+    /// here: reading it later, with the terminal changed and a feed pending, could follow stale references.
+    /// So this returns that copy, in the viewport as it was at the feed.
+    public func viewportMatches() -> [(start: (column: Int, row: Int), end: (column: Int, row: Int))] {
+        search == nil ? [] : cachedViewportMatches
+    }
+
+    /// How many times the list was read from libghostty: once per feed, never between feeds.
+    public private(set) var viewportMatchReads = 0
+    private var cachedViewportMatches: [(start: (column: Int, row: Int), end: (column: Int, row: Int))] = []
+
+    private func readViewportMatches() -> [(start: (column: Int, row: Int), end: (column: Int, row: Int))] {
+        viewportMatchReads += 1
+        guard let search else { return [] }
+        var probe = GhosttySelectionBuffer(ptr: nil, cap: 0, len: 0)
+        let asked = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &probe)
+        guard asked == GHOSTTY_OUT_OF_SPACE, probe.len > 0 else { return [] }
+        var storage = [GhosttySelection](repeating: GhosttySelection(), count: probe.len)
+        let written = storage.withUnsafeMutableBufferPointer { buffer -> Int in
+            var out = GhosttySelectionBuffer(ptr: buffer.baseAddress, cap: buffer.count, len: 0)
+            guard ghostty_search_get(search, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &out) == GHOSTTY_SUCCESS else { return 0 }
+            return out.len
+        }
+        var found: [(start: (column: Int, row: Int), end: (column: Int, row: Int))] = []
+        for index in 0..<min(written, storage.count) {
+            var selection = storage[index]
+            var start = GhosttyPointCoordinate(), end = GhosttyPointCoordinate()
+            let startShown = ghostty_terminal_point_from_grid_ref(terminal, &selection.start, GHOSTTY_POINT_TAG_VIEWPORT, &start) == GHOSTTY_SUCCESS
+                && Int(start.y) < rows
+            let endShown = ghostty_terminal_point_from_grid_ref(terminal, &selection.end, GHOSTTY_POINT_TAG_VIEWPORT, &end) == GHOSTTY_SUCCESS
+                && Int(end.y) < rows
+            switch (startShown, endShown) {
+            case (true, true): found.append(((Int(start.x), Int(start.y)), (Int(end.x), Int(end.y))))
+            case (false, true): found.append(((0, 0), (Int(end.x), Int(end.y))))
+            case (true, false): found.append(((Int(start.x), Int(start.y)), (cols - 1, rows - 1)))
+            case (false, false): continue
+            }
+        }
+        return found.sorted { ($0.start.row, $0.start.column) < ($1.start.row, $1.start.column) }
+    }
+
+    /// Where the open search stands, read from the search's own state: it never reads the terminal,
+    /// so it is cheap and does not feed. Nil when no search is open.
+    public func searchStatus() -> TerminalSearchStatus? {
+        guard let search else { return nil }
+        var total = 0
+        var status = GHOSTTY_SEARCH_STATUS_FEED_REQUIRED
+        _ = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_TOTAL_MATCHES, &total)
+        _ = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_STATUS, &status)
+        var index = 0
+        let selected = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, &index) == GHOSTTY_SUCCESS
+        return TerminalSearchStatus(total: total, selected: selected ? index + 1 : nil,
+                                    complete: status == GHOSTTY_SEARCH_STATUS_COMPLETE)
     }
 
     /// Whether a search is open: it is kept up to date as output arrives, until `endSearch()`.
@@ -578,6 +854,8 @@ public final class VTTerminal {
         ghostty_search_free(search)
         search = nil
         searchNeedle = nil
+        lastFeedNanoseconds = 0
+        followPending = false
     }
 
     // MARK: Images
@@ -651,6 +929,165 @@ public final class VTTerminal {
         return images
     }
 
+    // MARK: Image snapshot and restore
+
+    /// Runs `body` with the terminal's replies dropped: bytes of our own that the program never
+    /// sent must not be answered to Core.
+    public func withoutReplies(_ body: () -> Void) {
+        repliesSuppressed += 1
+        defer { repliesSuppressed -= 1 }
+        body()
+    }
+
+    /// The images the program placed with Unicode placeholders (virtual placements), pixels
+    /// copied, oldest first. libghostty lists only the active screen's placements, so on the
+    /// alternate screen the primary one is read by switching to it and back (`?47`).
+    public func snapshotImages() -> TerminalImageSet {
+        let alternate = isAlternateScreen
+        var records = readImageRecords(alternate: alternate)
+        if alternate {
+            withoutReplies {
+                write(Data("\u{1b}[?47l".utf8))
+                records = readImageRecords(alternate: false) + records
+                write(Data("\u{1b}[?47h".utf8))
+            }
+        }
+        return TerminalImageSet(images: records)
+    }
+
+    private func readImageRecords(alternate: Bool) -> [TerminalImageRecord] {
+        var graphics: GhosttyKittyGraphics?
+        guard ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics) == GHOSTTY_SUCCESS,
+              let graphics else { return [] }
+        var iterator: GhosttyKittyGraphicsPlacementIterator?
+        guard ghostty_kitty_graphics_placement_iterator_new(nil, &iterator) == GHOSTTY_SUCCESS, let iterator else { return [] }
+        defer { ghostty_kitty_graphics_placement_iterator_free(iterator) }
+        var handle: GhosttyKittyGraphicsPlacementIterator? = iterator
+        guard ghostty_kitty_graphics_get(graphics, GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_ITERATOR, &handle) == GHOSTTY_SUCCESS
+        else { return [] }
+        var order: [UInt32] = []
+        var placements: [UInt32: [TerminalImagePlacement]] = [:]
+        while ghostty_kitty_graphics_placement_next(iterator) {
+            func u32(_ data: GhosttyKittyGraphicsPlacementData) -> UInt32 {
+                var value: UInt32 = 0
+                _ = ghostty_kitty_graphics_placement_get(iterator, data, &value)
+                return value
+            }
+            var virtual = false
+            _ = ghostty_kitty_graphics_placement_get(iterator, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IS_VIRTUAL, &virtual)
+            guard virtual else { continue }
+            let id = u32(GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IMAGE_ID)
+            var placement = TerminalImagePlacement(placementID: u32(GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_PLACEMENT_ID),
+                                                   columns: u32(GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_COLUMNS),
+                                                   rows: u32(GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_ROWS))
+            placement.xOffset = u32(GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_X_OFFSET)
+            placement.yOffset = u32(GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Y_OFFSET)
+            placement.sourceX = u32(GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_SOURCE_X)
+            placement.sourceY = u32(GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_SOURCE_Y)
+            placement.sourceWidth = u32(GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_SOURCE_WIDTH)
+            placement.sourceHeight = u32(GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_SOURCE_HEIGHT)
+            var z: Int32 = 0
+            _ = ghostty_kitty_graphics_placement_get(iterator, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Z, &z)
+            placement.z = z
+            if placements[id] == nil { order.append(id) }
+            placements[id, default: []].append(placement)
+        }
+        var records: [(generation: UInt64, record: TerminalImageRecord)] = []
+        for id in order {
+            guard let image = ghostty_kitty_graphics_image(graphics, id) else { continue }
+            var width: UInt32 = 0, height: UInt32 = 0
+            var generation: UInt64 = 0
+            _ = ghostty_kitty_graphics_image_get(image, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_GENERATION, &generation)
+            var format = GHOSTTY_KITTY_IMAGE_FORMAT_RGBA
+            var pixels = GhosttyString()
+            _ = ghostty_kitty_graphics_image_get(image, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_WIDTH, &width)
+            _ = ghostty_kitty_graphics_image_get(image, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_HEIGHT, &height)
+            _ = ghostty_kitty_graphics_image_get(image, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FORMAT, &format)
+            // Grey images stay as they are: restored as RGB or RGBA they would be a different image.
+            let kind: TerminalImage.Format
+            switch format {
+            case GHOSTTY_KITTY_IMAGE_FORMAT_RGB: kind = .rgb
+            case GHOSTTY_KITTY_IMAGE_FORMAT_RGBA: kind = .rgba
+            default: continue
+            }
+            guard width > 0, height > 0,
+                  ghostty_kitty_graphics_image_get(image, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS, &pixels) == GHOSTTY_SUCCESS,
+                  let base = pixels.ptr, pixels.len == Int(width) * Int(height) * (kind == .rgb ? 3 : 4) else { continue }
+            records.append((generation, TerminalImageRecord(id: id, width: Int(width), height: Int(height), format: kind,
+                                                            pixels: Data(bytes: base, count: pixels.len),
+                                                            placements: placements[id] ?? [], alternateScreen: alternate)))
+        }
+        // libghostty never reuses a generation, and a newer image has a larger one: oldest first.
+        return records.sorted { ($0.generation, $0.record.id) < ($1.generation, $1.record.id) }.map(\.record)
+    }
+
+    /// The bytes that transmit `set` again as a program would: each image in chunks of 4096
+    /// base64 characters, then its virtual placements, with every reply silenced (`q=2`).
+    /// Images of the primary screen are wrapped in `?47l` / `?47h` when `alternate` says the
+    /// emulator is on the alternate screen; images of the alternate screen are left out when it
+    /// is not. Base64 is encoded here, not when the snapshot was taken.
+    public static func restoreSequence(for set: TerminalImageSet, alternate: Bool) -> Data {
+        var out = Data()
+        func emit(_ records: [TerminalImageRecord]) {
+            for record in records {
+                let code = record.format == .rgb ? 24 : 32
+                // Encoded straight to bytes: no String in between, which would hold the data twice more.
+                let encoded = ContiguousArray(record.pixels.base64EncodedData())
+                var offset = 0
+                var first = true
+                repeat {
+                    let count = min(4096, encoded.count - offset)
+                    let more = offset + count < encoded.count ? 1 : 0
+                    if first {
+                        out.append(contentsOf: "\u{1b}_Ga=t,f=\(code),s=\(record.width),v=\(record.height),i=\(record.id),q=2,m=\(more);".utf8)
+                    } else {
+                        out.append(contentsOf: "\u{1b}_Gq=2,m=\(more);".utf8)
+                    }
+                    out.append(contentsOf: encoded[offset..<(offset + count)])
+                    out.append(contentsOf: [0x1b, 0x5c])
+                    offset += count
+                    first = false
+                } while offset < encoded.count
+                for placement in record.placements {
+                    var keys = "a=p,U=1,i=\(record.id)"
+                    func add(_ key: String, _ value: UInt32) { if value != 0 { keys += ",\(key)=\(value)" } }
+                    add("p", placement.placementID)
+                    add("c", placement.columns)
+                    add("r", placement.rows)
+                    add("x", placement.sourceX)
+                    add("y", placement.sourceY)
+                    add("w", placement.sourceWidth)
+                    add("h", placement.sourceHeight)
+                    add("X", placement.xOffset)
+                    add("Y", placement.yOffset)
+                    if placement.z != 0 { keys += ",z=\(placement.z)" }
+                    out.append(contentsOf: "\u{1b}_G\(keys),q=2\u{1b}\\".utf8)
+                }
+            }
+        }
+        let primary = set.images.filter { !$0.alternateScreen }
+        let alt = set.images.filter(\.alternateScreen)
+        if alternate {
+            if !primary.isEmpty {
+                out.append(contentsOf: "\u{1b}[?47l".utf8)
+                emit(primary)
+                out.append(contentsOf: "\u{1b}[?47h".utf8)
+            }
+            emit(alt)
+        } else {
+            emit(primary)
+        }
+        return out
+    }
+
+    /// Transmits `set` into this emulator as `restoreSequence` says, without any reply. The
+    /// parser must be between sequences (`isAtGround`).
+    public func restoreImages(_ set: TerminalImageSet) {
+        guard !set.isEmpty else { return }
+        let bytes = Self.restoreSequence(for: set, alternate: isAlternateScreen)
+        withoutReplies { write(bytes) }
+    }
+
     /// Stored pixels as RGB or RGBA; grey images are widened to RGBA.
     static func pixels(_ data: Data, format: GhosttyKittyImageFormat, count: Int) -> (data: Data, format: TerminalImage.Format)? {
         switch format {
@@ -711,6 +1148,9 @@ public final class VTTerminal {
                              foreground: TerminalRGB(colors.foreground), background: TerminalRGB(colors.background))
     }
 
+    /// U+10EEEE, the cell kitty graphics' Unicode placeholders are made of.
+    static let kittyPlaceholder: UInt32 = 0x10EEEE
+
     private func readRow() -> [TerminalCell] {
         guard ghostty_render_state_row_get(rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &rowCells) == GHOSTTY_SUCCESS
         else { return [] }
@@ -755,6 +1195,14 @@ public final class VTTerminal {
             }
             if ghostty_render_state_row_cells_get(rowCells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &color) == GHOSTTY_SUCCESS {
                 cell.background = TerminalRGB(color)
+            }
+            // A kitty Unicode placeholder only marks where its image goes, which the render
+            // state's image list already reports. Its foreground and underline colours encode the
+            // image and placement ids, so like Ghostty only its background is drawn.
+            if cell.text.unicodeScalars.first?.value == Self.kittyPlaceholder {
+                cell.text = ""
+                cell.foreground = nil
+                cell.style = []
             }
             cells.append(cell)
         }

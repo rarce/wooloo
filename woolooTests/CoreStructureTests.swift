@@ -274,7 +274,7 @@ final class CoreStructureTests: XCTestCase {
         await fulfillment(of: [started], timeout: 2)
         model.start { new }
         delayed?.resume(returning: old)
-        for _ in 0..<50 where model.crew != "second" { try await Task.sleep(for: .milliseconds(10)) }
+        await waitUntil("the second crew is shown") { model.crew == "second" }
         XCTAssertEqual(model.crew, "second")
     }
 
@@ -340,7 +340,7 @@ final class CoreStructureTests: XCTestCase {
                                                              session: "default", enabled: true))
         let folder = repository.root + "/sub"
         XCTAssertNil(folders.top(folder), "Nothing is known before the machine answers")
-        for _ in 0..<500 where folders.version() == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("the machine answers") { folders.version() != 0 }
         XCTAssertEqual(folders.top(folder), repository.root)
         XCTAssertNotNil(folders.home())
     }
@@ -1130,6 +1130,11 @@ final class CoreStructureTests: XCTestCase {
         let agent = CoreTerminal(address: "t2", status: CoreStatus(state: "working", app: "claude", msg: nil, title: nil))
         let working = CoreStructure.reconciledShared(app: document, metadata: nil, terminals: [terminal("t1"), agent])
         XCTAssertEqual(working.structure.terminals, ["t1", "t2"], "An agent stays reachable")
+        // A program that only asks from a child record (no root report yet) is an agent too (#497).
+        let asking = CoreTerminal(address: "t2", records: ["startup/trust": CoreStatus(state: "blocked", app: nil, msg: nil, title: nil,
+                                                                                         kind: "question")])
+        let waiting = CoreStructure.reconciledShared(app: document, metadata: nil, terminals: [terminal("t1"), asking])
+        XCTAssertEqual(waiting.structure.terminals, ["t1", "t2"], "A question in a hidden pane is revealed")
     }
 
     func testCrewClaimTakesTerminalsAdoptedUnderTheCrewsID() throws {

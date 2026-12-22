@@ -34,17 +34,42 @@ Run the unit tests by replacing `build` with `test` in the command above. Add `-
 - **Bundled runtime and launchd lifecycle:** `TEST_RUNNER_WOOLOO_RUNTIME_E2E=1 xcodebuild -project wooloo.xcodeproj -scheme wooloo -configuration Debug -destination 'platform=macOS' -only-testing:woolooTests/HerdrRuntimeTests test` runs them against a real server, with temporary config, state and runtime roots and only the `wooloo-ui-test` session. For an interactive isolated setup, launch a test copy with `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `WOOLOO_RUNTIME_ROOT` pointing under `/private/tmp`, and `WOOLOO_SETUP_SESSION=wooloo-ui-test`.
 - **Remote access:** `TEST_RUNNER_WOOLOO_CLOUDFLARE_TUNNEL_TEST=1` runs `RemoteAccessTests/testRealQuickTunnelReachesThisMacsSSH` against a real quick tunnel (`WOOLOO_CLOUDFLARE_TUNNEL_TEST=1` outside `xcodebuild test`).
 
-CI runs the build and unit tests on pull requests, except when every changed file is
-`README.md`, `TODO.md` or under `site/`. The detector considers the whole PR, including
-deletions and both sides of renames; unknown paths or an unreadable diff run the full
-suite. Every push to `main` runs the full suite, including documentation-only pushes.
-The required `Build and test` check rejects failed/cancelled jobs and unexpected skips.
+### What CI runs, and when
+
+| When | What | Workflow |
+|---|---|---|
+| Pull request, push to `main` | The quick check: a plain build (whole-module, to save time), the strict-concurrency build with its audit, what `wooloo-crew` links, and every unit test that is not slow | `ci.yml`, required check `Build and test` |
+| Pull request that changes only documentation | Nothing on macOS | `ci.yml`, same check |
+| Release tag, or by hand on any branch | The full verification: all the unit tests, both builds, the audit and both `wooloo-crew` checks | `full.yml`, check `Full verification` |
+
+Documentation is the root `*.md` files and everything under `docs/`, `openspec/` and `site/`.
+The detector considers the whole PR, including deletions and both sides of renames; unknown
+paths or an unreadable diff run the check. Every push to `main` runs the quick check, including
+documentation-only pushes: it may have cancelled the run of the push before it. The required
+check rejects failed or cancelled jobs and unexpected skips.
+
+**A green pull request has not run the slow tests.** They are the ones named `slow` in
+`scripts/ci-quick-tests.txt`: about one in twenty, mostly crew launching and messaging, files
+over SSH, and Git. Before merging a change to one of those areas, run the full verification on
+its branch (the branch must contain `full.yml`), and read its result there; it is a separate check
+that neither replaces nor blocks `Build and test`:
+
+```sh
+gh workflow run full.yml --ref <branch>
+```
+
+A new or renamed test runs in the quick check until it is listed as slow. The Python tests fail
+when the list names a test that no longer exists: rename or delete its line. To measure the tests
+again, download the `wooloo-full-test-log` artifact of two or three full runs and run
+`python3 scripts/ci_tests.py update --cut SECONDS LOG...`. The list also names the classes that the
+strict job runs; the plain one compiles faster and runs the rest. When a test fails, its file, line
+and message are printed at the end of the job's `Test` step.
 
 For CI tooling changes, run `python3 -m unittest discover -s scripts/tests -v` and
-`actionlint` when available. Keep the macOS tests, complete-concurrency audit and ad-hoc
-signature intact. Compiled products are deliberately not cached: the audit requires
-fresh compilation evidence for the migrated files. The docs-only filter saves the PR's
-macOS run; it does not remove the run after merging into `main`.
+`actionlint` when available, and run `full.yml` by hand on the branch when it or what it uses
+changes, since a pull request does not run it. Keep the macOS tests, complete-concurrency audit and
+ad-hoc signature intact. Compiled products are deliberately not cached: the audit, which the quick
+check and the full verification both run, requires fresh compilation evidence for the migrated files.
 
 ## Code
 
@@ -65,7 +90,10 @@ Maintainers release by tag; `.github/workflows/release.yml` does the rest.
 
 1. Raise `MARKETING_VERSION` in `wooloo.xcodeproj/project.pbxproj` (both configurations of the app target) and merge it. The build number follows it, and Sparkle compares versions by it, so versions are plain `X.Y.Z`: no prerelease suffixes, and a broken release is replaced by the next patch version, never rebuilt under the same one.
 2. Optionally write the notes in `docs/releases/vX.Y.Z.md`; otherwise GitHub generates them from the merged pull requests. They appear in the release and in the update dialog.
-3. Once CI has passed on that commit of `main`, push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. The workflow refuses a commit that is not on `main` or has not passed CI. It requires a successful `ci.yml` run triggered by a push to `main` on that exact SHA, with the macOS job's tests and concurrency audit completed successfully; a green PR or aggregate check alone is insufficient.
+3. Rehearse: run the full verification on `main` with `gh workflow run full.yml --ref main` and wait for it to pass. Pull requests and `main` run only the quick check, so this is where a bug that only a slow test sees shows up, and before the tag it costs nothing but its time.
+4. Push the tag on that commit: `git tag vX.Y.Z && git push origin vX.Y.Z`. The workflow refuses a commit that is not on `main`. It runs the full verification again, on the tagged commit and as part of the tag's own run, beside the release build, and publishes only if both succeed; no quick check and no earlier run counts as evidence.
+
+If the full verification of a tag fails, nothing is published and installed copies see no update. If the failure is not in the code (a runner that died, a test that failed once), use **Re-run failed jobs** on that run: it repeats them on the same commit. Otherwise fix it on `main` through a pull request, rehearse again, and then either raise `MARKETING_VERSION` and push a new tag, or keep the version and move the tag, which is safe only because no release was published under it: `git push origin :refs/tags/vX.Y.Z && git tag -f vX.Y.Z <commit> && git push origin vX.Y.Z`. After moving a tag, never re-run the old tag's run: it would verify and build the old commit. It refuses to publish once the tag names another commit, but only the new push's run can release the new one. Once a release exists, never move its tag; publish the next patch version.
 
 The workflow builds the universal app, publishes `wooloo-X.Y.Z.zip`, the same archive as `wooloo.zip` (for the website's direct download link), `appcast.xml` and `wooloo-X.Y.Z.dSYM.zip` (the build's debug symbols), and installed copies find the update through `https://github.com/rarce/wooloo/releases/latest/download/appcast.xml`. Every release must therefore carry `appcast.xml`; do not publish releases by hand. A fix to an older line (0.2.1 after 0.3.0) is published without becoming the latest release, so it does not replace the feed.
 

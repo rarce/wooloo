@@ -31,6 +31,8 @@ struct WorkspaceDocumentSnapshot: Codable {
     var version: String?
     /// The file was deleted on disk; missing in sessions saved before this was kept.
     var deletedOnDisk: Bool?
+    /// The root of the Review the file was opened from (#489); missing in sessions saved before, and for most files.
+    var reviewRoot: String?
 
     @MainActor
     init(_ document: WorkspaceDocument) {
@@ -55,6 +57,7 @@ struct WorkspaceDocumentSnapshot: Codable {
         savedText = hasBackup ? document.savedText : nil
         version = hasBackup ? document.version : nil
         deletedOnDisk = document.isDeletedOnDisk ? true : nil
+        reviewRoot = document.reviewRoot
     }
 
     var descriptor: Self {
@@ -73,6 +76,9 @@ struct WorkspaceDocumentSnapshot: Codable {
             guard number > 0, path.isEmpty, kind == .file else {
                 throw WorkspaceFileError.message("Invalid draft in session")
             }
+        } else if kind == .review {
+            // A review tab names its whole worktree, "." (#397): it has no file of its own to validate.
+            guard path == "." else { throw WorkspaceFileError.message("Invalid review tab in session") }
         } else {
             try WorkspaceFiles.validateRelativePath(path)
         }
@@ -88,7 +94,10 @@ struct WorkspaceDocumentSnapshot: Codable {
                 restoredLocation = coreLocation
             }
         }
-        var result = WorkspaceDocument(space: space, location: restoredLocation, path: path, kind: kind)
+        // The Review's root only for what `openReviewFile` makes: a saved file tab outside its root; anything else is a plain tab.
+        let root = kind == .file && untitledNumber == nil
+            ? reviewRoot.flatMap { EditorWorktree.restoredRoot($0, locationRoot: restoredLocation.root) } : nil
+        var result = WorkspaceDocument(space: space, location: restoredLocation, path: path, kind: kind, reviewRoot: root)
         result.backupID = backupID
         result.commit = commit
         result.originalPath = originalPath
@@ -129,6 +138,44 @@ struct WorkspaceSessionSnapshot: Codable {
     var discardedBackups: Set<UUID> = []
     /// Target-scoped sessions import the former profile-only namespace at most once.
     var legacyImportCompleted: Bool? = nil
+}
+
+/// A session file is read document by document so that a document of a kind this version does not know
+/// (one a newer version saved) is left out instead of failing the whole file and moving it aside as
+/// corrupt. Any other fault in a document still fails. `activeDocument` is an id, so leaving a document
+/// out does not shift which one is active; if it was the active one, none is.
+private struct StoredWorkspaceSession: Decodable {
+    var formatVersion: Int
+    var revision: UInt64
+    var space: String?
+    var activeDocument: UUID?
+    var documents: [Slot]
+    var discardedBackups: Set<UUID>
+    var legacyImportCompleted: Bool?
+
+    struct Slot: Decodable {
+        let document: WorkspaceDocumentSnapshot?
+
+        private enum Probe: String, CodingKey { case kind }
+
+        init(from decoder: Decoder) throws {
+            let kind = try decoder.container(keyedBy: Probe.self).decodeIfPresent(String.self, forKey: .kind)
+            if let kind, WorkspaceDocumentKind(rawValue: kind) == nil {
+                document = nil
+            } else {
+                document = try WorkspaceDocumentSnapshot(from: decoder)
+            }
+        }
+    }
+
+    var snapshot: WorkspaceSessionSnapshot {
+        var result = WorkspaceSessionSnapshot(space: space, activeDocument: activeDocument, documents: documents.compactMap(\.document))
+        result.formatVersion = formatVersion
+        result.revision = revision
+        result.discardedBackups = discardedBackups
+        result.legacyImportCompleted = legacyImportCompleted
+        return result
+    }
 }
 
 private enum WorkspaceSessionError: LocalizedError {
@@ -190,7 +237,7 @@ actor WorkspaceSessionPersistence {
         guard try decoder.decode(Header.self, from: data).formatVersion == 1 else {
             throw WorkspaceSessionError.unsupported(url)
         }
-        let result = try decoder.decode(WorkspaceSessionSnapshot.self, from: data)
+        let result = try decoder.decode(StoredWorkspaceSession.self, from: data).snapshot
         guard result.space == space else { throw WorkspaceSessionError.unsupported(url) }
         return result
     }
@@ -411,6 +458,9 @@ final class WoolooAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         RemoteAccessModel.shared.stop()
         PortForwards.shared.stopAll()
+        // A viewed mark or a review note changed just before quitting is still waiting on its queue.
+        ReviewViewedFile.flush()
+        ReviewNotesFile.flush()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -602,6 +652,7 @@ final class EditorSessionCoordinator: @preconcurrency TextViewCoordinator {
 
     private func attach() {
         guard let textView = controller?.textView, let scrollView = textView.enclosingScrollView else { return }
+        applyBackground()
         let clip = scrollView.contentView
         if let (position, anchor) = restoration {
             restoration = nil
@@ -657,6 +708,23 @@ final class EditorSessionCoordinator: @preconcurrency TextViewCoordinator {
     private func removeObserver() {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
+    }
+
+    /// The theme's background for the scroll view's own drawing (#454): the square where two legacy scrollers meet is drawn
+    /// by the scroll view, and with the system's gray it is a gray block at the lower right. With wrap on there is no
+    /// horizontal scroller and so no corner; the scroller style is never overridden ("Always show scroll bars" is the
+    /// person's). Whether this is enough is checked on a Mac (#455); if the corner still shows, it is how the system looks.
+    func setBackground(_ color: NSColor) {
+        backgroundColor = color
+        applyBackground()
+    }
+
+    private var backgroundColor: NSColor?
+
+    private func applyBackground() {
+        guard let backgroundColor, let scrollView = controller?.textView.enclosingScrollView else { return }
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = backgroundColor
     }
 
     func destroy() {

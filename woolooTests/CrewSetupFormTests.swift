@@ -122,9 +122,10 @@ final class CrewSetupFormTests: XCTestCase {
 
     func testTheFlagsRequiredFollowTheModels() {
         var form = CrewSetupForm(context: remote)
-        XCTAssertEqual(form.requiredFlags, CrewClaudeAvailability.baseFlags.union(["--model", "--effort", "--fallback-model"]))
+        XCTAssertEqual(form.requiredFlags, CrewClaudeAvailability.baseFlags.union(["--permission-mode", "--model", "--effort", "--fallback-model"]))
         form.models = .inherit
-        XCTAssertEqual(form.requiredFlags, CrewClaudeAvailability.baseFlags)
+        XCTAssertEqual(form.requiredFlags, CrewClaudeAvailability.baseFlags.union(["--permission-mode"]),
+                       "Every crew starts with a mode: wooloo's Auto when none is set")
     }
 
     func testTheClaudeRowSeparatesWhatToFixFromWhatCouldNotBeTold() {

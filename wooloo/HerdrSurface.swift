@@ -1044,6 +1044,14 @@ final class HerdrSurfaceStream: @unchecked Sendable {
         return send(payload) { TerminalPipelineMetrics.shared?.inputSent(bytes: payload.count) }
     }
 
+    /// Hands a paste to the stream's ordered writer, which never replays an accepted frame after
+    /// a reconnect, so nothing arrives later. Herdr brackets it, or not, by the pane's own mode,
+    /// which the endpoint does not tell wooloo: `bracketedOnly` cannot be honoured here, and
+    /// callers must decide with what they know of the agent.
+    func pasteNow(_ text: String, to paneID: String, bracketedOnly: Bool) -> TerminalPasteOutcome {
+        sendInput(.paste(text), to: paneID) ? .sent : .notReady
+    }
+
     func sendPopupInput(_ event: HerdrInputEvent, terminalID: String) -> Bool {
         guard isReady, let payload = SurfaceWriter.popupInput(terminalID: terminalID, event: event) else { return false }
         return send(payload)
@@ -1293,6 +1301,8 @@ final class HerdrSurfaceStream: @unchecked Sendable {
                 }
                 if amount < 0 && errno == EINTR { continue }
                 guard amount < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) else {
+                    // `fail` keeps its error and then shuts the socket down: an end that came after the check above is not the peer's.
+                    try checkConnection()
                     throw SurfaceProtocolError.unexpectedEnd
                 }
                 try wait(fd: fd, events: Int16(POLLIN), until: deadline)

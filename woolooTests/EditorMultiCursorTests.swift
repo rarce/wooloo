@@ -386,7 +386,7 @@ final class EditorMultiCursorTests: XCTestCase {
         textView.selectionManager.setSelectedRange(range(0))
 
         XCTAssertTrue(coordinator.handle(key("", [.command, .option], code: kVK_DownArrow)))
-        XCTAssertTrue(coordinator.handle(key("n", [.command, .control])))
+        XCTAssertTrue(coordinator.handle(key("", [.command, .option], code: kVK_DownArrow)))
         textView.insertText("- ")
         XCTAssertEqual(textView.string, "- one\n- two\n- three\n")
     }

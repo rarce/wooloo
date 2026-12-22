@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(os)
+import os
+#endif
 
 // herdr-core's client protocol, generation 1 (docs/herdr-core.md; Core `schema/README.md`):
 // newline-delimited JSON-RPC 2.0 until `hello` with `framed: true`, then frames of
@@ -155,6 +158,68 @@ struct CoreStatus: Codable, Equatable, Sendable {
     let app: String?
     let msg: String?
     let title: String?
+    /// What a `blocked` record waits for, when the program said: `permission`, `question` or `auth` (core 0.1.23's list).
+    var kind: String? = nil
+
+    enum CodingKeys: String, CodingKey { case state, app, msg, title, kind }
+
+    init(state: String, app: String?, msg: String?, title: String?, kind: String? = nil) {
+        self.state = state
+        self.app = app
+        self.msg = msg
+        self.title = title
+        self.kind = kind
+    }
+
+    /// A `kind` of another shape is no kind: it must not discard the record that says the person is asked (#497).
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        state = try values.decode(String.self, forKey: .state)
+        app = try values.decodeIfPresent(String.self, forKey: .app)
+        msg = try values.decodeIfPresent(String.self, forKey: .msg)
+        title = try values.decodeIfPresent(String.self, forKey: .title)
+        kind = (try? values.decodeIfPresent(String.self, forKey: .kind)) ?? nil
+    }
+}
+
+/// Says that a status or a record was dropped while decoding a terminal, so something that does not show has a trace
+/// (#497): once a minute for each terminal and key. Tests replace the sink and the clock.
+enum CoreDecodeLog {
+    nonisolated(unsafe) static var sink: (String) -> Void = defaultSink
+    nonisolated(unsafe) static var now: () -> Date = { Date() }
+    static let interval: TimeInterval = 60
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var said: [String: Date] = [:]
+
+    static func dropped(address: String, key: String) {
+        let at = now()
+        let allowed = lock.withLock { () -> Bool in
+            let id = "\(address)|\(key)"
+            if let last = said[id], at.timeIntervalSince(last) < interval { return false }
+            if said.count >= 512 { said.removeAll() }
+            said[id] = at
+            return true
+        }
+        if allowed { sink("A status record of terminal \(address) did not decode and was dropped: \(key)") }
+    }
+
+    static func reset() {
+        sink = defaultSink
+        now = { Date() }
+        lock.withLock { said = [:] }
+    }
+
+    private static func defaultSink(_ message: String) {
+        #if canImport(os)
+        Logger(subsystem: "dev.wooloo", category: "core-status").notice("\(message, privacy: .public)")
+        #endif
+    }
+}
+
+/// A status record that may not decode: it is dropped, never the terminal it belongs to (#497).
+private struct LossyCoreStatus: Decodable {
+    let value: CoreStatus?
+    init(from decoder: Decoder) throws { value = try? CoreStatus(from: decoder) }
 }
 
 struct CoreTerminal: Codable, Equatable, Sendable {
@@ -165,6 +230,8 @@ struct CoreTerminal: Codable, Equatable, Sendable {
     struct Foreground: Codable, Equatable, Sendable {
         let cwd: String?
         var argv: [String]? = nil
+        /// The foreground process's pid; the shell's own is `CoreTerminal.pid`.
+        var pid: Int64? = nil
     }
 
     let cwd: String
@@ -184,15 +251,20 @@ struct CoreTerminal: Codable, Equatable, Sendable {
     /// Whether the core starts a new shell at this address when the program is lost.
     var keep: Bool? = nil
     var createdMs: UInt64? = nil
+    /// The shell's pid, when the core says it.
+    var pid: Int64? = nil
+    /// The other OSC 7501 records by id (core 0.1.23's `records`; a program reporting on several things, such as a
+    /// subagent or a startup dialog). Empty from a core that does not list them.
+    var records: [String: CoreStatus] = [:]
 
     enum CodingKeys: String, CodingKey {
-        case address, argv, cols, rows, cwd, foreground, labels, name, state, status, title, turn, reason, keep
+        case address, argv, cols, rows, cwd, foreground, labels, name, state, status, title, turn, reason, keep, records, pid
         case createdMs = "created_ms"
     }
 
     init(address: String, argv: [String] = [], cols: Int = 80, rows: Int = 24, cwd: String = "/",
          labels: [String: String] = [:], name: String? = nil, state: String = "live",
-         status: CoreStatus? = nil, title: String? = nil, turn: UInt64? = 0) {
+         status: CoreStatus? = nil, title: String? = nil, turn: UInt64? = 0, records: [String: CoreStatus] = [:]) {
         self.address = address
         self.argv = argv
         self.cols = cols
@@ -204,6 +276,7 @@ struct CoreTerminal: Codable, Equatable, Sendable {
         self.status = status
         self.title = title
         self.turn = turn
+        self.records = records
     }
 
     /// Records may leave out fields the schema gives defaults for.
@@ -218,17 +291,53 @@ struct CoreTerminal: Codable, Equatable, Sendable {
         labels = try values.decodeIfPresent([String: String].self, forKey: .labels) ?? [:]
         name = try values.decodeIfPresent(String.self, forKey: .name)
         state = try values.decodeIfPresent(String.self, forKey: .state) ?? "live"
-        status = try values.decodeIfPresent(CoreStatus.self, forKey: .status)
+        // A status that does not decode reads as absent: the terminal and its pane stay (#497), with a trace.
+        status = (try? values.decode(LossyCoreStatus.self, forKey: .status))?.value
+        if status == nil, values.contains(.status), (try? values.decodeNil(forKey: .status)) == false {
+            CoreDecodeLog.dropped(address: address, key: "status")
+        }
+        if let raw = try? values.decode([String: LossyCoreStatus].self, forKey: .records) {
+            records = raw.compactMapValues(\.value)
+            for key in raw.keys.sorted() where raw[key]?.value == nil { CoreDecodeLog.dropped(address: address, key: key) }
+        } else {
+            records = [:]
+            if values.contains(.records), (try? values.decodeNil(forKey: .records)) == false {
+                CoreDecodeLog.dropped(address: address, key: "records")
+            }
+        }
         title = try values.decodeIfPresent(String.self, forKey: .title)
         turn = try values.decodeIfPresent(UInt64.self, forKey: .turn)
         reason = try values.decodeIfPresent(String.self, forKey: .reason)
         keep = try values.decodeIfPresent(Bool.self, forKey: .keep)
         createdMs = try values.decodeIfPresent(UInt64.self, forKey: .createdMs)
+        pid = try values.decodeIfPresent(Int64.self, forKey: .pid)
     }
 }
 
 struct CoreListResult: Codable, Sendable {
     let terminals: [CoreTerminal]
+}
+
+/// The terminals of a reply of `terminal.list` or `events.subscribe`, for what must not fail because of a machine. A row that cannot be read is an
+/// error, since it may be the very terminal that is looked for, unless a machine wrote it: that one is dropped, and the others are read.
+struct CoreTerminalRows<Terminal: Decodable>: Decodable {
+    let terminals: [Terminal]
+
+    private struct Row: Decodable {
+        let terminal: Terminal?
+        init(from decoder: Decoder) throws {
+            do { terminal = try Terminal(from: decoder) } catch {
+                guard try decoder.container(keyedBy: CoreTerminal.CodingKeys.self).decode(String.self, forKey: .address).contains("/") else { throw error }
+                terminal = nil
+            }
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case terminals }
+
+    init(from decoder: Decoder) throws {
+        terminals = try decoder.container(keyedBy: CodingKeys.self).decode([Row].self, forKey: .terminals).compactMap(\.terminal)
+    }
 }
 
 struct CoreSubscribeResult: Codable, Sendable {

@@ -30,6 +30,10 @@ enum CrewPlanner {
         var freshRoles: Set<String> = []
         /// Whether `role` starts a new conversation over the recorded one.
         func startsFresh(_ role: String) -> Bool { fresh || freshRoles.contains { CrewBoardText.same($0, role) } }
+        /// The conversation a role with no terminal of its own resumes: the one recorded for it, unless it starts fresh.
+        func recordedSession(of role: CrewManifest.Role) -> String? {
+            recorded[role.name].flatMap { resume && !startsFresh(role.name) && $0.kind == role.kind ? $0.session : nil }
+        }
         var statusExists = false
         /// The current content of `.herdr/status.schema.json`, when there is one.
         var currentSchema: String?
@@ -37,6 +41,9 @@ enum CrewPlanner {
         var skillInstalled = false
         /// The Claude options of `.herdr/wooloo-crew.toml`, applied to the roles.
         var claude = CrewClaudeOptions.none
+        /// The roles that run on another machine and what is known about them: nil for a crew with none, whose plan is
+        /// then what it was (`docs/crew-remote-hosts.md` §11).
+        var remote: CrewRemotePlan.Input?
         /// The Space the roles go to; `preview` sets it.
         var place: String
 
@@ -60,25 +67,39 @@ enum CrewPlanner {
     /// The crew a terminal belongs to: its `crew.project`, or for one made before that label, the
     /// Space named after the project (`hc::crew_of`).
     static func crew(of terminal: CrewPlanTerminal) -> String? {
-        if let project = terminal.label("crew.project"), !project.isEmpty { return project }
-        return terminal.label("herdr.space")
+        CrewStarHealth.crew(of: terminal.labels)
     }
 
     /// The live terminals of the crew `crew` that a plan reads: those of this core (an address with a
-    /// `/` belongs to another machine).
-    static func crewTerminals(_ terminals: [CrewPlanTerminal], crew: String) -> [CrewPlanTerminal] {
+    /// `/` belongs to another machine), and on a machine those of the role that the crew's `hosts` file places there (`placedRole`): any other
+    /// `/` address is still left out.
+    static func crewTerminals(_ terminals: [CrewPlanTerminal], crew: String, hosts: CrewHosts = CrewHosts()) -> [CrewPlanTerminal] {
         terminals.filter { terminal in
             terminal.state == "live" && (Self.crew(of: terminal).map { CrewBoardText.same($0, crew) } ?? false)
-                && !terminal.address.contains("/")
+                && (!terminal.address.contains("/") || placedRole(of: terminal, hosts: hosts) != nil)
         }
     }
 
+    /// The role that a terminal on a machine counts for: the one that the hosts file places there, when the terminal says that it is that one.
+    /// Nil for any other, and for one of this core. It is the rule of who gets a message (`CrewRemoteMessaging.isRecipient`). A machine writes the labels of its terminals, so what they say decides nothing else: not
+    /// another role's tab, agent or conversation, nor the crew's Space (`state`, `placement`, `woolooSpace`).
+    static func placedRole(of terminal: CrewPlanTerminal, hosts: CrewHosts) -> String? {
+        guard terminal.address.contains("/"), let role = terminal.label("crew.tab"),
+              CrewRemoteMessaging.isRecipient(address: terminal.address, role: role, hosts: hosts) else { return nil }
+        return role
+    }
+
+    /// The machine an address belongs to (`build-box/t4`): nil for one of this core.
+    static func machine(of address: String) -> String? {
+        address.firstIndex(of: "/").map { String(address[..<$0]) }
+    }
+
     /// A crew stays in the Space its oldest terminal lives in; a new one joins `wanted`, and without
-    /// that a Space named after the project (`hc::placement`).
+    /// that a Space named after the project (`hc::placement`). A terminal on a machine does not choose it (`placedRole`).
     static func placement(_ terminals: [CrewPlanTerminal], wanted: String?, project: String) -> String {
         var oldest: (created: UInt64, space: String)?
         for terminal in terminals {
-            guard let space = terminal.label("herdr.space"), !space.isEmpty else { continue }
+            guard !terminal.address.contains("/"), let space = terminal.label("herdr.space"), !space.isEmpty else { continue }
             let created = terminal.createdMs ?? .max
             // The first of equal ages stays, as `min_by_key` keeps it.
             if oldest == nil || created < oldest!.created { oldest = (created, space) }
@@ -91,27 +112,30 @@ enum CrewPlanner {
     static func woolooSpace(_ terminals: [CrewPlanTerminal], wanted: String) -> String {
         var oldest: (created: UInt64, space: String)?
         for terminal in terminals {
-            guard let space = terminal.label(CoreStructure.spaceLabel), !space.isEmpty else { continue }
+            guard !terminal.address.contains("/"), let space = terminal.label(CoreStructure.spaceLabel), !space.isEmpty else { continue }
             let created = terminal.createdMs ?? .max
             if oldest == nil || created < oldest!.created { oldest = (created, space) }
         }
         return oldest?.space ?? wanted
     }
 
-    /// The crew's state from its Space's terminals, those with `crew.tab` (`hc::state_of`).
+    /// The crew's state from its Space's terminals, those with `crew.tab` (`hc::state_of`). One on a machine is of the role that is placed
+    /// there (`placedRole`), whatever its labels say of its tab and its agent: its tab is its own address, which no tab of this core has.
     static func state(space: String, terminals: [CrewPlanTerminal]) -> CrewPlanState {
         var tabs: [CrewPlanState.Tab] = []
         var panes: [CrewPlanState.Pane] = []
         var agents: [CrewPlanState.Agent] = []
         for terminal in terminals {
-            guard let tab = terminal.label("herdr.tab") else { continue }
             let address = terminal.address
+            let onMachine = address.contains("/")
+            guard let tab = onMachine ? address : terminal.label("herdr.tab") else { continue }
             if let name = terminal.label("crew.tab"), !tabs.contains(where: { CrewBoardText.same($0.id, tab) }) {
-                tabs.append(.init(id: tab, label: name))
+                tabs.append(.init(id: tab, label: name, onMachine: onMachine))
             }
             let session = terminal.label("crew.session").flatMap { $0.isEmpty ? nil : $0 }
             var pane = CrewPlanState.Pane(id: address, tabID: tab, agentSession: session, sessionAgent: terminal.label("crew.kind"))
-            pane.launchedAgent = terminal.label("crew.agent").flatMap { $0.isEmpty ? nil : $0 }
+            let crewAgent = terminal.label("crew.agent").flatMap { onMachine && !$0.isEmpty ? terminal.label("crew.tab") : $0 }
+            pane.launchedAgent = crewAgent.flatMap { $0.isEmpty ? nil : $0 }
             pane.hasCore = terminal.label("crew.core").map { !$0.isEmpty } ?? false
             if let name = terminal.label("crew.tab"), let session {
                 pane.helperNamed = claudeName(of: terminal).map { $0 == "\(name)-\(session)" } ?? false
@@ -121,7 +145,6 @@ enum CrewPlanner {
             // started it or it reports a status. Right after a core restart a kept terminal has no
             // foreground yet: it is coming back as a shell, so it has no agent.
             let app = terminal.statusApp
-            let crewAgent = terminal.label("crew.agent")
             let inFront = terminal.foreground?.pid != nil && !terminal.shellInFront
             if inFront, crewAgent != nil || app != nil {
                 agents.append(.init(kind: app.map(kind(ofApp:)) ?? terminal.label("crew.kind"), name: crewAgent,
@@ -142,11 +165,12 @@ enum CrewPlanner {
     }
 
     /// `validate_instances`: a start is refused while two live terminals claim the same role tab or
-    /// one tab holds two terminals.
+    /// one tab holds two terminals. Those on machines are not counted: a machine would stop the whole crew with a label, so the plan leaves
+    /// only their role alone (`several`).
     static func validateInstances(_ state: CrewPlanState) throws {
         guard let workspace = state.workspace else { return }
         var labels: [[UInt8]] = []
-        for tab in workspace.tabs {
+        for tab in workspace.tabs where !tab.onMachine {
             let bytes = Array(tab.label.utf8)
             if labels.contains(bytes) { throw Failure("multiple live terminals claim the same crew role or tab") }
             labels.append(bytes)
@@ -176,7 +200,83 @@ enum CrewPlanner {
 
         var create: [String] = []
         var resumed: [String: String] = [:]
+        let remote = e.remote.flatMap { $0.hosts.isEmpty ? nil : $0 }
+        var deferred: [(role: CrewManifest.Role, recorded: String?, replacing: CrewRemoteHub.Replacement?)] = []
+        var replacing: [String: CrewRemoteHub.Replacement] = [:]
+        // A crew whose hosts file names no machine any more can still have machines that reach its hub: only that is read of it then.
+        let known = e.remote
+        let crew = known == nil ? "" : crewID(root: manifest.root)
+        let hubRole = known.flatMap { remoteHubRole(manifest, $0) }
+        let hubIdentity = known.flatMap { chosenHub(crew: crew, hubRole: hubRole, in: $0) }
+        // Two live terminals that are the hub cannot be told apart as the one a role calls back: the roles on machines are left as they are.
+        let severalHubs = known.map { liveHubs(in: $0.terminals, crew: crew, hubRole: hubRole).map(\.address) } ?? []
+        let ambiguous = severalHubs.count > 1 ? "more than one terminal is the hub (\(severalHubs.joined(separator: ", "))); its role is left as it is" : nil
+        if let ambiguous { plan.steps.append(.warn("roles on machines: " + ambiguous)) }
+        let front = hubFront(crew: crew, hubRole: hubRole, in: remote)
+        // Whether the role is left alone because a machine where it is not placed says that it holds the conversation that this plan would
+        // resume. A claim that holds nothing back is still said.
+        func heldByClaim(_ role: String, resuming session: String?) -> Bool {
+            guard let known, let claim = claim(of: role, resuming: session, crew: crew, in: known) else { return false }
+            guard claim.sameConversation, hubRole.map({ same($0, role) }) != true else {
+                plan.steps.append(.warn(claim.warning))
+                return false
+            }
+            plan.verdicts.append((role, .leaveAlone(claim.why)))
+            plan.steps.append(.warn(claim.why))
+            plan.freshStartsIt.insert(role)
+            return true
+        }
         for role in manifest.roles {
+            // What is in front of the hub decides it before what the state reads as an agent does: another program is none.
+            if let front, front.role == role.name, let left = front.leftAlone {
+                plan.verdicts.append((role.name, .leaveAlone(left.why)))
+                plan.steps.append(.warn(left.warning))
+                continue
+            }
+            // Whose role it is comes before anything its hub says: the address of another core's hub is another terminal's here.
+            if let remote, let why = launchedElsewhere(role.name, crew: crew, in: remote) {
+                plan.verdicts.append((role.name, .leaveAlone(why)))
+                plan.steps.append(.warn(why))
+                continue
+            }
+            if let remote, let why = several(role.name, crew: crew, state: state, in: remote) {
+                plan.verdicts.append((role.name, .leaveAlone(why)))
+                plan.steps.append(.warn(why))
+                continue
+            }
+            // A role on a machine whose own hub is gone is replaced, and one whose hub cannot be told is left alone, before anything
+            // else is read of it: only what is known makes a drop (`CrewRemoteHub.judge`).
+            if let ambiguous, let remote, remote.hosts.machine(of: role.name) != nil {
+                plan.verdicts.append((role.name, .leaveAlone(ambiguous)))
+                continue
+            }
+            // The same for a role on a machine: a terminal with no program yet is not a stopped one, whatever its hub.
+            if let remote, let machine = remote.hosts.machine(of: role.name),
+               let unknown = terminals(of: role.name, on: machine, crew: crew, in: remote.terminals)
+                   .first(where: { !$0.unread && CrewStarHealth.hub($0.hubRead) == .unknown }) {
+                plan.verdicts.append((role.name, .leaveAlone(noProgram(unknown.address))))
+                plan.steps.append(.warn("\(role.name): \(noProgram(unknown.address))"))
+                continue
+            }
+            if let remote, let standing = remoteStanding(role, crew: crew, chosen: hubIdentity, recorded: e.recordedSession(of: role), in: remote) {
+                switch standing {
+                case .current: break
+                case .leaveAlone(let why):
+                    plan.verdicts.append((role.name, .leaveAlone(why)))
+                    plan.steps.append(.warn("\(role.name): \(why)"))
+                    continue
+                case .replace(var replacement):
+                    replacement.startsAnew = e.startsFresh(role.name)
+                    if heldByClaim(role.name, resuming: replacement.resumes) { continue }
+                    if let why = remoteRefusal(role.name, crew: crew, in: remote) {
+                        plan.verdicts.append((role.name, .leaveAlone(why)))
+                        plan.steps.append(.warn(why))
+                        continue
+                    }
+                    deferred.append((role, replacement.resumes, replacement))
+                    continue
+                }
+            }
             if let agent = state.agents.first(where: { $0.name.map { same($0, role.name) } ?? false }) {
                 plan.verdicts.append((role.name, .occupied(describe(agent))))
                 warnAgentMismatch(&plan.steps, role: role, agent: agent)
@@ -189,13 +289,48 @@ enum CrewPlanner {
                     plan.verdicts.append((role.name, .occupied(describe(agent))))
                     warnAgentMismatch(&plan.steps, role: role, agent: agent)
                     warnPromptChanged(manifest, role, running: agent, state: state, environment: e, into: &plan)
+                } else if heldByClaim(role.name, resuming: stoppedConversation(role, tabs: sameTabs, workspace: workspace, environment: e)) {
+                } else if let machine = remote?.hosts.machine(of: role.name), remote?.unreachable.contains(machine) == true {
+                    // Its record could not be read, so nothing in the list says whether anything runs there: nothing is planned.
+                    let why = "\(machine) could not be reached; its role is left as it is"
+                    plan.verdicts.append((role.name, .leaveAlone(why)))
+                    plan.steps.append(.warn("\(role.name): \(why)"))
+                } else if let remote, let why = remoteRefusal(role.name, crew: crew, in: remote) {
+                    // Resuming the tab that is here would open the conversation twice if the role runs on its machine.
+                    plan.verdicts.append((role.name, .leaveAlone(why)))
+                    plan.steps.append(.warn(why))
+                } else if let machine = remote?.hosts.machine(of: role.name), let front, let doubt = front.doubt,
+                          let problem = CrewRemotePlan.hubProblem(doubt, hub: front.role) {
+                    let why = problem.message(role: role.name, machine: machine)
+                    plan.verdicts.append((role.name, .leaveAlone(why)))
+                    plan.steps.append(.warn(why))
                 } else {
                     stoppedTab(manifest, role, tabs: sameTabs, workspace: workspace, environment: e, into: &plan)
+                    if let front, front.role == role.name, front.state == .shell {
+                        let said = front.atShell(plan.verdicts.last?.verdict)
+                        plan.steps.append(.warn(said.text))
+                        if said.untilStarted { plan.untilStarted.insert(said.text) }
+                    }
                 }
+                continue
+            }
+            if heldByClaim(role.name, resuming: e.recordedSession(of: role)) { continue }
+            // A machine holds one role of a crew: another one that still runs there is said before anything else, and then a session that
+            // launched the role and has not released it.
+            if let remote, let machine = remote.hosts.machine(of: role.name),
+               otherRole(than: role.name, on: machine, crew: crew, in: remote.terminals) != nil || heldBy(role.name, on: machine, in: remote) != nil,
+               let why = remoteRefusal(role.name, crew: crew, in: remote) {
+                plan.verdicts.append((role.name, .leaveAlone(why)))
+                plan.steps.append(.warn(why))
                 continue
             }
             if let first = foreign.first {
                 plan.verdicts.append((role.name, .leaveAlone("foreign agent in \"\(first.label)\"")))
+                continue
+            }
+            // A role that runs on a machine is decided once the hub is, below: it needs the hub's terminal to call back.
+            if remote?.hosts.machine(of: role.name) != nil {
+                deferred.append((role, e.recordedSession(of: role), nil))
                 continue
             }
             // A crew whose tabs are gone resumes each role's recorded conversation in a new tab.
@@ -209,7 +344,17 @@ enum CrewPlanner {
             create.append(role.name)
         }
 
-        for name in create { tabSteps(manifest, e, &plan.steps, name) }
+        if let remote {
+            planRemote(manifest, deferred, remote, front: front, state: state, create: &create, resumed: &resumed, replacing: &replacing, into: &plan)
+        }
+        // A machine that is no longer named and can still reach the hub is said once, and Revoke is what ends it.
+        if let known {
+            plan.strays = CrewRemoteHub.strays(in: known.terminals, crew: crew, declared: Set(known.hosts.machines.keys), hub: hubIdentity)
+            for machine in plan.strays {
+                plan.steps.append(.warn("\(machine) can still reach \(hubRole ?? "the hub") until its terminal is replaced; Revoke ends it"))
+            }
+        }
+        for name in create { tabSteps(manifest, e, &plan.steps, name, replacing: replacing[name]) }
         for name in create {
             let pane = CrewPlanPane.ofTab(name)
             if let session = resumed[name] {
@@ -249,7 +394,7 @@ enum CrewPlanner {
         func helperStarted(_ session: String) -> Bool { !e.nativeConversations.contains(session) }
         var helperCrew = false
         if let workspace = state.workspace {
-            for pane in workspace.panes where pane.helperNamed || pane.agentSession.map(helperStarted) == true {
+            for pane in workspace.panes where !pane.id.contains("/") && (pane.helperNamed || pane.agentSession.map(helperStarted) == true) {
                 // The id an unlaunched tab was made with names no conversation.
                 if isUnlaunched(pane) { continue }
                 // A recorded agent that is not Claude holds no conversation that gets a name.
@@ -322,10 +467,18 @@ enum CrewPlanner {
             && pane.sessionAgent == CrewManifest.Kind.claude.rawValue
     }
 
-    /// A role's tab that exists with no agent in it.
-    private static func stoppedTab(_ manifest: CrewManifest, _ role: CrewManifest.Role, tabs: [CrewPlanState.Tab],
-                                   workspace: CrewPlanState.Workspace?, environment e: Environment,
-                                   into plan: inout CrewPlan) {
+    /// What a role's tab that exists with no agent in it holds.
+    private struct Stopped {
+        /// The first terminal with a conversation of its own.
+        let sessionPane: CrewPlanState.Pane?
+        /// wooloo's own tab that no agent was launched in, when no other holds a conversation.
+        let unlaunched: CrewPlanState.Pane?
+        /// The terminal's record, else the one kept beyond it.
+        let recorded: (pane: CrewPlanState.Pane, kind: CrewManifest.Kind, session: String)?
+    }
+
+    private static func stopped(_ role: CrewManifest.Role, tabs: [CrewPlanState.Tab], workspace: CrewPlanState.Workspace?,
+                                environment e: Environment) -> Stopped {
         let tabPanes = (workspace?.panes ?? []).filter { pane in tabs.contains { CrewBoardText.same($0.id, pane.tabID) } }
         // wooloo's own tab that no agent was launched in yet holds the id it was made with, which no
         // conversation has: a start that stopped after making the tab leaves it so, and that id must not
@@ -342,6 +495,23 @@ enum CrewPlanner {
         } else if let pane = tabPanes.first, let record = e.recorded[role.name] {
             recorded = (pane, record.kind, record.session)
         }
+        return Stopped(sessionPane: sessionPane, unlaunched: unlaunched, recorded: recorded)
+    }
+
+    /// The conversation that `stoppedTab` resumes, nil when it resumes none.
+    private static func stoppedConversation(_ role: CrewManifest.Role, tabs: [CrewPlanState.Tab], workspace: CrewPlanState.Workspace?,
+                                            environment e: Environment) -> String? {
+        guard e.resume, !e.startsFresh(role.name), let recorded = stopped(role, tabs: tabs, workspace: workspace, environment: e).recorded,
+              recorded.kind == role.kind else { return nil }
+        return recorded.session
+    }
+
+    /// A role's tab that exists with no agent in it.
+    private static func stoppedTab(_ manifest: CrewManifest, _ role: CrewManifest.Role, tabs: [CrewPlanState.Tab],
+                                   workspace: CrewPlanState.Workspace?, environment e: Environment,
+                                   into plan: inout CrewPlan) {
+        let found = stopped(role, tabs: tabs, workspace: workspace, environment: e)
+        let (sessionPane, unlaunched, recorded) = (found.sessionPane, found.unlaunched, found.recorded)
         if e.resume, e.startsFresh(role.name), let (pane, _, _) = recorded {
             plan.verdicts.append((role.name, .new))
             warnUnbound(role, pane: pane, into: &plan)
@@ -419,12 +589,27 @@ enum CrewPlanner {
 
     private static func join(_ root: String, _ relative: String) -> String { CrewBoardPath.join(root, relative) }
 
+    /// Where a role's prompt is: in its checkout, which for a role on a machine is the root it has there.
+    static func promptPath(_ manifest: CrewManifest, _ e: Environment, _ name: String) -> String {
+        if let machine = e.remote?.hosts.machine(of: name), let placement = e.remote?.hosts.placement(on: machine) {
+            return join(placement.root, "\(promptsDirectory)/\(name).txt")
+        }
+        return promptPath(manifest, name)
+    }
+
     static func promptPath(_ manifest: CrewManifest, _ name: String) -> String {
         join(manifest.root, "\(promptsDirectory)/\(name).txt")
     }
 
-    private static func tabSteps(_ manifest: CrewManifest, _ e: Environment, _ steps: inout [CrewPlanStep], _ name: String) {
+    private static func tabSteps(_ manifest: CrewManifest, _ e: Environment, _ steps: inout [CrewPlanStep], _ name: String,
+                                 replacing: CrewRemoteHub.Replacement? = nil) {
         guard let role = manifest.sessionRole(name) else { return }
+        if let machine = e.remote?.hosts.machine(of: name), let placement = e.remote?.hosts.placement(on: machine) {
+            // Never a worktree: the plan refuses one on a machine (`CrewRemotePlan`).
+            if let replacing { steps.append(.dropRemoteTab(replacing)) }
+            steps.append(.createRemoteTab(machine: machine, workspace: e.place, label: name, cwd: placement.root))
+            return
+        }
         var cwd = manifest.root
         if role.worktree, let worktrees = manifest.worktrees {
             let path = join(join(manifest.root, worktrees.dir), name)
@@ -453,14 +638,14 @@ enum CrewPlanner {
 
     private static func resumeSteps(_ manifest: CrewManifest, _ e: Environment, _ steps: inout [CrewPlanStep], _ name: String,
                                     pane: CrewPlanPane, session: String) {
-        let path = promptPath(manifest, name)
+        let path = promptPath(manifest, e, name)
         steps.append(.writePrompt(name: name, path: path))
         steps.append(.resumeAgent(args: agentArguments(manifest, e, name), name: name, pane: pane, prompt: path, session: session))
     }
 
     private static func agentSteps(_ manifest: CrewManifest, _ e: Environment, _ steps: inout [CrewPlanStep], _ name: String,
                                    pane: CrewPlanPane) {
-        let path = promptPath(manifest, name)
+        let path = promptPath(manifest, e, name)
         steps.append(.writePrompt(name: name, path: path))
         steps.append(.startAgent(args: agentArguments(manifest, e, name), name: name, pane: pane, prompt: path,
                                  message: manifest.startMessage(for: name)))
@@ -492,13 +677,7 @@ enum CrewPlanner {
 
     /// The arguments of the Claude a terminal runs in front, after the program.
     private static func claudeArguments(of terminal: CrewPlanTerminal) -> ArraySlice<String>? {
-        guard let argv = terminal.foreground?.argv, let program = argv.first else { return nil }
-        // An npm install of Claude Code runs as `node …/bin/claude`.
-        if (program as NSString).lastPathComponent == "node" {
-            guard argv.count > 1, (argv[1] as NSString).lastPathComponent == "claude" else { return nil }
-            return argv.dropFirst(2)
-        }
-        return (program as NSString).lastPathComponent == "claude" ? argv.dropFirst() : nil
+        CrewStarHealth.claudeArguments(terminal.foreground?.argv)
     }
 
     /// The `-n`/`--name` a terminal's Claude was started with.
@@ -534,9 +713,16 @@ enum CrewPlanner {
         let instances: [Instance]
         /// The Claude options the roles start with, when `.herdr/wooloo-crew.toml` sets any.
         var claude: CrewClaudeSummary?
-        /// What the reply names as steps: the worktrees to create.
+        /// What the person must accept before a role runs on a machine (`CrewHostsConsent`); empty when nothing does.
+        var consents: [CrewHostsConsent.Request] = []
+        /// What the reply names as steps: the worktrees to create, and the remote terminals to end and make again.
         var steps: [String] {
-            plan.steps.compactMap { if case .createWorktree = $0 { $0.text } else { nil } }
+            plan.steps.compactMap {
+                switch $0 {
+                case .createWorktree, .dropRemoteTab: $0.text
+                default: nil
+                }
+            }
         }
         var actions: [(role: String, action: String)] { plan.verdicts.map { ($0.role, $0.verdict.action) } }
 
@@ -548,7 +734,7 @@ enum CrewPlanner {
 
         static func == (lhs: Preview, rhs: Preview) -> Bool {
             lhs.plan == rhs.plan && lhs.warnings == rhs.warnings && lhs.token == rhs.token && lhs.instances == rhs.instances
-                && lhs.claude == rhs.claude
+                && lhs.claude == rhs.claude && lhs.consents == rhs.consents
         }
     }
 
@@ -557,28 +743,29 @@ enum CrewPlanner {
     /// core, for the names in use. `manifestText` is the manifest's source, whose revision the token
     /// holds.
     static func preview(_ manifest: CrewManifest, manifestText: String?, terminals: [CrewPlanTerminal],
-                        appSpace: String?, environment: Environment) throws -> Preview {
-        try preview(manifest, manifestText: manifestText, terminals: terminals, appSpace: appSpace) { environment }
+                        appSpace: String?, hosts: CrewHosts = CrewHosts(), environment: Environment) throws -> Preview {
+        try preview(manifest, manifestText: manifestText, terminals: terminals, appSpace: appSpace, hosts: hosts) { environment }
     }
 
     /// The same, reading the environment (the worktrees on disk) only after the manifest is known
     /// to be supported and the terminals are valid, in the order the helper refuses things.
     static func preview(_ manifest: CrewManifest, manifestText: String?, terminals: [CrewPlanTerminal],
-                        appSpace: String?, environment makeEnvironment: () throws -> Environment) throws -> Preview {
+                        appSpace: String?, hosts: CrewHosts = CrewHosts(),
+                        environment makeEnvironment: () throws -> Environment) throws -> Preview {
         guard manifest.isEditable else { throw Failure(unsupported) }
         let crew = crewID(root: manifest.root)
-        let own = crewTerminals(terminals, crew: crew)
+        let own = crewTerminals(terminals, crew: crew, hosts: hosts)
         let space = placement(own, wanted: appSpace, project: crew)
         let state = Self.state(space: space, terminals: own)
         try validateInstances(state)
         var environment = try makeEnvironment()
         environment.place = state.workspace?.id ?? placement([], wanted: appSpace, project: crew)
         let plan = try Self.plan(manifest, state: state, environment: environment)
-        let warnings = plan.warnings + sessionNameWarnings(plan, manifest: manifest, terminals: terminals)
+        let warnings = plan.warnings + sessionNameWarnings(plan, manifest: manifest, terminals: terminals) + environment.claude.notices
         let token = token(revision: manifestText.map(CrewManifestStore.revision(of:)), plan: plan, warnings: warnings, state: state,
                            claude: environment.claude.fingerprint)
         return Preview(plan: plan, warnings: warnings, token: token, instances: instances(of: state),
-                       claude: environment.claude.summary)
+                       claude: environment.claude.summary, consents: plan.consents)
     }
 
     /// The crew's terminals, one per role tab, in the order the tabs were found.
@@ -591,9 +778,11 @@ enum CrewPlanner {
     }
 
     /// The token of a plan: a digest of the manifest's revision, what the plan does and says, and
-    /// which conversation each pane holds, and the fingerprint of the Claude options when there are
-    /// any (without them the token is the helper's). A start whose plan hashes differently must be
-    /// previewed again.
+    /// which conversation each pane holds, and the fingerprint of the Claude options when there is
+    /// one. A crew with a Claude role always has one (wooloo's default mode is an option, #502), so the
+    /// token is the helper's only for a crew without Claude roles, or whose roles are all left to Claude's
+    /// own default mode because this `claude` has no `auto` and nothing else is set. A start whose plan
+    /// hashes differently must be previewed again.
     static func token(revision: String?, plan: CrewPlan, warnings: [String], state: CrewPlanState,
                       claude: String? = nil) -> String {
         var sessions = CrewJSON.Object()
@@ -613,6 +802,8 @@ enum CrewPlanner {
             state.workspace == nil ? .null : .object(sessions),
         ]
         if let claude { items.append(.string(claude)) }
+        // Only a crew with a role on a machine has any, so the token of every other crew is what it was.
+        if let consents = consentDigest(plan.consents) { items.append(.string(consents)) }
         let signature = CrewJSON.array(items)
         return CrewManifestStore.revision(of: signature.compact)
     }

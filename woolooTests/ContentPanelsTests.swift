@@ -321,6 +321,18 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertEqual(SpaceAttention.blockedAgents(in: []), [:])
     }
 
+    /// #382: the notice names the missing folder and the one used, shortened under home.
+    func testFolderFallbackNoticeNamesBothFolders() {
+        XCTAssertEqual(SidebarSpaceCopy.folderFallback(missing: "/Users/me/x", used: "/Users/me", item: "Space", home: "/Users/me"),
+                       "~/x no longer exists, so the new Space opened in ~.")
+        XCTAssertEqual(SidebarSpaceCopy.folderFallback(missing: "/private/tmp/x", used: "/Users/me/src", item: "tab", home: "/Users/me"),
+                       "/private/tmp/x no longer exists, so the new tab opened in ~/src.")
+        XCTAssertEqual(SidebarSpaceCopy.folderFallback(missing: "/Users/meow", used: nil, item: "tab", home: "/Users/me"),
+                       "/Users/meow no longer exists, so the new tab opened in the home folder.")
+        XCTAssertEqual(SidebarSpaceCopy.folderFallback(missing: "/srv/x", used: "/srv", item: "Space", home: nil),
+                       "/srv/x no longer exists, so the new Space opened in /srv.")
+    }
+
     func testSpaceTooltipSaysWhereTheBranchStands() {
         XCTAssertEqual(SidebarSpaceCopy.gitDivergence(ahead: 3, behind: 1), "3 commits ahead, 1 behind upstream")
         XCTAssertEqual(SidebarSpaceCopy.gitDivergence(ahead: 1, behind: 4), "1 commit ahead, 4 behind upstream")
@@ -409,6 +421,10 @@ final class ContentPanelsTests: XCTestCase {
         // Once chosen, the plan reads `create` or `new`, and the choice stays offered so as to be taken back.
         XCTAssertTrue(offers("qa", chosen: ["qa"]))
         XCTAssertFalse(offers("dev", chosen: ["dev"]), "A role that came to run since has none")
+        // Left alone, only when a new conversation is what would start it.
+        let left = try JSONDecoder().decode([CrewReply.Action].self, from: Data(
+            #"[{"role":"dev","action":"skip","freshStartsIt":true},{"role":"qa","action":"skip"}]"#.utf8))
+        XCTAssertEqual(left.map { CrewPlanWords.canStartFresh($0, roles: roles, chosen: []) }, [true, false])
     }
 
     func testThePlanSaysWhatStartWillDoInItsOwnVerbs() throws {
@@ -542,12 +558,6 @@ final class ContentPanelsTests: XCTestCase {
             continuation?.resume()
             continuation = nil
         }
-    }
-
-    @MainActor
-    private func waitUntil(_ what: String, _ condition: () -> Bool) async {
-        for _ in 0..<500 where !condition() { try? await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertTrue(condition(), what)
     }
 
     @MainActor
@@ -770,15 +780,24 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertNil(rows[0].now)
     }
 
-    func testRolesThatNeedYouComeFirstAndKeepTheirOrder() throws {
+    /// The roster keeps the manifest's order, whatever the states: a role that asks does not move (#500).
+    func testRolesKeepTheManifestOrderWhateverTheirStates() throws {
         let rows = CrewRoster.rows(roles: ["lead", "dev", "reviewer", "designer"], writer: "lead",
                                    terminals: [roleTerminal("t1", role: "lead", state: "working"),
                                                roleTerminal("t2", role: "dev", state: "blocked"),
                                                roleTerminal("t3", role: "reviewer", state: "working"),
                                                roleTerminal("t4", role: "designer", state: "error")],
                                    board: nil)
-        XCTAssertEqual(rows.map(\.name), ["dev", "designer", "lead", "reviewer"])
-        XCTAssertEqual(rows.map(\.needsYou), [true, true, false, false])
+        // An error is urgent (its dot) but is not a question: one rule for the roster and the sidebar (#497).
+        XCTAssertEqual(rows.map(\.name), ["lead", "dev", "reviewer", "designer"])
+        XCTAssertEqual(rows.map(\.needsYou), [false, true, false, false])
+        for states in [["working", "working", "working", "working"], ["blocked", "done", "blocked", "idle"], ["idle", "idle", "error", "blocked"]] {
+            let changed = CrewRoster.rows(roles: ["lead", "dev", "reviewer", "designer"], writer: "lead",
+                                          terminals: zip(["lead", "dev", "reviewer", "designer"], states).enumerated().map {
+                                              roleTerminal("t\($0.offset + 1)", role: $0.element.0, state: $0.element.1)
+                                          }, board: nil)
+            XCTAssertEqual(changed.map(\.name), ["lead", "dev", "reviewer", "designer"], "\(states)")
+        }
     }
 
     func testARoleWithSeveralTerminalsShowsTheMostUrgentAndOpensTheFirst() throws {
@@ -806,7 +825,31 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertEqual(bare.spokenState, "not running")
     }
 
-    func testABlockedBoardEntryWithoutATerminalDoesNotSortFirst() throws {
+    /// #504: a role that runs an older Claude than the installed one says so, and whether it may restart now.
+    func testARoleThatRunsAnOlderClaudeOffersARestart() throws {
+        func terminal(_ role: String, started: String, state: String, front: Int64 = 200) -> CoreTerminal {
+            var terminal = CoreTerminal(address: "t-\(role)", labels: ["crew.tab": role, "crew.kind": "claude", "crew.session": "s-\(role)",
+                                                                       CrewRestart.versionLabel: started, CrewRestart.pidLabel: "200"],
+                                        status: CoreStatus(state: state, app: "claude-code", msg: nil, title: nil))
+            terminal.pid = 100
+            terminal.foreground = CoreTerminal.Foreground(cwd: nil, argv: ["claude", "--resume", "s-\(role)", "-n", role], pid: front)
+            return terminal
+        }
+        let rows = CrewRoster.rows(roles: ["lead", "dev", "reviewer", "designer"], writer: "lead",
+                                   terminals: [terminal("lead", started: "2.1.69", state: "idle"),
+                                               terminal("dev", started: "2.1.69", state: "working"),
+                                               terminal("reviewer", started: "2.1.70", state: "idle"),
+                                               terminal("designer", started: "2.1.69", state: "idle", front: 100)],
+                                   board: nil, installed: CrewClaudeAvailability.Version(2, 1, 70))
+        // The reviewer is up to date; the designer's shell is in front, so its recorded version is not trusted.
+        XCTAssertEqual(rows.map { $0.restart?.caption },
+                       ["Claude 2.1.70 installed · restart to apply", "Claude 2.1.70 installed · can't restart: working", nil, nil])
+        XCTAssertEqual(CrewRestart.idleRoles(rows, role: \.name, offer: { $0.restart }), ["lead"])
+        let without = CrewRoster.rows(roles: ["lead"], writer: nil, terminals: [terminal("lead", started: "2.1.69", state: "idle")], board: nil)
+        XCTAssertNil(without[0].restart?.caption, "no installed version read, no notice")
+    }
+
+    func testABlockedBoardEntryWithoutATerminalDoesNotNeedYou() throws {
         let content = try board(sessions: [("lead", "working", "Plan"), ("reviewer", "blocked", "Waiting on you")])
         let rows = CrewRoster.rows(roles: ["lead", "reviewer"], writer: "lead",
                                    terminals: [roleTerminal("t1", role: "lead", state: "working")], board: content)
@@ -816,7 +859,8 @@ final class ContentPanelsTests: XCTestCase {
         let live = CrewRoster.rows(roles: ["lead", "reviewer"], writer: "lead",
                                    terminals: [roleTerminal("t1", role: "lead", state: "working"),
                                                roleTerminal("t2", role: "reviewer", state: "blocked")], board: content)
-        XCTAssertEqual(live.map(\.name), ["reviewer", "lead"])
+        XCTAssertEqual(live.map(\.name), ["lead", "reviewer"], "it asks, and it stays where the manifest has it")
+        XCTAssertEqual(live.map(\.needsYou), [false, true])
     }
 
     func testTheBoardsIdleIsNotATaskAndItsStatesMapExplicitly() throws {
@@ -939,5 +983,51 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertNil(PanelTab.agents(crewDecisions: 0)[1].count)
         XCTAssertEqual(PanelTab.agents(crewDecisions: 2)[1].displayTitle, "Crew (2)")
         XCTAssertNil(PanelTab.agents(crewDecisions: 2)[0].count)
+    }
+
+    func testAgentsTabsMoveDecisionBadgeToBoardAndFitTitlesAtDefaultSidebarWidth() {
+        let tabs = PanelTab.agents(crewDecisions: 2, showBoard: true)
+        XCTAssertEqual(tabs.map(\.id), ["agents", "crew", "board"])
+        XCTAssertNil(tabs[0].count)
+        XCTAssertNil(tabs[1].count)
+        XCTAssertEqual(tabs[2].displayTitle, "Board (2)")
+
+        let strip = PanelTabStrip(tabs: tabs, selection: .constant("board"), prefersTitles: true)
+        XCTAssertNotNil(strip.titlePadding(in: 190))
+        XCTAssertEqual(strip.visibleTabs(in: 190), tabs)
+    }
+
+    func testCrewBoardTabPolicyHandlesActiveStatesAndSpaceSwitchLoading() {
+        XCTAssertFalse(CrewBoardTabPolicy.isActive(hasLiveTerminals: false, isStarting: false,
+                                                   boardState: .noManifest, hasBoardError: false))
+        XCTAssertFalse(CrewBoardTabPolicy.isActive(hasLiveTerminals: false, isStarting: false,
+                                                   boardState: .missing, hasBoardError: false))
+        XCTAssertTrue(CrewBoardTabPolicy.isActive(hasLiveTerminals: true, isStarting: false,
+                                                  boardState: .missing, hasBoardError: false))
+        XCTAssertTrue(CrewBoardTabPolicy.isActive(hasLiveTerminals: false, isStarting: true,
+                                                  boardState: .missing, hasBoardError: false))
+        XCTAssertTrue(CrewBoardTabPolicy.isActive(hasLiveTerminals: false, isStarting: false,
+                                                  boardState: .ready, hasBoardError: false))
+        XCTAssertTrue(CrewBoardTabPolicy.isActive(hasLiveTerminals: false, isStarting: false,
+                                                  boardState: .wiki, hasBoardError: false))
+        XCTAssertTrue(CrewBoardTabPolicy.isActive(hasLiveTerminals: false, isStarting: false,
+                                                  boardState: .invalid, hasBoardError: true))
+
+        // Keeps Board tab visible and selected during Space switch while loading.
+        XCTAssertTrue(CrewBoardTabPolicy.showsBoardTab(selected: .board, boardAvailable: false, isLoadingBoard: true))
+        XCTAssertEqual(CrewBoardTabPolicy.effectiveTab(selected: .board, crewApplies: true,
+                                                       boardAvailable: false, isLoadingBoard: true), .board)
+
+        // Falls back once loading finishes without an active crew.
+        XCTAssertEqual(CrewBoardTabPolicy.effectiveTab(selected: .board, crewApplies: true,
+                                                       boardAvailable: false, isLoadingBoard: false), .crew)
+        XCTAssertEqual(CrewBoardTabPolicy.effectiveTab(selected: .board, crewApplies: false,
+                                                       boardAvailable: true, isLoadingBoard: false), .agents)
+        XCTAssertEqual(CrewBoardTabPolicy.fallbackAfterLoad(selected: .board, boardAvailable: false,
+                                                            hasManifest: true), .crew)
+        XCTAssertEqual(CrewBoardTabPolicy.fallbackAfterLoad(selected: .board, boardAvailable: false,
+                                                            hasManifest: false), .agents)
+        XCTAssertEqual(CrewBoardTabPolicy.fallbackAfterLoad(selected: .board, boardAvailable: true,
+                                                            hasManifest: true), .board)
     }
 }

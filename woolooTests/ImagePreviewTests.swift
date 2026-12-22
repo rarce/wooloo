@@ -42,9 +42,7 @@ final class ImagePreviewTests: XCTestCase {
     }
 
     private func settle(_ store: WorkspaceDocumentStore) async {
-        for _ in 0..<300 where store.documents.contains(where: \.isLoading) {
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await waitUntil("no document is loading") { !store.documents.contains(where: \.isLoading) }
         XCTAssertFalse(store.documents.contains(where: \.isLoading))
     }
 

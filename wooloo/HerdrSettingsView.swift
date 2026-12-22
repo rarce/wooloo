@@ -1771,6 +1771,7 @@ private struct HerdrConfigComparisonView: View {
     @AppStorage(DiffDisplayMode.storageKey) private var mode = DiffDisplayMode.unified
     @State private var patch: String?
     @State private var failure: String?
+    @State private var effectiveMode: DiffDisplayMode?
 
     private var minimumSize: CGSize {
         CGSize(width: typography.metric(700), height: typography.metric(420))
@@ -1799,6 +1800,7 @@ private struct HerdrConfigComparisonView: View {
                 Picker("Display", selection: $mode) {
                     ForEach(DiffDisplayMode.allCases) { Text($0.rawValue).tag($0) }
                 }.frame(width: typography.metric(170))
+                DiffNarrowHint(preferred: mode, effective: effectiveMode)
                 Button("Copy My Version") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(comparison.mine, forType: .string)
@@ -1808,7 +1810,7 @@ private struct HerdrConfigComparisonView: View {
             .padding(16)
             Divider()
             if let patch, !patch.isEmpty {
-                WorkspaceDiffView(text: patch, source: source, mode: mode)
+                WorkspaceDiffView(text: patch, source: source, mode: mode, onEffectiveMode: { effectiveMode = $0 })
             } else if let patch, patch.isEmpty {
                 Text("No differences.").font(.system(size: typography.body)).foregroundStyle(theme.subtext)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

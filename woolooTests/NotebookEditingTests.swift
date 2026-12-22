@@ -233,7 +233,7 @@ final class NotebookEditingTests: XCTestCase {
         }
         let page = try XCTUnwrap(web)
         func waitForEdits(_ count: Int) async throws {
-            for _ in 0..<100 where edits.count < count { try await Task.sleep(for: .milliseconds(20)) }
+            await waitUntil("\(count) edits") { edits.count >= count }
             XCTAssertEqual(edits.count, count)
         }
         /// Marks the page; the mark is gone once the page renders again.
@@ -295,7 +295,7 @@ final class NotebookEditingTests: XCTestCase {
         XCTAssertEqual(editorClosed, true)
         // ⌘Z outside a text field goes to the app's undo.
         _ = try await page.evaluateJavaScript("document.querySelector('.cell').dispatchEvent(new KeyboardEvent('keydown', {key: 'z', metaKey: true, shiftKey: true, bubbles: true}))")
-        for _ in 0..<100 where commands.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        await waitUntil("the undo command") { !commands.isEmpty }
         XCTAssertEqual(commands, ["z+shift"])
         // Edits sent together are applied one at a time, in the order sent.
         _ = try await page.evaluateJavaScript("""
@@ -355,7 +355,7 @@ final class NotebookEditingTests: XCTestCase {
               editor.value = editor.value.replace(/end$/, 'done');
               editor.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', metaKey: true, bubbles: true})); }
             """)
-        for _ in 0..<200 where edits.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        await waitUntil("the edit") { !edits.isEmpty }
         XCTAssertEqual(edits, [.setSource(cell: 0, text: String(repeating: "x", count: NotebookDocument.maximumTextCharacters) + "done")])
     }
 

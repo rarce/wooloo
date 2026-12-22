@@ -324,6 +324,70 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
         XCTAssertEqual(probe().problems, [])
     }
 
+    // MARK: The choices of --permission-mode (#505)
+
+    /// The entry of `--permission-mode` as `claude --help` prints it (copied from Claude Code 2.1.353): the choices wrap
+    /// over the next lines, the entry ends where `--permission-prompts` begins, and its own text names other options and
+    /// choices.
+    static let helpWithAuto = """
+      --output-format <format>              Output format (only works with --print)
+                                            (choices: "text", "json",
+                                            "stream-json")
+      --permission-mode <mode>              Permission mode to use for the session
+                                            (choices: "acceptEdits", "auto",
+                                            "bypassPermissions", "manual",
+                                            "dontAsk", "plan")
+      --permission-prompts <target>         Who answers permission prompts with
+                                            --print: "host" (the SDK host or
+                                            --permission-prompt-tool) or "none"
+    """
+    static let helpWithoutAuto = """
+    Options:
+      --permission-mode <mode>         Permission mode to use for the session (choices: "acceptEdits", "bypassPermissions", "default", "plan")
+      -p, --print                      Print and exit
+    """
+
+    func testTheChoicesOfThePermissionModeAreReadFromTheHelp() {
+        XCTAssertEqual(CrewClaudeAvailability.permissionModes(in: Self.helpWithAuto),
+                       ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"])
+        XCTAssertEqual(CrewClaudeAvailability.permissionModes(in: Self.helpWithoutAuto), ["acceptEdits", "bypassPermissions", "default", "plan"])
+        // Wrapped onto the next line, and with the short spelling in front.
+        let wrapped = """
+          --permission-mode <mode>         Permission mode to use for the session
+                                           (choices: "acceptEdits",
+                                           "auto", "plan")
+          --other                          Not this option ("auto")
+        """
+        XCTAssertEqual(CrewClaudeAvailability.permissionModes(in: wrapped), ["acceptEdits", "auto", "plan"])
+        // Only the option's own entry counts: another option's choices, and a mention of the flag, are not it.
+        let elsewhere = """
+          --permission-mode <mode>         Permission mode
+          --effort <level>                 Effort (choices: "auto", "low")
+          --dangerously-skip-permissions   See --permission-mode (choices: "auto")
+        """
+        XCTAssertNil(CrewClaudeAvailability.permissionModes(in: elsewhere))
+        XCTAssertNil(CrewClaudeAvailability.permissionModes(in: ""))
+        XCTAssertNil(CrewClaudeAvailability.permissionModes(in: "  --permission-mode <mode>  Permission mode (choices:"), "No closing parenthesis")
+        XCTAssertNil(CrewClaudeAvailability.permissionModes(in: "  --effort <level>  (choices: \"auto\")"), "No such option")
+    }
+
+    func testTheReportSaysWhetherAutoCanBePassed() throws {
+        // The fixtures are excerpts: the flags every start needs are added, so only the auto answer is under test.
+        let base = "\n  --session-id <uuid>  Session id\n  --resume [value]  Resume\n  --name <name>  Name\n"
+        for (help, expected) in [(Self.helpWithAuto + base, CrewClaudeOptions.AutoMode.offered), (Self.helpWithoutAuto + base, .notOffered),
+                                 (Self.allFlags, .unknown)] {
+            try help.write(toFile: sandbox.path("help.txt"), atomically: true, encoding: .utf8)
+            try fake(help: "/bin/cat '\(sandbox.path("help.txt"))'")
+            // `fake` rewrites the file it was given the text of: write the fixture after it.
+            try help.write(toFile: sandbox.path("help.txt"), atomically: true, encoding: .utf8)
+            let report = probe()
+            XCTAssertEqual(report.autoMode, expected, help)
+            XCTAssertEqual(report.problems, [], "Whether auto is offered is not a problem of the flags")
+        }
+        XCTAssertEqual(CrewClaudeAvailability.Report(path: nil, version: nil, login: .notChecked, helpFlags: nil, checkedAt: Date()).autoMode,
+                       .unknown, "No claude: nothing known, so auto is passed as it was")
+    }
+
     func testHelpThatCannotBeReadIsUnknown() throws {
         for help in ["echo", "echo 'no options here'", "exit 2", "echo 'Error' >&2; exit 1"] {
             try fake(help: help)
@@ -420,6 +484,9 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
         let manifest = try crewManifest()
         XCTAssertEqual(CrewClaudeAvailability.requiredFlags(manifest: manifest, options: .none),
                        ["--session-id", "--resume", "--name", "--effort", "--model", "--fallback-model"])
+        // With the options a crew really has, wooloo's default mode is a flag every role is started with.
+        XCTAssertEqual(CrewClaudeAvailability.requiredFlags(manifest: manifest, options: CrewClaudeOptions.make(CrewClaudeOptions.Source(), manifest: manifest)),
+                       ["--session-id", "--resume", "--name", "--effort", "--model", "--fallback-model", "--permission-mode"])
         let text = "[claude]\npermission_mode = \"plan\"\ndisallowed_tools = [\"WebFetch\"]\n[roles.fx-dev]\nallowed_tools = [\"Bash(git *)\"]\nadd_dir = [\"/repo/docs\"]\n"
         let parsed = CrewClaudeOptions.parse(text, roleNames: ["fx-lead", "fx-dev"])
         XCTAssertEqual(parsed.problems, [])
@@ -442,10 +509,69 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
         func note(_ known: Bool, _ login: Bool) { lock.withLock { calls.append((known, login)) } }
     }
 
+    private final class MutableDate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var date = Date(timeIntervalSince1970: 1_000_000)
+        var value: Date { get { lock.withLock { date } } set { lock.withLock { date = newValue } } }
+    }
+
+    private final class MutableVersion: @unchecked Sendable {
+        private let lock = NSLock()
+        private var version: CrewClaudeAvailability.Version?
+        init(_ version: CrewClaudeAvailability.Version?) { self.version = version }
+        var value: CrewClaudeAvailability.Version? { get { lock.withLock { version } } set { lock.withLock { version = newValue } } }
+    }
+
     private func report(login: CrewClaudeAvailability.Login = .notChecked, path: String? = "/x/claude",
-                        version: CrewClaudeAvailability.Version? = .init(2, 1, 70), age: TimeInterval = 0) -> CrewClaudeAvailability.Report {
-        .init(path: path, version: version, login: login, helpFlags: ["--name", "--session-id", "--resume"],
-              checkedAt: Date(timeIntervalSinceNow: -age))
+                        version: CrewClaudeAvailability.Version? = .init(2, 1, 70), age: TimeInterval = 0,
+                        modes: Set<String>? = nil) -> CrewClaudeAvailability.Report {
+        var report = CrewClaudeAvailability.Report(path: path, version: version, login: login,
+                                                   helpFlags: ["--name", "--session-id", "--resume"],
+                                                   checkedAt: Date(timeIntervalSinceNow: -age))
+        report.permissionModes = modes
+        return report
+    }
+
+    // MARK: What the cache believes of auto (#505)
+
+    func testAnUpdatedClaudeIsFoundWithoutRelaunchingWhenAutoWasNotThere() {
+        let counter = Counter()
+        let store = CrewClaudeAvailability.Store(probe: { known, login in
+            counter.note(known != nil, login)
+            // The first probe is old and has no auto; claude was updated since.
+            return counter.calls.count == 1 ? self.report(age: 120, modes: ["default", "plan"]) : self.report(modes: ["default", "auto"])
+        })
+        XCTAssertEqual(store.autoMode(), .offered, "Looked at again: it is there now")
+        XCTAssertEqual(counter.calls.count, 2)
+        XCTAssertEqual(store.autoMode(), .offered)
+        XCTAssertEqual(counter.calls.count, 2, "An offered auto is believed for the run")
+    }
+
+    func testAnUnknownAnswerIsLookedAtAgainOnceItIsOldAndAFreshOneIsBelieved() {
+        let counter = Counter()
+        let store = CrewClaudeAvailability.Store(probe: { known, login in
+            counter.note(known != nil, login)
+            switch counter.calls.count {
+            case 1: return self.report(path: nil, version: nil, age: 120)
+            case 2: return self.report(age: 5, modes: ["plan"])
+            default: return self.report(modes: ["auto"])
+            }
+        })
+        XCTAssertEqual(store.autoMode(), .notOffered, "claude was not there; now it is, without auto")
+        XCTAssertEqual(counter.calls.count, 2)
+        XCTAssertEqual(store.autoMode(), .notOffered, "A result a few seconds old is believed")
+        XCTAssertEqual(counter.calls.count, 2)
+    }
+
+    func testAHelpThatCannotBeReadStaysUnknownAndAFreshOneIsNotAskedAgain() {
+        let counter = Counter()
+        let store = CrewClaudeAvailability.Store(probe: { known, login in
+            counter.note(known != nil, login)
+            return self.report()
+        })
+        XCTAssertEqual(store.autoMode(), .unknown)
+        XCTAssertEqual(store.autoMode(), .unknown)
+        XCTAssertEqual(counter.calls.count, 1)
     }
 
     func testTheResultIsCachedAndCallersTogetherShareOneProbe() async {
@@ -465,6 +591,48 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
         _ = await store.current(login: true, required: [])
         XCTAssertEqual(counter.calls.count, 1, "Cached")
         XCTAssertEqual(store.known?.login, .signedIn)
+    }
+
+    func testTheInstalledVersionIsReadAgainOnlyWhenOldOrForced() async {
+        let reads = Counter()
+        let clock = MutableDate()
+        let current = MutableVersion(.init(2, 1, 69))
+        let store = CrewClaudeAvailability.Store(probe: { _, _ in self.report() }, versionProbe: {
+            reads.note(false, false)
+            return current.value
+        }, now: { clock.value })
+        let first = await store.installedVersion()
+        XCTAssertEqual(first, .init(2, 1, 69))
+        current.value = .init(2, 1, 70)
+        clock.value = clock.value.addingTimeInterval(299)
+        let cached = await store.installedVersion()
+        XCTAssertEqual(cached, .init(2, 1, 69), "within five minutes it is not read again")
+        clock.value = clock.value.addingTimeInterval(2)
+        let aged = await store.installedVersion()
+        XCTAssertEqual(aged, .init(2, 1, 70))
+        current.value = .init(2, 1, 71)
+        let forced = await store.installedVersion(force: true)
+        XCTAssertEqual(forced, .init(2, 1, 71))
+        XCTAssertEqual(reads.calls.count, 3)
+        // A read that fails keeps the last version known.
+        current.value = nil
+        let failed = await store.installedVersion(force: true)
+        XCTAssertEqual(failed, .init(2, 1, 71))
+        XCTAssertEqual(store.knownInstalledVersion, .init(2, 1, 71))
+    }
+
+    func testCallersTogetherShareOneVersionRead() async {
+        let reads = Counter()
+        let store = CrewClaudeAvailability.Store(probe: { _, _ in self.report() }, versionProbe: {
+            reads.note(false, false)
+            Thread.sleep(forTimeInterval: 0.2)
+            return .init(2, 1, 70)
+        })
+        async let one = store.installedVersion()
+        async let two = store.installedVersion()
+        let (a, b) = await (one, two)
+        XCTAssertEqual([a, b], [.init(2, 1, 70), .init(2, 1, 70)])
+        XCTAssertEqual(reads.calls.count, 1)
     }
 
     func testAskingForTheLoginAfterwardsRunsOnlyThatCheck() async {
@@ -523,10 +691,10 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
         XCTAssertEqual(preview.problems, [])
         XCTAssertEqual(store.forPreview(required: []).login, .notChecked, "Still held")
         // The warm-up asked once, for the login only, and is waiting on the semaphore.
-        for _ in 0..<100 where counter.calls.count < 2 { Thread.sleep(forTimeInterval: 0.02) }
+        waitUntilBlocking("the warm-up asks for the login") { counter.calls.count >= 2 }
         XCTAssertEqual(counter.calls.map(\.login), [false, true])
         release.signal()
-        for _ in 0..<100 where store.known?.login == .notChecked { Thread.sleep(forTimeInterval: 0.02) }
+        waitUntilBlocking("the login is known") { store.known?.login != .notChecked }
         let next = store.forPreview(required: [])
         XCTAssertEqual(next.login, .signedOut, "The next preview has it")
         XCTAssertEqual(next.problems, [.signedOut])
@@ -566,11 +734,11 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
         })
         // Looked at again at once, as the first result is old and has a problem: it is /b that is warmed.
         XCTAssertEqual(store.forPreview(required: []).path, "/b")
-        for _ in 0..<100 where counter.calls.filter(\.login).isEmpty { Thread.sleep(forTimeInterval: 0.02) }
+        waitUntilBlocking("the login of /b is asked for") { !counter.calls.filter(\.login).isEmpty }
         // While that check is held, a preview finds /b's problem old and looks again: it is /c now.
         XCTAssertEqual(store.forPreview(required: []).path, "/c")
         held.signal()
-        for _ in 0..<150 where store.known?.login == .notChecked { Thread.sleep(forTimeInterval: 0.02) }
+        waitUntilBlocking("the login is known") { store.known?.login != .notChecked }
         let known = store.known
         XCTAssertEqual(known?.path, "/c", "The late result of /b did not replace what was found since")
         XCTAssertEqual(known?.login, .signedOut, "Its own login was asked for, not /b's")
@@ -584,13 +752,14 @@ final class CrewClaudeAvailabilityTests: XCTestCase {
             return self.report(login: .notChecked)
         })
         _ = store.forPreview(required: [])
-        for _ in 0..<150 where counter.calls.filter(\.login).count < 3 { Thread.sleep(forTimeInterval: 0.02) }
+        waitUntilBlocking("the warm-up tried three times") { counter.calls.filter(\.login).count >= 3 }
         let first = counter.calls.filter(\.login).count
         XCTAssertGreaterThanOrEqual(first, 3, "The warm-up tried and learned nothing")
         // The next previews warm it again, once the first warm-up ended.
-        for _ in 0..<150 where counter.calls.filter(\.login).count == first {
+        waitUntilBlocking("another preview warms it again") {
+            if counter.calls.filter(\.login).count > first { return true }
             _ = store.forPreview(required: [])
-            Thread.sleep(forTimeInterval: 0.02)
+            return false
         }
         XCTAssertGreaterThan(counter.calls.filter(\.login).count, first)
     }

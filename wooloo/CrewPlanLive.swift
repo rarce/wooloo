@@ -13,10 +13,11 @@ extension CrewPlanTerminal {
     /// one of another crew or of none whose program the list leaves out, for the names in use. One
     /// that ended since the list is left out. Blocks on the connection.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func read(on connection: CoreConnection, crew: String) throws -> [CrewPlanTerminal] {
+    static func read(on connection: CoreConnection, crew: String, machines: Set<String> = []) throws -> [CrewPlanTerminal] {
         var terminals: [CrewPlanTerminal] = []
         for listed in try list(on: connection) {
-            if CrewPlanner.crewTerminals([listed], crew: crew).isEmpty {
+            let machine = CrewPlanner.machine(of: listed.address)
+            guard listed.state == "live", CrewPlanner.crewOf(listed, is: crew), machine.map(machines.contains) ?? true else {
                 // The names in use come from the program in front of each live terminal here: a list
                 // that leaves it out is completed with the terminal's own record.
                 guard listed.state == "live", !listed.address.contains("/"), listed.foreground?.argv == nil else {
@@ -30,7 +31,14 @@ extension CrewPlanTerminal {
             }
             do {
                 terminals.append(try connection.call("terminal.get", ["terminal": listed.address], as: CrewPlanTerminal.self))
-            } catch CoreProtocolError.remote(kind: "not_found", _) {}
+            } catch CoreProtocolError.remote(kind: "not_found", _) {
+            } catch where listed.address.contains("/") {
+                // A machine that cannot be reached does not stop the plan of the crew: its role stays as the list shows it,
+                // marked, so that the plan leaves it alone instead of planning from what the list lacks.
+                var unread = listed
+                unread.unread = true
+                terminals.append(unread)
+            }
         }
         return terminals
     }

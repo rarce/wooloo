@@ -112,7 +112,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
             defer { if holding { for _ in 0..<BlockingWork.limit { BlockingWork.slots.release() } } }
             store.open(.file, path: "a.txt", at: repo)
             let document = try XCTUnwrap(store.documents.first)
-            await wait("Initial read waits for a worker") { BlockingWork.slots.waiting > 0 }
+            await waitUntil("Initial read waits for a worker") { BlockingWork.slots.waiting > 0 }
             store.permitsBackgroundAccess = { _ in false }
             store.connectionAccessChanged()
             if reopensBeforeCompletion {
@@ -163,7 +163,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         defer { if holding { for _ in 0..<BlockingWork.limit { BlockingWork.slots.release() } } }
         store.open(.file, path: "a.txt", at: repo)
         let id = try XCTUnwrap(store.documents.first?.id)
-        await wait("Initial read waits for a worker") { BlockingWork.slots.waiting > 0 }
+        await waitUntil("Initial read waits for a worker") { BlockingWork.slots.waiting > 0 }
         edit("a.txt", "typed before closing")
         store.permitsBackgroundAccess = { _ in false }
         store.connectionAccessChanged()
@@ -212,7 +212,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         defer { if holding { for _ in 0..<BlockingWork.limit { BlockingWork.slots.release() } } }
         store.open(.file, path: "a.txt", at: repo)
         let original = try XCTUnwrap(store.documents.first)
-        await wait("Original read waits for a worker") { BlockingWork.slots.waiting > 0 }
+        await waitUntil("Original read waits for a worker") { BlockingWork.slots.waiting > 0 }
         store.permitsBackgroundAccess = { _ in false }
         store.connectionAccessChanged()
         XCTAssertTrue(store.close(original.id))
@@ -243,7 +243,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         XCTAssertNotNil(store.document(missing.id)?.error)
         XCTAssertNil(store.document(missing.id)?.version)
         store.load(missing.id)
-        await wait("An explicit reload still succeeds") { store.document(missing.id)?.version != nil }
+        await waitUntil("An explicit reload still succeeds") { store.document(missing.id)?.version != nil }
         XCTAssertEqual(store.document(missing.id)?.text, "now exists")
     }
 
@@ -358,9 +358,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
 
     /// Waits until no document is loading or saving.
     private func settle() async {
-        for _ in 0..<500 where store.documents.contains(where: { $0.isLoading || $0.isSaving }) {
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await waitUntil("no document is loading or saving") { !store.documents.contains(where: { $0.isLoading || $0.isSaving }) }
         XCTAssertFalse(store.documents.contains { $0.isLoading || $0.isSaving }, "Documents did not settle")
     }
 
@@ -368,6 +366,71 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         store.open(kind, path: path, at: repo, preview: preview)
         await settle()
         return store.documents.first { $0.path == path && $0.kind == kind }
+    }
+
+    // MARK: The binding by id (#492)
+
+    /// Three tabs, the first closed: the binding of the third, built before, still reads and writes the third.
+    func testTheBindingByIdFollowsItsTabWhenAnEarlierTabIsClosed() async throws {
+        let first = try await openTab("a.txt")
+        let second = try await openTab("b.txt")
+        let third = try await openTab("c.txt")
+        XCTAssertEqual(store.documents.map(\.path), ["a.txt", "b.txt", "c.txt"])
+        let binding = store.binding(for: third.id, backupID: third.backupID, hint: 2, fallback: third)
+        XCTAssertTrue(store.close(first.id))
+        XCTAssertEqual(store.documents.map(\.path), ["b.txt", "c.txt"], "the third is at index 1 now")
+        XCTAssertEqual(binding.wrappedValue.path, "c.txt")
+        binding.wrappedValue.findNoticeAt = Date(timeIntervalSince1970: 7)
+        XCTAssertEqual(store.document(third.id)?.findNoticeAt, Date(timeIntervalSince1970: 7))
+        XCTAssertNil(store.document(second.id)?.findNoticeAt, "the neighbour at the old index is not written")
+    }
+
+    /// A hint that points at another tab is not trusted: the tab is found by its `backupID`.
+    func testTheBindingByIdIgnoresAHintThatPointsAtAnotherTab() async throws {
+        let first = try await openTab("a.txt")
+        _ = try await openTab("b.txt")
+        let third = try await openTab("c.txt")
+        let binding = store.binding(for: third.id, backupID: third.backupID, hint: 0, fallback: third)
+        XCTAssertEqual(binding.wrappedValue.path, "c.txt", "the hint is the first tab, which is not it")
+        binding.wrappedValue.findNoticeAt = Date(timeIntervalSince1970: 5)
+        XCTAssertEqual(store.document(third.id)?.findNoticeAt, Date(timeIntervalSince1970: 5))
+        XCTAssertNil(store.document(first.id)?.findNoticeAt)
+        let outOfRange = store.binding(for: third.id, backupID: third.backupID, hint: 99, fallback: third)
+        XCTAssertEqual(outOfRange.wrappedValue.path, "c.txt")
+        let other = store.binding(for: third.id, backupID: UUID(), hint: 2, fallback: third)
+        XCTAssertEqual(other.wrappedValue.findNoticeAt, nil, "a backupID no tab has gives the fallback")
+        XCTAssertEqual(store.position(ofBackupID: third.backupID, hint: 0), 2)
+    }
+
+    /// The tab itself closed: a read gives the value known when the binding was made, with no crash.
+    func testTheBindingByIdReadsItsFallbackAfterItsTabIsClosed() async throws {
+        let only = try await openTab("a.txt")
+        let binding = store.binding(for: only.id, backupID: only.backupID, hint: 0, fallback: only)
+        XCTAssertTrue(store.close(only.id))
+        XCTAssertTrue(store.documents.isEmpty)
+        XCTAssertEqual(binding.wrappedValue.id, only.id)
+        XCTAssertEqual(binding.wrappedValue.path, "a.txt")
+    }
+
+    /// A write to a closed tab changes nothing, in particular not the tab that took its place in the array.
+    func testAWriteThroughTheBindingOfAClosedTabIsDropped() async throws {
+        let first = try await openTab("a.txt")
+        let second = try await openTab("b.txt")
+        let binding = store.binding(for: first.id, backupID: first.backupID, hint: 0, fallback: first)
+        XCTAssertTrue(store.close(first.id))
+        let before = try XCTUnwrap(store.document(second.id))
+        binding.wrappedValue.findNoticeAt = Date(timeIntervalSince1970: 9)
+        binding.wrappedValue = first
+        XCTAssertEqual(store.documents.count, 1)
+        XCTAssertEqual(store.document(second.id)?.findNoticeAt, before.findNoticeAt)
+        XCTAssertEqual(store.document(second.id)?.path, "b.txt")
+        XCTAssertFalse(store.replace(first), "replace says that nothing was written")
+    }
+
+    /// `open`, unwrapped; the `await` stays outside `XCTUnwrap`'s autoclosure, which does not support concurrency.
+    private func openTab(_ path: String) async throws -> WorkspaceDocument {
+        let opened = await open(path)
+        return try XCTUnwrap(opened)
     }
 
     private func edit(_ path: String, _ text: String) {
@@ -402,9 +465,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
     }
 
     private func settleComparison() async {
-        for _ in 0..<500 where store.diskComparison?.isLoading == true {
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await waitUntil("the comparison is read") { store.diskComparison?.isLoading != true }
         XCTAssertFalse(store.diskComparison?.isLoading == true)
     }
 
@@ -499,6 +560,17 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         XCTAssertEqual(store.documents[0].reveal, reveal)
     }
 
+    /// A diff over the read limit is the typed outcome, and the tab opens on the review's placeholder, not an error
+    /// banner (issue #395); any other failure keeps the banner.
+    func testAChangeOverTheReadLimitOpensOnThePlaceholderAndNotAnError() async throws {
+        try sandbox.write(["a.txt": String(repeating: "0123456789abcdef\n", count: 130_000)], in: "repo")
+        let opened = await open("a.txt", .change)
+        let change = try XCTUnwrap(opened)
+        XCTAssertEqual(change.diffPlaceholder, "Too large to show (2 MB)")
+        XCTAssertNil(change.error)
+        XCTAssertFalse(change.isLoading)
+    }
+
     func testChangesAndCommitsOpenAsDiffs() async throws {
         try sandbox.write(["a.txt": "two\n"], in: "repo")
         let changeOpened = await open("a.txt", .change)
@@ -573,6 +645,49 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         XCTAssertTrue(store.close(first))
         store.showSpace("two")
         XCTAssertEqual(store.visibleDocuments.map(\.path), ["c.txt", "a.txt"])
+    }
+
+    /// Coming back to a Space shows the tab it was left on: a document, or the terminal.
+    func testASpaceReturnsToItsActiveDocument() async throws {
+        store.showSpace("one")
+        _ = await open("a.txt")
+        _ = await open("b.txt")
+        let second = try XCTUnwrap(store.activeID)
+        store.activeID = try XCTUnwrap(store.visibleDocuments.first { $0.path == "a.txt" }?.id)
+        let first = try XCTUnwrap(store.activeID)
+        XCTAssertNotEqual(first, second)
+
+        store.showSpace("two")
+        XCTAssertNil(store.activeID)
+        store.showSpace("one")
+        XCTAssertEqual(store.activeID, first, "Not the last opened, and not the terminal")
+
+        store.activeID = nil
+        store.showSpace("two")
+        store.showSpace("one")
+        XCTAssertNil(store.activeID, "A Space left on its terminal comes back to it")
+    }
+
+    /// Search belongs to no Space and has no backup ID, so each Space remembers it apart,
+    /// until it is closed.
+    func testASpaceReturnsToTheSearchTabItWasLeftOn() {
+        store.showSpace("one")
+        store.activeID = WorkspaceSearchModel.tabID
+        store.showSpace("two")
+        XCTAssertNil(store.activeID, "Another Space does not start on Search")
+        store.showSpace("one")
+        XCTAssertEqual(store.activeID, WorkspaceSearchModel.tabID)
+
+        store.activeID = nil
+        store.showSpace("two")
+        store.showSpace("one")
+        XCTAssertNil(store.activeID, "Leaving Search for the terminal is remembered too")
+
+        store.activeID = WorkspaceSearchModel.tabID
+        store.showSpace("two")
+        store.forgetSearchTab()
+        store.showSpace("one")
+        XCTAssertNil(store.activeID, "A closed Search tab is not brought back")
     }
 
     func testDirtyDocumentsSurviveSwitchingHostsWithTheSameSpaceID() async throws {
@@ -651,12 +766,6 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
 
     // MARK: Changes on disk
 
-    /// Waits for `condition` on the main actor, giving pending loads time to finish.
-    private func wait(_ message: String, until condition: () -> Bool) async {
-        for _ in 0..<500 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertTrue(condition(), message)
-    }
-
     private func checkDisk() async {
         await store.checkDisk(at: repo.identity).value
         await settle()
@@ -675,7 +784,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
 
         try sandbox.write(["a.txt": "from elsewhere\n"], in: "repo")
         await checkDisk()
-        await wait("The preview reloads") { store.documents.first?.text == "from elsewhere\n" }
+        await waitUntil("The preview reloads") { store.documents.first?.text == "from elsewhere\n" }
         let reloaded = try XCTUnwrap(store.document(document.id))
         XCTAssertTrue(reloaded.isPreview, "Reloading keeps it a preview")
         XCTAssertFalse(reloaded.isDirty)
@@ -689,7 +798,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
     func testAShownEditorTakesTheTextFromDiskOnlyWhenClean() async throws {
         struct Shown: View {
             @ObservedObject var store: WorkspaceDocumentStore
-            var body: some View { WorkspaceDocumentView(document: $store.documents[0], onSave: {}) }
+            var body: some View { WorkspaceDocumentView(document: $store.documents[0]) }
         }
         let opened = await open("a.txt")
         XCTAssertNotNil(opened)
@@ -703,19 +812,19 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
             func find(_ view: NSView) -> TextView? { (view as? TextView) ?? view.subviews.lazy.compactMap(find).first }
             return find(host)
         }
-        await wait("The editor shows") { editor() != nil }
+        await waitUntil("The editor shows") { editor() != nil }
         let shown = try XCTUnwrap(editor())
 
         try sandbox.write(["a.txt": "from elsewhere\n"], in: "repo")
         await checkDisk()
-        await wait("The editor takes the new text") { shown.string == "from elsewhere\n" }
+        await waitUntil("The editor takes the new text") { shown.string == "from elsewhere\n" }
         XCTAssertFalse(store.documents[0].isDirty)
 
         shown.replaceCharacters(in: NSRange(location: 0, length: 0), with: "mine ")
-        await wait("The edit reaches the tab") { store.documents[0].isDirty }
+        await waitUntil("The edit reaches the tab") { store.documents[0].isDirty }
         try sandbox.write(["a.txt": "theirs\n"], in: "repo")
         await checkDisk()
-        await wait("The tab is marked changed") { store.documents[0].diskState != .current }
+        await waitUntil("The tab is marked changed") { store.documents[0].diskState != .current }
         XCTAssertEqual(shown.string, "mine from elsewhere\n", "Edits stay in the editor")
         XCTAssertEqual(store.documents[0].text, "mine from elsewhere\n")
     }
@@ -726,16 +835,16 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         store = WorkspaceDocumentStore(watchesOpenFiles: true)
         _ = await open("a.txt")
         try sandbox.write(["a.txt": "in place\n"], in: "repo")
-        await wait("A write reloads the tab") { store.documents[0].text == "in place\n" }
+        await waitUntil("A write reloads the tab") { store.documents[0].text == "in place\n" }
         _ = try sandbox.sh("printf 'renamed\\n' > a.tmp && mv a.tmp a.txt", in: "repo")
-        await wait("A file replaced through a rename reloads the tab") { store.documents[0].text == "renamed\n" }
+        await waitUntil("A file replaced through a rename reloads the tab") { store.documents[0].text == "renamed\n" }
         _ = try sandbox.sh("rm a.txt", in: "repo")
-        await wait("A deleted file is marked") { store.documents[0].diskState == .deleted }
+        await waitUntil("A deleted file is marked") { store.documents[0].diskState == .deleted }
         try sandbox.write(["a.txt": "renamed\n"], in: "repo")
-        await wait("The file coming back is followed again") { store.documents[0].diskState == .current }
+        await waitUntil("The file coming back is followed again") { store.documents[0].diskState == .current }
         edit("a.txt", "mine\n")
         try sandbox.write(["a.txt": "theirs\n"], in: "repo")
-        await wait("Unsaved edits are kept and marked") {
+        await waitUntil("Unsaved edits are kept and marked") {
             store.documents[0].diskState == .changed(version: WorkspaceFiles.gitBlobHash(Data("theirs\n".utf8)))
         }
         XCTAssertEqual(store.documents[0].text, "mine\n")
@@ -768,17 +877,22 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         XCTAssertFalse(store.documents[0].isDirty)
     }
 
-    /// Keep Mine makes the next save overwrite the file without asking.
-    func testKeepingEditsLetsTheNextSaveOverwrite() async throws {
+    /// Keep Mine keeps the edits and leaves the tab marked as changed on disk, so the next save still asks (#451).
+    func testKeepingEditsAsksBeforeTheNextSaveOverwrites() async throws {
         _ = await open("a.txt")
         edit("a.txt", "mine\n")
         try sandbox.write(["a.txt": "theirs\n"], in: "repo")
         await checkDisk()
+        let theirs = try XCTUnwrap(store.documents[0].diskState.changedVersion)
         store.keepEdits(store.documents[0].id)
-        XCTAssertEqual(store.documents[0].diskState, .current)
+        XCTAssertEqual(store.documents[0].diskState, .changed(version: theirs), "it is still the changed version")
         await checkDisk()
-        XCTAssertEqual(store.documents[0].diskState, .current, "The kept version is the one on disk")
+        XCTAssertEqual(store.documents[0].diskState, .changed(version: theirs), "the kept version is not taken for the disk's")
         store.save(store.documents[0].id)
+        await settle()
+        XCTAssertTrue(store.documents[0].asksToOverwrite)
+        XCTAssertEqual(try sandbox.read("a.txt", in: "repo"), "theirs\n", "nothing is written before the answer")
+        store.overwrite(store.documents[0].id)
         await settle()
         XCTAssertEqual(try sandbox.read("a.txt", in: "repo"), "mine\n")
     }
@@ -790,7 +904,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         try sandbox.write(["a.txt": "theirs\n"], in: "repo")
         await checkDisk()
         store.revert(store.documents[0].id)
-        await wait("The file is read again") { store.documents[0].text == "theirs\n" }
+        await waitUntil("The file is read again") { store.documents[0].text == "theirs\n" }
         XCTAssertEqual(store.documents[0].diskState, .current)
         XCTAssertFalse(store.documents[0].isDirty)
     }
@@ -803,7 +917,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         await checkDisk()
         edit("a.txt", "one\n")
         await checkDisk()
-        await wait("The file is read again") { store.documents[0].text == "theirs\n" }
+        await waitUntil("The file is read again") { store.documents[0].text == "theirs\n" }
         XCTAssertEqual(store.documents[0].diskState, .current)
     }
 
@@ -869,7 +983,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         store.load(store.documents[0].id)
         edit("a.txt", "typed\n")
         let theirs = WorkspaceFiles.gitBlobHash(Data("theirs\n".utf8))
-        await wait("The read finishes") { store.documents[0].diskState == .changed(version: theirs) }
+        await waitUntil("The read finishes") { store.documents[0].diskState == .changed(version: theirs) }
         XCTAssertEqual(store.documents[0].text, "typed\n")
         XCTAssertEqual(store.documents[0].version, WorkspaceFiles.gitBlobHash(Data("one\n".utf8)))
         store.save(store.documents[0].id)
@@ -966,7 +1080,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
     func testReloadingFromTheOverwriteQuestionReadsTheNewerFile() async throws {
         let id = try await conflict()
         store.revert(id)
-        await wait("The newer file is read") { store.documents[0].text == "theirs\n" }
+        await waitUntil("The newer file is read") { store.documents[0].text == "theirs\n" }
         XCTAssertFalse(store.documents[0].asksToOverwrite)
         XCTAssertNil(store.documents[0].overwriteVersion)
         XCTAssertFalse(store.documents[0].isDirty)
@@ -1058,7 +1172,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         store.keepEdits(id)
         store.revert(id)
         store.revert(id)
-        await wait("Read again") { !store.documents[0].isDirty && store.documents[0].text == "mine\n" }
+        await waitUntil("Read again") { !store.documents[0].isDirty && store.documents[0].text == "mine\n" }
     }
 
     func testSaveFinishesOnItsOriginalDocumentAfterSwitchingSpace() async throws {
@@ -1137,13 +1251,13 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file) }
         store.revert(store.documents[0].id)
-        await wait("The read fails") { store.documents[0].error != nil }
+        await waitUntil("The read fails") { store.documents[0].error != nil }
         XCTAssertEqual(store.documents[0].text, "mine\n")
         XCTAssertTrue(store.documents[0].isDirty)
 
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file)
         store.revert(store.documents[0].id)
-        await wait("The read succeeds") { store.documents[0].text == "theirs\n" }
+        await waitUntil("The read succeeds") { store.documents[0].text == "theirs\n" }
         XCTAssertNil(store.documents[0].error)
     }
 
@@ -1168,7 +1282,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertEqual(store.documents[0].text, "one\n")
         await store.checkDisk().value
-        await wait("Every location is checked") { store.documents[0].text == "theirs\n" }
+        await waitUntil("Every location is checked") { store.documents[0].text == "theirs\n" }
     }
 
     /// A reload replaces in the editor only the text that differs, never half a surrogate pair.
@@ -1215,7 +1329,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         try sandbox.write(["a.txt": "replaced\n", "b.txt": "replaced\n"], in: "repo")
         await store.checkDisk(at: repo.identity).value
         // A reload keeps showing the old text rather than a spinner, so wait for the new one.
-        for _ in 0..<500 where store.documents[0].text != "replaced\n" { try? await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("a.txt reloads") { store.documents[0].text == "replaced\n" }
         try? await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(store.documents.map(\.text), ["replaced\n", "unsaved\n"])
     }
@@ -1401,7 +1515,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         try sandbox.write(["a.txt": String(repeating: "x", count: 1_100_000)], in: "repo")
         await checkDisk()
         // A reload of a read file does not mark it loading, so settling does not wait for it.
-        await wait("The reload fails") { store.documents[0].error != nil }
+        await waitUntil("The reload fails") { store.documents[0].error != nil }
         XCTAssertEqual(store.documents[0].errorBannerMessage,
                        "a.txt was not reloaded: it is now larger than \(size(WorkspaceFiles.maximumFileBytes)), the most wooloo opens for editing.")
         XCTAssertEqual(store.documents[0].errorAction, .tryAgain)
@@ -1505,7 +1619,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         // Replacing the binary file with UTF-8 text and reloading clears binary state.
         try sandbox.write(["deck.pptx": "plain text now\n"], in: "repo")
         store.load(pptx.id)
-        await wait("Reloading after replacing binary with text") { store.document(pptx.id)?.version != nil }
+        await waitUntil("Reloading after replacing binary with text") { store.document(pptx.id)?.version != nil }
         let reloaded = try XCTUnwrap(store.document(pptx.id))
         XCTAssertFalse(reloaded.isBinary)
         XCTAssertTrue(reloaded.isEditable)
@@ -1520,7 +1634,7 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         try Data([0x50, 0x4B, 0x03, 0x04, 0x00, 0xFF]).write(to: URL(fileURLWithPath: repo.absolutePath("a.txt")))
 
         store.load(document.id)
-        await wait("Reloading dirty document against binary file on disk") {
+        await waitUntil("Reloading dirty document against binary file on disk") {
             store.document(document.id)?.error != nil
         }
 
@@ -1578,5 +1692,62 @@ extension WorkspaceDocumentStoreTests {
         XCTAssertNil(store.activeID)
         store.transition(targetContextID: "core:one", targetSpace: "A", intent: .restoreDocument)
         XCTAssertEqual(store.activeID, document.id)
+    }
+
+    // MARK: Review discards (issue #392, design 6)
+
+    /// After a review's discard, a clean tab of the file reloads at once, but only if its text is what the discard
+    /// replaced; a tab with edits, or one that shows something else, is left alone.
+    func testACleanTabReloadsAfterADiscardOnlyIfItShowsWhatWasReplaced() async throws {
+        _ = await open("a.txt")
+        _ = await open("b.txt")
+        try sandbox.write(["a.txt": "discarded to this\n", "b.txt": "changed too\n"], in: "repo")
+        store.reloadAfterDiscard([ReviewChangedFile(path: "a.txt", replaced: Data("one\n".utf8)),
+                                  ReviewChangedFile(path: "b.txt", replaced: Data("not what the tab shows\n".utf8))], in: repo)
+        await waitUntil("The matching tab reloads") { store.documents.first { $0.path == "a.txt" }?.text == "discarded to this\n" }
+        await settle()
+        XCTAssertEqual(store.documents.first { $0.path == "b.txt" }?.text, "bee\n", "A tab that shows something else is not reloaded")
+    }
+
+    func testATabWithEditsIsNotReloadedByADiscard() async throws {
+        _ = await open("a.txt")
+        edit("a.txt", "my edits\n")
+        try sandbox.write(["a.txt": "from the discard\n"], in: "repo")
+        store.reloadAfterDiscard([ReviewChangedFile(path: "a.txt", replaced: Data("one\n".utf8))], in: repo)
+        await settle()
+        XCTAssertEqual(store.documents.first?.text, "my edits\n")
+        XCTAssertTrue(store.documents.first?.isDirty == true)
+    }
+
+    func testATabOpenedThroughAnotherRootOfTheSameWorktreeIsMatchedAndCounted() async throws {
+        let link = repo.root + "-link"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: repo.root)
+        defer { try? FileManager.default.removeItem(atPath: link) }
+        let through = WorkspaceFileLocation(machine: nil, session: repo.session, workspaceID: repo.workspaceID,
+                                            workspaceLabel: repo.workspaceLabel, root: link)
+        store.open(.file, path: "a.txt", at: through, preview: false)
+        await settle()
+        edit("a.txt", "edited through the link\n")
+        let tabs = ReviewTabPaths.paths(in: repo.root, machine: nil, tabs: store.unsavedFiles, resolve: ReviewTabPaths.localResolver)
+        XCTAssertEqual(tabs, ["a.txt"], "a dirty tab opened through a link blocks a discard of the worktree's file")
+        edit("a.txt", "one\n")
+        try sandbox.write(["a.txt": "after discard\n"], in: "repo")
+        store.reloadAfterDiscard([ReviewChangedFile(path: "a.txt", replaced: Data("one\n".utf8))], in: repo)
+        await waitUntil("The tab opened through the link reloads") { store.documents.first?.text == "after discard\n" }
+    }
+
+    /// The undo of a discard (and its redo) reloads clean tabs the same way: it names the bytes it replaced.
+    func testACleanTabReloadsAfterAnUndoOfADiscardToo() async throws {
+        _ = await open("a.txt")
+        func state(_ text: String) -> ReviewFileState { ReviewFileState(kind: .file, hash: text, bytes: Data(text.utf8), mode: "100644") }
+        // The discard had written "one"; its undo writes the edited text back.
+        let entry = ReviewUndoEntry(name: "Discard File", changes: [.worktree(path: "a.txt", before: state("edited\n"), after: state("one\n"))])
+        try sandbox.write(["a.txt": "edited\n"], in: "repo")
+        store.reloadAfterDiscard(entry.changedFiles(undoing: true), in: repo)
+        await waitUntil("The tab shows the undone text") { store.documents.first?.text == "edited\n" }
+        // A redo replaces "edited" with "one" again.
+        try sandbox.write(["a.txt": "one\n"], in: "repo")
+        store.reloadAfterDiscard(entry.changedFiles(undoing: false), in: repo)
+        await waitUntil("The tab shows the redone text") { store.documents.first?.text == "one\n" }
     }
 }

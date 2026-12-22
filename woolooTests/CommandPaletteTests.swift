@@ -29,10 +29,12 @@ final class CommandPaletteTests: XCTestCase {
         for action in actions {
             XCTAssertNotNil(HerdrCommand(action: action), "\(action) must dispatch to a command")
         }
-        // Editor and explorer commands act where the keyboard is, so each group is checked alone.
-        for group in [nil, "Editor", "Explorer"] {
+        // Editor, explorer and review commands act where the keyboard is, so each group is checked alone: ⌘F is the
+        // terminal's, the editor's or the review's, whichever has the keyboard, and the key table of the review is
+        // checked against the others in ReviewShortcutsTests.
+        for group in [nil, "Editor", "Explorer", "Review"] {
             let shortcuts = WoolooCommandItem.all
-                .filter { group == nil ? !["Editor", "Explorer"].contains($0.category) : $0.category == group }
+                .filter { group == nil ? !["Editor", "Explorer", "Review"].contains($0.category) : $0.category == group }
                 .compactMap(\.shortcutLabel)
             XCTAssertEqual(Set(shortcuts).count, shortcuts.count, "No two \(group ?? "menu") commands share a shortcut")
         }
@@ -165,6 +167,25 @@ final class CommandPaletteTests: XCTestCase {
         XCTAssertEqual(cursor.shortcutLabel, "⌥⌘↓")
     }
 
+    /// A menu item that writes to disk says so: the editor gives Add Note… its title for a buffer with unsaved edits, and the
+    /// menu and the palette show it (#481).
+    func testAViewCanGiveACommandItsTitleForNow() throws {
+        let item = try XCTUnwrap(WoolooCommandItem.named(ReviewCommand.addNote.rawValue))
+        XCTAssertEqual(item.title, "Add Note…")
+        let renamed = item.titled("Save and Add Note…")
+        XCTAssertEqual(renamed.label, "Review: Save and Add Note…")
+        XCTAssertEqual(renamed.action, item.action)
+        XCTAssertEqual(renamed.shortcut, item.shortcut)
+        XCTAssertEqual(item.titled(nil), item)
+        let target = ReviewCommandTarget()
+        let owner = UUID()
+        target.register(owner, available: { _ in true }, titles: { $0 == .addNote ? "Save and Add Note…" : nil }) { _ in }
+        XCTAssertEqual(target.title(for: .addNote), "Save and Add Note…")
+        XCTAssertNil(target.title(for: .nextChange))
+        target.unregister(owner)
+        XCTAssertNil(target.title(for: .addNote), "a view that goes takes its titles with it")
+    }
+
     func testGoToLineNeedsAShownSourceAndHasItsKeyToItself() {
         let command = WoolooCommandItem.named("editor_go_to_line")!
         XCTAssertEqual(HerdrCommand(action: "editor_go_to_line"), .editor(.goToLine))
@@ -191,6 +212,39 @@ final class CommandPaletteTests: XCTestCase {
         focused.explorerActions = ["explorer_rename"]
         XCTAssertTrue(rename.isAvailable(focused))
         XCTAssertFalse(WoolooCommandItem.named("explorer_trash")!.isAvailable(focused))
+    }
+
+    func testReviewCommandsAreListedButUnavailableUntilAReviewViewSaysSo() {
+        let items = ReviewCommand.allCases.map { WoolooCommandItem.named($0.rawValue) }
+        XCTAssertTrue(items.allSatisfy { $0 != nil }, "Every command of the epic is in the palette")
+        XCTAssertTrue(items.compactMap { $0 }.allSatisfy { $0.category == "Review" })
+        for command in ReviewCommand.allCases {
+            XCTAssertEqual(WoolooCommandItem.named(command.rawValue)?.shortcut, command.shortcut.map { KeyboardShortcut($0) }, "\(command)")
+        }
+        XCTAssertEqual(HerdrCommand(action: "review_stage_next"), .review(.stageAndNext))
+        for item in items.compactMap({ $0 }) { XCTAssertFalse(item.isAvailable(everything), item.action) }
+        var reviewing = everything
+        reviewing.reviewActions = [ReviewCommand.nextFile.rawValue]
+        XCTAssertEqual(ReviewCommand.allCases.filter { WoolooCommandItem.named($0.rawValue)!.isAvailable(reviewing) }, [.nextFile])
+        reviewing.canOpenReview = true
+        XCTAssertEqual(Set(ReviewCommand.allCases.filter { WoolooCommandItem.named($0.rawValue)!.isAvailable(reviewing) }),
+                       [.nextFile, .openReviewChanges, .reviewWorktree])
+    }
+
+    func testReviewTargetDispatchesOnlyToTheViewThatRegistered() {
+        let target = ReviewCommandTarget()
+        XCTAssertFalse(target.isAvailable(.refresh))
+        let owner = UUID()
+        var performed: [ReviewCommand] = []
+        target.register(owner, available: { $0 == .refresh }) { performed.append($0) }
+        XCTAssertTrue(target.isAvailable(.refresh))
+        XCTAssertFalse(target.isAvailable(.toggleSplit))
+        target.perform(.refresh)
+        target.unregister(UUID())
+        XCTAssertTrue(target.isAvailable(.refresh), "Another owner can't unregister it")
+        target.unregister(owner)
+        XCTAssertFalse(target.isAvailable(.refresh))
+        XCTAssertEqual(performed, [.refresh])
     }
 
     func testPDFCommandsOfferFindWithoutSaveReplaceOrCursors() {
@@ -305,7 +359,7 @@ final class CommandPaletteTests: XCTestCase {
         window.commandPalette.dismiss()
 
         documents.open(.file, path: "a.txt", at: repo)
-        for _ in 0..<300 where documents.documents.first?.isLoading != false { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("a.txt is read") { documents.documents.first?.isLoading == false }
         commands.perform(.commandPalette)
         window.commandPalette.query = "editor find"
         XCTAssertEqual(window.commandPalette.selectedMatch?.item.action, "editor_find")
@@ -314,9 +368,7 @@ final class CommandPaletteTests: XCTestCase {
         XCTAssertTrue(WoolooCommandItem.named("editor_go_to_line")!.isAvailable(commands.availability))
 
         documents.open(.file, path: "b.md", at: repo)
-        for _ in 0..<300 where documents.document(documents.activeID!)?.isLoading != false {
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await waitUntil("b.md is read") { documents.document(documents.activeID!)?.isLoading == false }
         commands.perform(.commandPalette)
         let actions = Set(window.commandPalette.results.map(\.item.action))
         XCTAssertTrue(actions.contains("editor_find"), "A Markdown preview can be searched")

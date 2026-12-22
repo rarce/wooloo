@@ -36,6 +36,23 @@ final class ViewSnapshotTests: XCTestCase {
         let inlineBlame = defaults.object(forKey: EditorGitBlame.storageKey)
         defaults.set(false, forKey: EditorGitBlame.storageKey)
         defer { defaults.set(inlineBlame, forKey: EditorGitBlame.storageKey) }
+        // The snapshots must not read the developer's own editor preferences: line wrapping, indentation and the
+        // syntax associations all change what the editor and its status bar draw.
+        let pinned: [(String, Any)] = [(EditorLineWrapping.storageKey, false), ("EditorIndentUsesTabs", false),
+                                       ("EditorIndentWidth", 4), (SyntaxAssociation.storageKey, "[]")]
+        let kept = pinned.map { ($0.0, defaults.object(forKey: $0.0)) }
+        for (key, value) in pinned { defaults.set(value, forKey: key) }
+        defer { for (key, value) in kept { defaults.set(value, forKey: key) } }
+        // And not the Mac's clock format either: a time in a status bar reads "10:13 PM" in every zone.
+        let savedClock = EditorDiskClock.clockFormat
+        EditorDiskClock.clockFormat = { date in
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US")
+            formatter.timeZone = TimeZone(identifier: "GMT")
+            formatter.dateFormat = "h:mm a"
+            return formatter.string(from: date)
+        }
+        defer { EditorDiskClock.clockFormat = savedClock }
         let host = NSHostingView(rootView: content
             .defaultAppStorage(defaults)
             .environment(\.woolooTheme, Self.theme)
@@ -111,7 +128,7 @@ final class ViewSnapshotTests: XCTestCase {
         defer { model.stop() }
         let previousTerminalRequests = core.callsTo("terminal.list").count
         let panels = HStack(alignment: .top, spacing: 8) {
-            CrewRosterPanel(space: space, unavailable: "", editing: false, boardModel: model, start: CrewStartModel(),
+            CrewRosterPanel(space: space, unavailable: "", editing: false, boardModel: model, start: CrewStartModel(), restart: CrewRestartModel(),
                             manage: { _, _ in }, focus: { _ in false }).frame(width: 260)
         }.padding(8)
         let status = render(panels, size: NSSize(width: 276, height: 220), settle: 2) {
@@ -124,6 +141,53 @@ final class ViewSnapshotTests: XCTestCase {
         add(statusAttachment)
         try assertSnapshot(status, named: "crew-roster")
         try skipIfRecorded()
+    }
+
+    func testCrewBoardPanelWidths() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = root.appendingPathComponent(".herdr")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try WorkspaceFiles.run("/usr/bin/git", ["-C", root.path, "init", "-q"], limit: 4096)
+        let definition = """
+        version=1
+        [workspace]
+        label="Release review"
+        [board]
+        writer="lead"
+        tab="status"
+        [[roles]]
+        name="lead"
+        prompt="Coordinate the release."
+        [[roles]]
+        name="reviewer"
+        prompt="Review the release."
+        """
+        try definition.write(to: directory.appendingPathComponent("crew.toml"), atomically: true, encoding: .utf8)
+        let content = #"{"version":1,"updatedAt":"2026-12-02T12:00:00Z","updatedBy":"lead","sessions":[{"role":"lead","state":"working","now":"Review the release checklist","next":["Verify the signed build"]},{"role":"reviewer","state":"idle","now":"Wait for RC tag","next":[]}],"owner":{"urgent":["Approve the release window"],"beforeMain":["Check release notes"],"optional":[]},"recent":[{"at":"2026-12-02T11:45:00Z","text":"Build completed"}]}"#
+        try content.write(to: directory.appendingPathComponent("status.json"), atomically: true, encoding: .utf8)
+        let core = FakeCore()
+        let backend = CoreSessionBackend(target: .local(hc: "/unused", session: "fixture"), makeTransport: { _ in core.connect() })
+        _ = try backend.connection()
+        defer { backend.disconnect() }
+        let space = CrewSpace(id: "board", label: "Release review", root: root.path, context: "local", backend: backend)
+        let model = CrewBoardModel()
+        model.start(identity: space.identity) { try await space.read(.board) }
+        defer { model.stop() }
+        for width in [160, 206] {
+            let panel = CrewBoardPanel(space: space, unavailable: "", boardModel: model, terminals: [],
+                                       focus: { _ in false }, openFullBoard: {}, manageCrew: { _ in })
+                .frame(width: CGFloat(width), alignment: .leading)
+                .padding(.vertical, 8)
+            let bitmap = render(panel, size: NSSize(width: CGFloat(width), height: 340),
+                                settle: 2, ready: { model.board?.state == .ready })
+            XCTAssertEqual(model.board?.state, .ready)
+            let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+                                           uniformTypeIdentifier: "public.png")
+            attachment.name = "crew-board-panel-\(width).png"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
     }
 
     func testCrewPreviewEntryPlansWithoutStarting() throws {
@@ -391,8 +455,9 @@ final class ViewSnapshotTests: XCTestCase {
                                              root: "/private/tmp/wooloo-tests/no-such-repo")
         let source = DiffSource(location: location, path: "src/greeting.swift", originalPath: nil, commit: nil, scope: .all)
         for mode in DiffDisplayMode.allCases {
+            // Wider than the 900 pt below which Split is shown as Unified.
             try assertSnapshot(render(WorkspaceDiffView(text: patch, source: source, mode: mode),
-                                      size: NSSize(width: 820, height: 300)),
+                                      size: NSSize(width: 1000, height: 300)),
                                named: "diff-\(mode.rawValue.lowercased())")
         }
         try skipIfRecorded()
@@ -412,6 +477,30 @@ final class ViewSnapshotTests: XCTestCase {
             model.status != nil && model.repository != nil
         }
         try assertSnapshot(bitmap, named: "git-bar")
+        try skipIfRecorded()
+    }
+
+    /// The Git bar at the narrowest sidebar (200 pt) with the Review button: the Review label goes first, then the
+    /// sync button's title (it keeps its icon and chevron), and only then does the branch name truncate, in the
+    /// middle: a name of 12 characters reads "feat…/abc1" and one of 49 "feat…-long".
+    func testGitBarBranchNamesAtMinimumWidth() throws {
+        for (branch, name) in [("feature/abc1", "git-bar-branch-short"),
+                               ("feature/a-branch-with-a-name-that-is-much-too-long", "git-bar-branch-long")] {
+            let sandbox = try WorkspaceGitSandbox()
+            defer { sandbox.tearDown() }
+            let repo = try sandbox.repository("repo", files: ["README.md": "one\n"])
+            try sandbox.sh("git checkout -q -b '\(branch)'", in: "repo")
+            try sandbox.write(["README.md": "two\n"], in: "repo")
+            let changes = [WorkspaceFileChange(path: "README.md", indexStatus: " ", worktreeStatus: "M", originalPath: nil)]
+            let model = WorkspaceGitBarModel()
+            let bar = WorkspaceGitBar(location: repo, reloadToken: 0, listingIdentity: repo.identity, changes: changes,
+                                      onChange: {}, onOpenWorktree: nil, onError: { XCTFail($0 + ": " + $1) },
+                                      changeCount: 1, canOpenReview: true, onOpenReview: {}, model: model)
+            let bitmap = render(bar, size: NSSize(width: 200, height: 150), settle: 2) {
+                model.status != nil && model.repository != nil
+            }
+            try assertSnapshot(bitmap, named: name)
+        }
         try skipIfRecorded()
     }
 
@@ -550,7 +639,7 @@ final class ViewSnapshotTests: XCTestCase {
             model.tree.selected = identity + "|" + selected
             let view = WorkspaceBrowserView(location: WorkspaceFiles.location(snapshot: snapshot, workspaceID: "repo", session: "test", machine: nil),
                                             machine: nil, refreshVersion: 0,
-                                            onOpenFile: { _, _, _ in }, onOpenDiff: { _, _, _ in }, onNewTab: { _ in },
+                                            onOpenFile: { _, _, _ in }, onOpenDiff: { _, _, _, _ in }, onNewTab: { _ in },
                                             onNewSpace: { _, _ in },
                                             onFindInFolder: { _, _ in }, onOpenWorktree: { _, _ in },
                                             onOpenCommitFile: { _, _, _ in }, model: model, explorerTab: changes ? "changes" : "files")
@@ -584,7 +673,7 @@ final class ViewSnapshotTests: XCTestCase {
         for folder in ["build", "docs", "Sources", "Sources/App", "Sources/Core"] { model.tree.expand(folder, in: identity) }
         let view = WorkspaceBrowserView(location: WorkspaceFiles.location(snapshot: snapshot, workspaceID: "repo", session: "test", machine: nil),
                                         machine: nil, refreshVersion: 0,
-                                        onOpenFile: { _, _, _ in }, onOpenDiff: { _, _, _ in }, onNewTab: { _ in },
+                                        onOpenFile: { _, _, _ in }, onOpenDiff: { _, _, _, _ in }, onNewTab: { _ in },
                                         onNewSpace: { _, _ in },
                                         onFindInFolder: { _, _ in }, onOpenWorktree: { _, _ in },
                                         onOpenCommitFile: { _, _, _ in }, model: model)
@@ -863,7 +952,7 @@ final class ViewSnapshotTests: XCTestCase {
         level = "info"
         path = /var/log/app.log
         """])
-        let view = WorkspaceDocumentView(document: try loadedDocument("server.conf", at: repo), onSave: {})
+        let view = WorkspaceDocumentView(document: try loadedDocument("server.conf", at: repo))
         try assertSnapshot(render(view, size: NSSize(width: 820, height: 420), settle: 3) {
             highlightedEditor() != nil
         }, named: "editor-configuration")
@@ -876,14 +965,14 @@ final class ViewSnapshotTests: XCTestCase {
         let size = NSSize(width: 820, height: 560)
         let path = "Sources/App/Greeter.swift"
 
-        let plain = WorkspaceDocumentView(document: try loadedDocument(path, at: repo), onSave: {})
+        let plain = WorkspaceDocumentView(document: try loadedDocument(path, at: repo))
         try assertSnapshot(render(plain, size: size, settle: 3) { highlightedEditor() != nil },
                            named: "editor-swift")
 
         // The find bar is opened once the view is up, as ⌘F does, so it searches the loaded text.
         let find = DocumentFindModel()
         find.options.query = "greet"
-        let searching = WorkspaceDocumentView(document: try loadedDocument(path, at: repo), onSave: {}, find: find)
+        let searching = WorkspaceDocumentView(document: try loadedDocument(path, at: repo), find: find)
         DispatchQueue.main.async { find.open(replace: false, query: nil) }
         try assertSnapshot(render(searching, size: size, settle: 3) {
             guard let textView = highlightedEditor(), find.current == 0 else { return false }
@@ -901,9 +990,44 @@ final class ViewSnapshotTests: XCTestCase {
         let binding = try loadedDocument("Sources/App/Greeter.swift", at: repo)
         binding.wrappedValue.text += "// mine\n"
         binding.wrappedValue.diskState = .changed(version: WorkspaceFiles.gitBlobHash(Data("theirs".utf8)))
-        let view = WorkspaceDocumentView(document: binding, onSave: {})
+        let view = WorkspaceDocumentView(document: binding)
         try assertSnapshot(render(view, size: NSSize(width: 820, height: 300), settle: 3) { highlightedEditor() != nil },
                            named: "editor-changed-on-disk")
+        try skipIfRecorded()
+    }
+
+    /// The editor pane at the narrowest width ContentView leaves it (its `mainMinimum`, 360 pt), with the most the
+    /// status bar can hold: unsaved edits over a newer version on disk that Keep Mine kept, uncommitted changes, and
+    /// the viewed item. Nothing may be cut in the middle of a glyph, and the trailing items stay at the right edge.
+    func testEditorStatusBarAtMinimumWidthKeepingMine() throws {
+        let (sandbox, repo) = try snapshotSources()
+        defer { sandbox.tearDown() }
+        let original = try String(contentsOf: URL(fileURLWithPath: sandbox.path("repo/Sources/App/Greeter.swift")), encoding: .utf8)
+        try sandbox.write(["Sources/App/Greeter.swift": original + "\nlet changedOnDisk = 1\n"], in: "repo")
+        let binding = try loadedDocument("Sources/App/Greeter.swift", at: repo)
+        binding.wrappedValue.text += "// mine\n"
+        let theirs = WorkspaceFiles.gitBlobHash(Data("theirs".utf8))
+        binding.wrappedValue.diskState = .changed(version: theirs)
+        let moment = Date(timeIntervalSince1970: 1_700_000_000)
+        binding.wrappedValue.kept = EditorKeptEdits(overVersion: theirs, keptAt: moment, changedAt: moment)
+        let view = WorkspaceDocumentView(document: binding)
+        try assertSnapshot(render(view, size: NSSize(width: 360, height: 300), settle: 3) { highlightedEditor() != nil },
+                           named: "editor-narrow-keep-mine")
+        try skipIfRecorded()
+    }
+
+    /// The same width with a file that changed on disk under a clean tab: the changed-on-disk notice and the counts.
+    func testEditorStatusBarAtMinimumWidthChangedOnDisk() throws {
+        let (sandbox, repo) = try snapshotSources()
+        defer { sandbox.tearDown() }
+        let original = try String(contentsOf: URL(fileURLWithPath: sandbox.path("repo/Sources/App/Greeter.swift")), encoding: .utf8)
+        try sandbox.write(["Sources/App/Greeter.swift": original + "\nlet changedOnDisk = 1\n"], in: "repo")
+        let binding = try loadedDocument("Sources/App/Greeter.swift", at: repo)
+        let moment = Date(timeIntervalSince1970: 1_700_000_000)
+        binding.wrappedValue.unseen = UnseenChange(baseline: "before\n", changedAt: moment)
+        let view = WorkspaceDocumentView(document: binding)
+        try assertSnapshot(render(view, size: NSSize(width: 360, height: 300), settle: 3) { highlightedEditor() != nil },
+                           named: "editor-narrow-changed-on-disk")
         try skipIfRecorded()
     }
 
@@ -912,7 +1036,7 @@ final class ViewSnapshotTests: XCTestCase {
         let (sandbox, repo) = try snapshotSources()
         defer { sandbox.tearDown() }
         try withPreviewStyle(.theme) {
-            let view = WorkspaceDocumentView(document: try loadedDocument("README.md", at: repo), onSave: {})
+            let view = WorkspaceDocumentView(document: try loadedDocument("README.md", at: repo))
             try assertSnapshot(render(view, size: NSSize(width: 820, height: 560), settle: 3), named: "markdown-preview")
         }
         try skipIfRecorded()
@@ -923,7 +1047,7 @@ final class ViewSnapshotTests: XCTestCase {
         let (sandbox, repo) = try snapshotSources()
         defer { sandbox.tearDown() }
         try withPreviewStyle(.document) {
-            let view = WorkspaceDocumentView(document: try loadedDocument("README.md", at: repo), onSave: {})
+            let view = WorkspaceDocumentView(document: try loadedDocument("README.md", at: repo))
             try assertSnapshot(render(view, size: NSSize(width: 820, height: 560), settle: 3),
                                named: "markdown-preview-document")
         }
@@ -1187,7 +1311,7 @@ final class ViewSnapshotTests: XCTestCase {
         let values: [String: Any] = [
             "HerdrLastSession": "work", "SidebarWidth": 206.0, "FilesSidebarWidth": 244.0,
             "AgentsInSelectedSpaceOnly": agentsInSelectedSpaceOnly, "HostStatsCollapsed": false, "GitHubCollapsed": false,
-            "AgentQuotasCollapsed": true,
+            "AgentQuotasCollapsed": true, "AgentQuotasInSelectedSpaceOnly": false,
             AgentQuotaConsent.storageKey: AgentQuotaConsent(machines: [AgentQuotaConsent.key(for: nil)]).stored,
             WoolooTypography.baseKey: WoolooTypography.defaultBase, WoolooTypography.codeKey: WoolooTypography.defaultCode,
             HerdrNotifier.dockBadgeKey: false, DiffDisplayMode.storageKey: DiffDisplayMode.unified.rawValue,

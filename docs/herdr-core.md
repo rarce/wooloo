@@ -4,9 +4,9 @@
 
 Last checked on 2026-11-30 against wooloo through [PR #202](https://github.com/rarce/wooloo/pull/202), [Herdroid `main` at `2f3a093`](https://github.com/rarce/wooloo-android/tree/2f3a093acce55cc09b4f973ae0f9bafa09283063), and the [official Core release manifest](https://releases.herdr.dev/core/latest.json).
 
-- **wooloo on macOS.** Core is available as an opt-in preview for local and SSH sessions, including on a Mac without the TUI binary. The TUI is still the default. Core's minimum supported version is **0.1.21**. The installer pins **0.1.22**, which was the current upstream release on that date. As of 2026-12-11, Core 0.1.23 (2026-12-01) is the upstream release and the installer still pins 0.1.22. The protocol probe has run against 0.1.22 on Linux and macOS.
+- **wooloo on macOS.** Core is available as an opt-in preview for local and SSH sessions, including on a Mac without the TUI binary. The TUI is still the default. Core's minimum supported version is **0.1.21**. The installer pins **0.1.23** (#507), with the SHA-256 of each build taken from the release's manifest and checked against the download. The protocol probe has run against 0.1.22 on Linux and macOS; the 0.1.23 checks of crew remote hosts ran in Docker (`docs/crew-remote-hosts.md`). wooloo never replaces a core that is already installed, and nothing in the app offers to update an older one: Core's own updater (`hc update`) does that.
 - **Herdroid (wooloo mobile).** Direct SSH, Cloudflare, QR import, SSH reuse across pane switches, and watch-only viewing are already in place. The API still gets `session.snapshot` and events through `remote-api-bridge`, and the terminal still uses `herdr terminal session control/observe`. Herdroid cannot connect to a host that runs only `hc` yet. [Herdroid transport](https://github.com/rarce/wooloo-android/blob/2f3a093acce55cc09b4f973ae0f9bafa09283063/README.md#how-it-talks-to-herdr)
-- **Agent recovery.** Core merged [OSC 7577](https://github.com/herdrdev/herdr-core/pull/429) after the 0.1.22 release. wooloo already starts kept terminals. Resuming the original agent after a reboot still requires a release containing the change and an agent that reports how to resume. As of 2026-12-11, Core 0.1.23 contains it; wooloo's installer does not install that version yet. Without that report, a kept terminal recovers a shell.
+- **Agent recovery.** Core merged [OSC 7577](https://github.com/herdrdev/herdr-core/pull/429) after the 0.1.22 release. wooloo already starts kept terminals. Resuming the original agent after a reboot still requires a release containing the change and an agent that reports how to resume. Core 0.1.23 contains it, and wooloo's installer installs that version. Without that report, a kept terminal recovers a shell.
 - **Existing sessions.** The TUI and Core run separate servers. Switching a connection to Core does not transfer running TUI terminals or their layout. Agent views, popups, and editing and reloading the TUI's `config.toml` remain TUI features in wooloo.
 
 **Readiness.** Core can already run new desktop sessions. Before making it the default for new desktop connections, finish the [desktop validation](#desktop-validation) and decide which gaps warrant keeping the TUI as a fallback. Retiring the TUI also requires a path for existing sessions and a decision on Herdroid, wooloo Remote Access, agent recovery, and TUI-only features.
@@ -25,6 +25,7 @@ Use the [manual test runbook](herdr-core-manual-tests.md) and record results the
 - A background wooloo window can take the terminal size from a viewer in another process if it resizes before Core reports a different size. When another window in the same wooloo process already shows that terminal in front, the background window switches to observing before resizing.
 - Background windows attach new panes as observers. A pane with no active viewer keeps its current size until its window comes to the front. Both cases need Core to expose whether another viewer is attached.
 - Changing focus reattaches each pane, replays its attach history and loses its scrollback position and Find highlight. Preserving these needs an in-place switch between active and observing.
+- A deeper Find history lasts until the pane is attached again: a new ⌘F reaches back to [what Core keeps](#how-far-find-reaches), and a focus change, a resize or a reconnect brings back the usual 2,000 lines.
 - Without `resize_notifications`, observers can receive a size event after the corresponding output and briefly wrap at the previous width. Cores that send RESIZE frames deliver size and output in order.
 
 ### Mobile migration
@@ -37,14 +38,14 @@ Herdr's [official mobile app](https://herdr.dev/mobile/) already connects direct
 
 ## Turning it on
 
-1. Install herdr-core on this Mac with its [official installer](https://herdr.dev/core), or let the first-run wizard do it (**Install herdr-core 0.1.22…**, step 3). Either way, Core's own updater keeps it current; wooloo does not bundle a core.
+1. Install herdr-core on this Mac with its [official installer](https://herdr.dev/core), or let the first-run wizard do it (**Install herdr-core 0.1.23…**, step 3). Either way, Core's own updater keeps it current; wooloo does not bundle a core.
 2. In **Settings → herdr-core** (under Connection), turn on **Offer herdr-core sessions**.
 3. Open a session:
    - **First run:** choose **Use herdr-core (preview)**.
    - **Later:** in **Manage Connections**, add a connection with **herdr-core session (preview)** turned on. It can be on this Mac or on an SSH host.
 
 **On an SSH host,** wooloo runs `hc connect` over its own SSH connection. If the host has no herdr-core:
-- The host's entry in **Manage Connections** offers **Install herdr-core 0.1.22 on This Host…**. It asks first.
+- The host's entry in **Manage Connections** offers **Install herdr-core 0.1.23 on This Host…**. It asks first.
 - It downloads the build for the host's platform from `releases.herdr.dev`.
 - It checks the download against a SHA-256 built into wooloo.
 - It installs it in `~/.local/bin`. On a Mac, it installs the archive's `Herdr Core.app` as the official installer does, after checking that Herdr signed it.
@@ -74,8 +75,8 @@ herdr-core keeps terminals, not layout. By default, wooloo shares Spaces, tabs a
 | Live terminals | Herdr's cell surfaces | Drawn by wooloo with [libghostty-vt](https://github.com/ghostty-org/ghostty): colours, text attributes, cursor, wide characters |
 | Typing, paste, key chords | Yes | Yes, encoded for each program's keyboard modes |
 | Mouse reporting to programs | Yes | Yes: clicks, drags and the wheel, encoded for the program's mouse mode |
-| Scrollback | Yes | Yes. The wheel scrolls back through the terminal's last 2,000 lines when you connect, plus everything since, and a right-edge indicator shows your position while viewing history. Dragging selects across scrollback with edge autoscroll, **Copy** reads off-screen lines, and **Select All** copies the full buffer lazily. Typing returns to the live screen. In full-screen programs that ask for it (mode 1007), the wheel sends arrow keys. |
-| Find in terminal | Not in wooloo (the TUI has its own) | **Pane → Find in Terminal** (⌘F while no document has the keyboard) searches the screen and scrollback, scrolls to each match and highlights it. Return goes to older matches, Shift-Return to newer ones. |
+| Scrollback | Yes | Yes. The wheel scrolls back through the terminal's last 2,000 lines when you connect (what Core replays is also capped by its own `history_mb`, 5 MB per terminal by default, so on wide terminals the first connect can bring fewer), plus everything since, up to 10 MB of history per terminal (about 5,700 lines of 200 columns, more at narrower widths; the oldest lines go first), and a right-edge indicator shows your position while viewing history. Dragging selects across scrollback with edge autoscroll, **Copy** reads off-screen lines, and **Select All** copies the full buffer lazily. Typing returns to the live screen. In full-screen programs that ask for it (mode 1007), the wheel sends arrow keys. |
+| Find in terminal | Not in wooloo (the TUI has its own) | **Pane → Find in Terminal** (⌘F while no document has the keyboard) searches the screen and scrollback, scrolls to each match and highlights it. Return goes to older matches, Shift-Return to newer ones. The first ⌘F in a pane of a local core also fetches the older lines Core keeps: see [How far Find reaches](#how-far-find-reaches). |
 | Inline images | Herdr's images | Kitty graphics protocol images, including PNG, drawn above or below the text as the program asks and cut to their pane |
 | Agent status | Herdr's detection and integrations | Reports from programs that emit OSC 7501. See [desktop validation](#desktop-validation). |
 | Unread and pinned agents | Unread in wooloo | Shared with every Herdr client (`herdr.seen`, `herdr.pinned`) |
@@ -88,6 +89,12 @@ herdr-core keeps terminals, not layout. By default, wooloo shares Spaces, tabs a
 | Files, editor and Git | Yes | Yes, on the connection's machine |
 | Herdroid and wooloo Remote Access | Yes | Pending. Herdr's official mobile app connects to Core over SSH. |
 | Terminals on a core's own machines (`machine/t7`) | — | Hidden. wooloo reaches each host directly, so they would show twice. |
+
+### How far Find reaches
+
+A pane is attached with its last 2,000 lines. The first ⌘F in a pane of a local core attaches it again with everything Core still keeps, and switches to that attachment when it holds more. The note in the find bar says how far the search goes ("Searched the last 2,648 lines").
+
+What this adds depends on Core, not on wooloo. Core keeps up to `history_mb` of memory for each terminal's history, 5 MB by default. That is memory, not text, so it holds far fewer lines than 5 MB of output would: on a Mac with core 0.1.23, after 60,000 lines of about 75 columns, Core kept about 2,650. So ⌘F went from 2,051 lines to 2,648, and older lines gave "No results". To search further back, raise `history_mb` in Core's settings (`~/.config/herdr-core/config.toml`), which counts for terminals started afterwards. Measured with core 0.1.23 on Linux, with 60,000 lines of 74 characters: 2,915 lines kept by default, 12,002 with `history_mb = 20`. wooloo has its own limit, 10 MB of memory per terminal: about 16,000 rows of 80 columns. Panes of an SSH core keep the usual 2,000 lines, plus what arrives while they are attached.
 
 ## Known limits
 

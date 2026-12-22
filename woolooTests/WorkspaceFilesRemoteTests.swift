@@ -8,6 +8,7 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
     private var sandbox: WorkspaceGitSandbox!
     private let machine = HerdrMachineProfile(id: "dev", label: "Dev box", target: "ssh://dev@example.test:2222",
                                               session: "default", enabled: true)
+    private let walkBudget = WorkspaceFiles.folderWalkBudget
     private static let warning = "** WARNING: connection is not using a post-quantum key exchange algorithm."
 
     override func setUpWithError() throws {
@@ -25,10 +26,14 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
             """], in: ".")
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sandbox.path("bin/ssh"))
         WorkspaceFiles.sshExecutable = sandbox.path("bin/ssh")
+        // A walk of a few small folders can take longer than the app's 2 s on a busy machine, and would then be partial (#531).
+        // The tests of the time limit set their own.
+        WorkspaceFiles.folderWalkBudget = 30
     }
 
     override func tearDown() {
         WorkspaceFiles.sshExecutable = "/usr/bin/ssh"
+        WorkspaceFiles.folderWalkBudget = walkBudget
         sandbox.tearDown()
     }
 
@@ -529,12 +534,12 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         try sandbox.repository("compare-repo", files: ["a.txt": "original\n"])
         let store = WorkspaceDocumentStore()
         store.open(.file, path: "a.txt", at: remote("compare-repo"))
-        for _ in 0..<500 where store.documents.first?.isLoading == true { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("a.txt is read") { store.documents.first?.isLoading != true }
         let document = try XCTUnwrap(store.documents.first)
         store.documents[0].text = "my buffer\n"
         try sandbox.write(["a.txt": "remote disk\n"], in: "compare-repo")
         store.compareWithDisk(document.id)
-        for _ in 0..<500 where store.diskComparison?.isLoading == true { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("the comparison is read") { store.diskComparison?.isLoading != true }
         XCTAssertFalse(store.diskComparison?.isLoading == true)
         XCTAssertNil(store.diskComparison?.error)
         XCTAssertEqual(store.diskComparison?.disk, "remote disk\n")
@@ -544,7 +549,7 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         try sandbox.write(["outside.txt": "private\n"], in: ".")
         try sandbox.sh("rm a.txt && ln -s ../outside.txt a.txt", in: "compare-repo")
         store.compareWithDisk(document.id)
-        for _ in 0..<500 where store.diskComparison?.isLoading == true { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("the second comparison is read") { store.diskComparison?.isLoading != true }
         XCTAssertNotNil(store.diskComparison?.error)
         XCTAssertNil(store.diskComparison?.disk)
         XCTAssertEqual(store.document(document.id)?.text, "my buffer\n")
@@ -558,12 +563,12 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         let location = remote("repo")
         let store = WorkspaceDocumentStore()
         for path in ["a.txt", "b.txt", "c.txt"] { store.open(.file, path: path, at: location) }
-        for _ in 0..<500 where store.documents.contains(where: \.isLoading) { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("no document is loading") { !store.documents.contains(where: \.isLoading) }
         store.documents[1].text = "mine\n"
         try sandbox.write(["a.txt": "theirs\n", "b.txt": "theirs\n"], in: "repo")
         try sandbox.sh("rm c.txt", in: "repo")
         await store.checkDisk(at: location.identity).value
-        for _ in 0..<500 where store.documents[0].text != "theirs\n" { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("a.txt reloads") { store.documents[0].text == "theirs\n" }
         XCTAssertEqual(store.documents.map(\.text), ["theirs\n", "mine\n", "three\n"])
         XCTAssertEqual(store.documents.map(\.diskState), [
             .current, .changed(version: WorkspaceFiles.gitBlobHash(Data("theirs\n".utf8))), .deleted,
@@ -606,11 +611,13 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         let store = WorkspaceDocumentStore()
         store.open(.file, path: "a.txt", at: remote("repo"))
         store.open(.file, path: "b.txt", at: sandbox.location("local"))
-        for _ in 0..<500 where store.documents.contains(where: \.isLoading) { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("no document is loading") { !store.documents.contains(where: \.isLoading) }
         try sandbox.write(["slow": ""], in: ".")
         try sandbox.write(["b.txt": "theirs\n"], in: "local")
         let check = store.checkDisk()
-        for _ in 0..<30 where store.documents[1].text != "theirs\n" { try await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("the local file reloads while the machine answers", seconds: 0.3, every: 0.01) {
+            store.documents[1].text == "theirs\n"
+        }
         XCTAssertEqual(store.documents[1].text, "theirs\n", "The local file reloads while the machine answers")
         await check.value
     }
@@ -1027,6 +1034,26 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: sandbox.path("readlink-called")))
     }
 
+    /// As the first test of its process, a test may find the main thread blocked for 6 to 8 s, from the first time that it lets the run loop turn.
+    /// Why is not known (#551). It is not what a test here checks, so its own waits start once the main thread has answered at once for a while.
+    /// Throws if that does not come, so that the test stops with that reason and not with a time of its own that ran out.
+    @MainActor
+    private func mainThreadAnswers() async throws {
+        let start = Date()
+        var inARow = 0
+        while inARow < 5, Date().timeIntervalSince(start) < 30 {
+            let asked = Date()
+            try? await Task.sleep(for: .milliseconds(50))
+            inARow = Date().timeIntervalSince(asked) < 0.25 ? inARow + 1 : 0
+        }
+        let waited = String(format: "%.1f", Date().timeIntervalSince(start))
+        guard inARow >= 5 else {
+            throw NSError(domain: "WorkspaceFilesRemoteTests", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                "The main thread never answered at once five times in a row in \(waited) s, so the test did not begin (#551)"])
+        }
+        if Date().timeIntervalSince(start) > 1 { print("The main thread kept \(name) waiting for \(waited) s (#551)") }
+    }
+
     /// Opening an unclassified linked folder closes its file tab and shows it as a folder in
     /// the explorer, including in later listings.
     @MainActor
@@ -1035,6 +1062,7 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         try sandbox.sh("ln -s sub folder", in: "undescribed")
         let location = remote("undescribed")
         let store = WorkspaceDocumentStore(persistence: nil)
+        try await mainThreadAnswers()
         let posted = expectation(forNotification: WorkspaceFiles.folderOpenedAsFile, object: nil) {
             $0.object as? String == location.identity && $0.userInfo?["path"] as? String == "folder"
         }
@@ -1845,7 +1873,10 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         XCTAssertThrowsError(try results[1].get()) {
             XCTAssertTrue($0.localizedDescription.contains("not a git command"), $0.localizedDescription)
         }
-        XCTAssertThrowsError(try results[2].get()) { XCTAssertEqual($0.localizedDescription, "Output is too large") }
+        XCTAssertThrowsError(try results[2].get()) {
+            XCTAssertEqual($0.localizedDescription, "Output is too large")
+            XCTAssertEqual($0 as? WorkspaceFileError, .outputTooLarge)
+        }
         XCTAssertEqual(String(decoding: try results[3].get(), as: UTF8.self).trimmingCharacters(in: .newlines),
                        sandbox.path("repo"))
 
@@ -1922,6 +1953,10 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
             XCTAssertEqual(try batchSections("repo", WorkspaceFiles.remoteBatchScript([]), shell: shell), [])
             XCTAssertEqual(try batchSections("repo", WorkspaceFiles.remoteBatchScript([(git + ["no-such-command"], false)]),
                                              shell: shell).count, 1)
+            // The account may export variables of the names the script uses; with two commands it never sets `c` itself.
+            XCTAssertEqual(try batchSections("repo", WorkspaceFiles.remoteBatchScript([(["echo", "a"], false), (["echo", "b"], false)]),
+                                             shell: "env d=/none p=1 sig=1 cleaning=1 c=1 n='1 2' " + shell),
+                           ["0 a\n | ", "0 b\n | "], shell)
         }
     }
 
@@ -1976,20 +2011,64 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
 
     /// The script removes its temporary folder when the connection closes before it printed
     /// everything, which it learns from SIGPIPE, or when it is stopped while its commands run.
+    /// Stopped at once, as the first command shows it started: a job forked as the signal
+    /// arrives, or one that has not yet opened its files, must not leave one behind (#517).
     func testBatchScriptCleansUpWhenCutShort() throws {
         try sandbox.repository("repo")
+        let started = WorkspaceFiles.quote(sandbox.path("started"))
         let script = WorkspaceFiles.remoteBatchScript([
             // More than a pipe holds, so writing it blocks until the reader goes away.
-            (["sh", "-c", "sleep 0.2; yes line | head -n 100000"], false),
+            (["sh", "-c", ": > \(started); sleep 0.2; yes line | head -n 100000"], false),
             (["git", "rev-parse", "--show-toplevel"], true),
             (["sh", "-c", "sleep 0.3; echo late"], false),
         ])
         try FileManager.default.createDirectory(atPath: sandbox.path("tmp"), withIntermediateDirectories: true)
         let shells = ["sh"] + (FileManager.default.isExecutableFile(atPath: "/bin/dash") ? ["/bin/dash"] : [])
         for shell in shells {
+            let tmp = WorkspaceFiles.quote(sandbox.path("tmp"))
+            // The account exports `sig`, `p` and `cleaning`, which the script uses: it must set them itself.
+            let run = "sig=1 p=1 cleaning=1 TMPDIR=" + tmp + " " + shell + " -c " + WorkspaceFiles.quote(script)
+            // The reader goes away after ten bytes.
+            try sandbox.sh("cd repo && " + run + " | head -c 10 > /dev/null")
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("tmp")), [], shell)
+            // A TERM as soon as a command started, followed at once by a HUP and a TERM, twenty times:
+            // each time at another point of the script. bash can lose a signal that arrives as it changes a
+            // trap, and then ends normally, so not every round has to fail, but each removes the folder.
+            try sandbox.sh("cd repo; stopped=0; i=0; while [ $i -lt 20 ]; do i=$((i + 1)); rm -f \(started); "
+                           + run + " > /dev/null 2>&1 & pid=$!; n=0; "
+                           + "while [ ! -e \(started) ] && [ $n -lt 2000 ]; do sleep 0.005; n=$((n + 1)); done; "
+                           + "[ -e \(started) ]; kill $pid; kill -HUP $pid 2>/dev/null || true; kill $pid 2>/dev/null || true; "
+                           + "wait $pid || stopped=$((stopped + 1)); "
+                           + "[ -z \"$(ls -A \(tmp))\" ] || exit 1; done; [ $stopped -gt 0 ]")
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("tmp")), [], shell)
+        }
+    }
+
+    /// A job that does not die when told to must not keep the script, nor the connection, which
+    /// closes once nobody holds its output: the script exits without waiting for it and removes
+    /// its folder, though the signal comes again, as when wooloo cancels and the channel then drops.
+    /// Here the jobs' own shells ignore TERM, which no command can arrange, so the script is edited to.
+    func testBatchScriptDoesNotWaitForAJobThatIgnoresTerm() throws {
+        let started = WorkspaceFiles.quote(sandbox.path("started"))
+        var script = WorkspaceFiles.remoteBatchScript([
+            (["sh", "-c", ": > \(started); trap '' TERM; sleep 6"], false),
+            (["sh", "-c", "trap '' TERM; sleep 6"], false),
+        ])
+        let before = script
+        script = script.replacingOccurrences(of: "run() { ", with: "run() { trap '' TERM; ")
+        XCTAssertNotEqual(script, before, "the test edits the script's run function")
+        try FileManager.default.createDirectory(atPath: sandbox.path("tmp"), withIntermediateDirectories: true)
+        let shells = ["sh"] + (FileManager.default.isExecutableFile(atPath: "/bin/dash") ? ["/bin/dash"] : [])
+        for shell in shells {
             let run = "TMPDIR=" + WorkspaceFiles.quote(sandbox.path("tmp")) + " " + shell + " -c " + WorkspaceFiles.quote(script)
-            try sandbox.sh("cd repo && " + run + " | head -c 10 > /dev/null; " + run + " > /dev/null & pid=$!; "
-                           + "sleep 0.1; kill $pid; status=0; wait $pid || status=$?; [ $status -ne 0 ]")
+            // The reader of `channel` ends once the script and its jobs let go of it, as sshd does. TERM
+            // when a command started, then HUP. The jobs last 6 s; the time is in whole seconds, so at most
+            // 3 means under 4.
+            try sandbox.sh("rm -f \(started) channel; mkfifo channel; cat channel > /dev/null & reader=$!; "
+                           + run + " > channel 2>&1 & pid=$!; n=0; "
+                           + "while [ ! -e \(started) ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n + 1)); done; "
+                           + "[ -e \(started) ]; t0=$(date +%s); kill $pid; kill -HUP $pid 2>/dev/null || true; "
+                           + "status=0; wait $pid || status=$?; [ $status -ne 0 ]; wait $reader; [ $(($(date +%s) - t0)) -le 3 ]")
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: sandbox.path("tmp")), [], shell)
         }
     }

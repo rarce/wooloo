@@ -418,6 +418,14 @@ final class HerdrStore: ObservableObject {
         get { snapshotValue }
         set {
             if !holdsSelectionPublish && unpublishedSelection == nil { objectWillChange.send() }
+            if let newValue {
+                if let focused = newValue.focusedPaneID, focused != snapshotValue?.focusedPaneID,
+                   let pane = newValue.panes.first(where: { $0.paneID == focused }) {
+                    recordPaneFocus(focused, workspaceID: pane.workspaceID)
+                }
+            } else {
+                paneFocusHistory = [:]
+            }
             snapshotValue = newValue
             sessionCache = nil
             if let newValue { cachedSnapshot = newValue }
@@ -486,6 +494,9 @@ final class HerdrStore: ObservableObject {
     @Published private(set) var actionError: String?
     /// What `actionError` could not do, completing "Couldn't …"; nil when the error says it all.
     private(set) var failedAction: String?
+    /// Something a successful action did differently from what was asked, such as starting in
+    /// another folder; it stays until dismissed or replaced.
+    @Published private(set) var actionNotice: String?
     @Published private(set) var sessionSelectionError: String?
     @Published private(set) var workspaceGitStatuses: [String: HerdrGitStatus] = [:]
     @Published private(set) var agentViewState: HerdrAgentViewState?
@@ -530,6 +541,9 @@ final class HerdrStore: ObservableObject {
             let changed = selectedTabValue != newValue
             if !repairingSelection, changed { selectionRevision &+= 1 }
             selectedTabValue = newValue
+            if let newValue, let tab = snapshot?.tabs.first(where: { $0.tabID == newValue }) {
+                lastTabBySpace[tab.workspaceID] = newValue
+            }
             // Herdr's server shows its own active tab, but a herdr-core presentation shows only
             // the tab it is told, whoever chooses it: the user, a repaired selection or a move.
             if changed, let newValue { surfaceStream?.reconcileSelection(tabID: newValue, paneID: preferredPane(in: newValue)) }
@@ -547,6 +561,9 @@ final class HerdrStore: ObservableObject {
             else { return }
             surfaceStream?.reconcileSelection(tabID: selectedTabID, paneID: selectedPaneID)
             lastPaneByTab[selectedTabID] = selectedPaneID
+            if let pane = snapshot?.panes.first(where: { $0.paneID == selectedPaneID }) {
+                recordPaneFocus(selectedPaneID, workspaceID: pane.workspaceID)
+            }
             markShownTurnSeen()
         }
     }
@@ -595,8 +612,27 @@ final class HerdrStore: ObservableObject {
         unpublishedSelection = nil
         objectWillChange.send()
     }
+    /// The tab last shown in each Space, so returning to a Space shows the tab it was left on.
+    /// Neither herdr-core (which reports its first tab as active) nor a late snapshot says so.
+    private var lastTabBySpace: [String: String] = [:]
     /// The pane last used in each tab, so returning to a tab types into the same pane.
     private var lastPaneByTab: [String: String] = [:]
+
+    /// The panes that had focus most recently, by Space, newest first, `paneFocusHistoryLimit` at most, for the
+    /// review's note target (`ReviewNoteTargets`). It is the store's, so focus given in any window using this store
+    /// counts. It is recorded where this store selects a pane and when a snapshot reports a different focused pane,
+    /// and cleared when the snapshot is lost (the server stopped or the connection failed) and when the store
+    /// connects to another session, so pane ids that a restarted server reuses inherit no focus.
+    private(set) var paneFocusHistory: [String: [String]] = [:]
+    static let paneFocusHistoryLimit = 8
+
+    func recordPaneFocus(_ paneID: String, workspaceID: String) {
+        var panes = paneFocusHistory[workspaceID] ?? []
+        guard panes.first != paneID else { return }
+        panes.removeAll { $0 == paneID }
+        panes.insert(paneID, at: 0)
+        paneFocusHistory[workspaceID] = Array(panes.prefix(Self.paneFocusHistoryLimit))
+    }
     /// The tab the live surface is switching to. Until its first surface arrives, the window
     /// keeps the terminal view on the previous tab's surface rather than showing the pane text
     /// and then building a new terminal view, which made a switch take about 30 ms to draw.
@@ -766,6 +802,7 @@ final class HerdrStore: ObservableObject {
                 guard let self, self.backendKind == .core, self.eventTask != nil else { return }
                 self.cachedSnapshot = nil
                 self.lastPaneByTab = [:]
+                self.lastTabBySpace = [:]
                 self.stop()
                 self.start()
             }
@@ -883,6 +920,7 @@ final class HerdrStore: ObservableObject {
         cachedSnapshot = nil
         paneText = [:]
         lastPaneByTab = [:]
+        lastTabBySpace = [:]
         openingWorktrees = []
         workspaceGitStatuses = [:]
         setSurface(nil)
@@ -894,6 +932,7 @@ final class HerdrStore: ObservableObject {
         isServerStopped = false
         inputError = nil
         actionError = nil
+        actionNotice = nil
         pendingInput = []
         if startImmediately { start() }
     }
@@ -1025,6 +1064,12 @@ final class HerdrStore: ObservableObject {
             while !Task.isCancelled {
                 let stream = provider.makePresentation(timeouts: endpointTimeouts)
                 if let core = stream as? CoreTerminalPresentation {
+                    core.onFindRestart = { [weak store, weak core] paneID, query in
+                        Task { @MainActor [weak store, weak core] in
+                            guard let store, let core, store.surfaceStream === core else { return }
+                            await store.restartTerminalFind(paneID: paneID, query: query)
+                        }
+                    }
                     core.onLayoutError = { [weak store, weak core] message in
                         Task { @MainActor [weak store, weak core] in
                             guard let store, let core, store.surfaceStream === core else { return }
@@ -1197,8 +1242,9 @@ final class HerdrStore: ObservableObject {
                 .map(\.woolooAgent)
         }
         let agents = (session?.agents ?? []).filter { !spaceOnly || $0.spaceID == selectedWorkspaceID }
-        // Pinned agents first, each group in the backend's order.
-        return agents.filter(\.pinned) + agents.filter { !$0.pinned }
+        // The order of the tabs, pinned agents first, each group in it: a state never moves a row (#500).
+        guard let session else { return agents.filter(\.pinned) + agents.filter { !$0.pinned } }
+        return AgentOrder.listed(agents, in: session)
     }
 
     func reloadAgentViewSettings() {
@@ -1266,9 +1312,7 @@ final class HerdrStore: ObservableObject {
         let stalePaneID = selectedPaneID
         holdsSelectionPublish = true
         selectedWorkspaceID = workspaceID
-        let tabs = snapshot?.tabs.filter { $0.workspaceID == workspaceID } ?? []
-        let activeTabID = snapshot?.workspaces.first { $0.workspaceID == workspaceID }?.activeTabID
-        selectedTabID = tabID ?? tabs.first { $0.tabID == activeTabID }?.tabID ?? tabs.first?.tabID
+        selectedTabID = tabID ?? tabToShow(inSpace: workspaceID)
         selectedPaneID = paneID ?? preferredPane(in: selectedTabID)
         holdsSelectionPublish = false
         if beginSurfaceSwitch() { deferSelectionPublish(stalePaneID: stalePaneID) }
@@ -1283,7 +1327,24 @@ final class HerdrStore: ObservableObject {
         if let selectedPaneID { sendPaneFocus(selectedPaneID) }
     }
 
+    /// The tab a Space shows when none is asked for: the one it was left on, then the one Herdr
+    /// reports as active, then the first. A tab that was closed or moved to another Space is skipped.
+    private func tabToShow(inSpace workspaceID: String) -> String? {
+        let tabs = snapshot?.tabs.filter { $0.workspaceID == workspaceID } ?? []
+        let active = snapshot?.workspaces.first { $0.workspaceID == workspaceID }?.activeTabID
+        return [lastTabBySpace[workspaceID], active].lazy.compactMap { $0 }
+            .first { id in tabs.contains { $0.tabID == id } } ?? tabs.first?.tabID
+    }
+
     func clearActionError() { actionError = nil }
+    func clearActionNotice() { actionNotice = nil }
+
+    /// Shows where a new Space or tab started in place of a folder that was gone.
+    private func noteFallback(_ fallback: FolderFallback?, opening item: String) {
+        guard let fallback else { return }
+        actionNotice = SidebarSpaceCopy.folderFallback(missing: fallback.missing, used: fallback.used,
+                                                       item: item, home: machine == nil ? NSHomeDirectory() : nil)
+    }
 
     /// Names the action first, so whoever observes `actionError` reads the pair.
     private func reportFailure(_ action: String?, _ message: String) {
@@ -1295,7 +1356,7 @@ final class HerdrStore: ObservableObject {
                          selectOnOpen: Bool = true, onCreated: @escaping @MainActor (String) -> Void = { _ in }) {
         let source = cwd == nil ? selectedWorkspaceID : nil
         openSpace("create a Space", selectOnOpen: selectOnOpen, onOpened: onCreated) { backend in
-            try backend.create(.space(sourceSpaceID: source, cwd: cwd, label: label))
+            try backend.open(.space(sourceSpaceID: source, cwd: cwd, label: label))
         }
     }
 
@@ -1315,7 +1376,7 @@ final class HerdrStore: ObservableObject {
         guard openingWorktrees.insert(checkout).inserted else { return }
         openSpace("open the worktree", finished: { [weak self] in self?.openingWorktrees.remove(checkout) },
                   onOpened: { _ in onOpened() }) { backend in
-            try backend.create(.worktreeSpace(checkout: checkout, repository: repository))
+            try backend.open(.worktreeSpace(checkout: checkout, repository: repository))
         }
     }
 
@@ -1324,7 +1385,7 @@ final class HerdrStore: ObservableObject {
                            finished: @escaping @MainActor () -> Void = {},
                            selectOnOpen: Bool = true,
                            onOpened: @escaping @MainActor (String) -> Void = { _ in },
-                           _ open: @escaping @Sendable (any SessionBackend) throws -> String) {
+                           _ open: @escaping @Sendable (any SessionBackend) throws -> SessionOpened) {
         guard isConnected else { return finished() }
         let backend = self.backend
         let reaching = BlockingWorkMachine(machine)
@@ -1340,18 +1401,20 @@ final class HerdrStore: ObservableObject {
                 return
             }
             let result = await BlockingWork.run(priority: .userInitiated, reaching: reaching) {
-                Result { () throws -> (String, HerdrSnapshot, UInt64) in
+                Result { () throws -> (SessionOpened, HerdrSnapshot, UInt64) in
                     try requestToken.check()
-                    let id = try open(backend)
+                    let opened = try open(backend)
                     let order = HerdrSnapshotOrder.next()
-                    return (id, try backend.snapshot(), order)
+                    return (opened, try backend.snapshot(), order)
                 }
             }
             guard generation == currentGeneration else { return }
             finished()
             guard actionEpoch == currentEpoch else { return }
             switch result {
-            case .success(let (id, fresh, order)):
+            case .success(let (opened, fresh, order)):
+                let id = opened.id
+                noteFallback(opened.fallback, opening: "Space")
                 let follows = mayFollow()
                 // A newer snapshot already shown stays; the new Space is still selected if it has it.
                 guard order >= snapshotOrder else {
@@ -1388,16 +1451,18 @@ final class HerdrStore: ObservableObject {
         Task {
             guard requestToken.isValid else { return }
             let result = await BlockingWork.run(priority: .userInitiated, reaching: reaching) {
-                Result { () throws -> (String, HerdrSnapshot, UInt64) in
+                Result { () throws -> (SessionOpened, HerdrSnapshot, UInt64) in
                     try requestToken.check()
-                    let id = try backend.create(.tab(spaceID: workspaceID, cwd: cwd))
+                    let opened = try backend.open(.tab(spaceID: workspaceID, cwd: cwd))
                     let order = HerdrSnapshotOrder.next()
-                    return (id, try backend.snapshot(), order)
+                    return (opened, try backend.snapshot(), order)
                 }
             }
             guard generation == currentGeneration, actionEpoch == currentEpoch else { return }
             switch result {
-            case .success(let (id, fresh, order)):
+            case .success(let (opened, fresh, order)):
+                let id = opened.id
+                noteFallback(opened.fallback, opening: "tab")
                 let follows = mayFollow()
                 // A newer snapshot already shown stays; the new tab is still selected if it has it.
                 guard order >= snapshotOrder else {
@@ -1936,15 +2001,45 @@ final class HerdrStore: ObservableObject {
     /// wooloo emulates with their scrollback. The TUI keeps its scrollback on the server.
     /// `presentationEstablished` is published and follows the live stream, so views and menus
     /// that ask this update when the stream ends or comes back.
+    /// Whether the find bar stays on screen: it outlives a reconnect, which would otherwise drop its query.
+    var hasTerminalFindTarget: Bool { backendKind == .core && selectedPaneID != nil }
+
     var findsInTerminal: Bool { backendKind == .core && presentationEstablished && selectedPaneID != nil }
 
     /// Searches the selected pane's terminal and shows the next match, older or newer. It runs
     /// off the main thread, since a long scrollback takes a while.
     func findInTerminal(_ query: String, older: Bool) async -> TerminalFindResult? {
-        guard findsInTerminal, let stream = surfaceStream, let paneID = selectedPaneID else { return nil }
+        guard findsInTerminal, let paneID = selectedPaneID else { return nil }
+        return await findInTerminal(query, in: paneID, older: older, restart: false)
+    }
+
+    /// Runs the search again where it was, on a pane whose stream was replaced; nothing if the bar ended
+    /// the search or moved to another pane since.
+    func restartTerminalFind(paneID: String, query: String) async {
+        guard findsInTerminal, selectedPaneID == paneID else { return }
+        _ = await findInTerminal(query, in: paneID, older: true, restart: true)
+    }
+
+    /// How many lines the selected pane's search reaches, for the bar's note.
+    func terminalSearchedLines() -> Int? {
+        guard let paneID = selectedPaneID else { return nil }
+        return surfaceStream?.searchedLines(in: paneID)
+    }
+
+    /// Where the selected pane's search stands, for the bar's label.
+    func terminalFindStatus() -> TerminalFindStatus? {
+        guard let paneID = selectedPaneID else { return nil }
+        return surfaceStream?.findStatus(in: paneID)
+    }
+
+    private func findInTerminal(_ query: String, in paneID: String, older: Bool, restart: Bool) async -> TerminalFindResult? {
+        guard let stream = surfaceStream else { return nil }
         terminalFinds &+= 1
         let (request, ended) = (terminalFinds, terminalFindsEnded)
-        let result = await BlockingWork.run(priority: .userInitiated) { stream.find(query, in: paneID, older: older, request: UInt64(request)) }
+        let result = await BlockingWork.run(priority: .userInitiated) {
+            restart ? stream.restartFind(query, in: paneID, request: UInt64(request))
+                : stream.find(query, in: paneID, older: older, request: UInt64(request))
+        }
         guard terminalFinds == request else { return nil }
         // The search ended while this find was queued: it may have begun after `endFind`, so
         // its highlight and scroll go again.
@@ -1963,6 +2058,19 @@ final class HerdrStore: ObservableObject {
     func endTerminalFind() {
         terminalFindsEnded &+= 1
         surfaceStream?.endFind()
+    }
+
+    /// A new find opened on the selected pane: the pane may be attached again with a deeper history so older output can be
+    /// found (#483). Only for a local core: replaying up to 5 MB over SSH is not measured, so a pane of a machine keeps its
+    /// reach and the bar says so ("Searched the last N lines").
+    func widenTerminalFindHistory() {
+        guard machine == nil, let paneID = selectedPaneID else { return }
+        surfaceStream?.widenHistory(in: paneID)
+    }
+
+    /// The bar closed.
+    func cancelTerminalFindWidening() {
+        surfaceStream?.cancelWidening()
     }
 
     func selectedTerminalText(in paneID: String, generation: UInt64,
@@ -2129,8 +2237,7 @@ final class HerdrStore: ObservableObject {
             selectedWorkspaceID = snapshot.focusedWorkspaceID ?? snapshot.workspaces.first?.workspaceID
         }
         if !snapshot.tabs.contains(where: { $0.tabID == selectedTabID && $0.workspaceID == selectedWorkspaceID }) {
-            selectedTabID = snapshot.workspaces.first { $0.workspaceID == selectedWorkspaceID }?.activeTabID
-                ?? snapshot.tabs.first { $0.workspaceID == selectedWorkspaceID }?.tabID
+            selectedTabID = selectedWorkspaceID.flatMap { tabToShow(inSpace: $0) }
         }
         if !snapshot.panes.contains(where: { $0.paneID == selectedPaneID && $0.tabID == selectedTabID }) {
             selectedPaneID = preferredPane(in: selectedTabID)
@@ -2158,5 +2265,34 @@ private extension SessionCommand {
         case .moveTab: "move the tab"
         case .reloadConfig: "reload the configuration"
         }
+    }
+}
+
+/// Where a review note is pasted (`ReviewNoteDelivery`): only through the live surface
+/// connection, and only in the call that writes it. This never uses the JSON `pane.send_input`
+/// queue that `sendPaste` falls back to, which types the text and brackets nothing, and it never
+/// holds a paste for later.
+extension HerdrStore: ReviewNoteDestination {
+    var knowsBracketedMode: Bool { backendKind == .core }
+
+    var hasTypedInputWaiting: Bool { !pendingInput.isEmpty || inputTask != nil }
+
+    func show(workspaceID: String, tabID: String, paneID: String) {
+        select(workspaceID: workspaceID, tabID: tabID, paneID: paneID)
+    }
+
+    func surfaceShows(paneID: String) -> Bool {
+        guard presentationActive, presentationEstablished, let surface, surface.paneIDs.contains(paneID),
+              snapshot?.panes.first(where: { $0.paneID == paneID })?.tabID == selectedTabID,
+              let stream = surfaceStream else { return false }
+        return backendKind == .core || stream.isReady
+    }
+
+    func pasteNow(_ text: String, to paneID: String, bracketedOnly: Bool) -> TerminalPasteOutcome {
+        guard presentationActive, isConnected, !popupBlocksPaneInput, let stream = surfaceStream, stream.isReady,
+              !hasTypedInputWaiting else { return .notReady }
+        let outcome = stream.pasteNow(text, to: paneID, bracketedOnly: bracketedOnly)
+        if outcome == .sent, backendKind == .tui { surfaceFeed.expectAnswer() }
+        return outcome
     }
 }

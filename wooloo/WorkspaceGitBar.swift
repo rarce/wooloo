@@ -17,6 +17,10 @@ struct WorkspaceGitBar: View {
     let onError: (_ title: String, _ message: String) -> Void
     /// The Herdr Spaces of this Mac, to tell which worktrees already have one.
     var spaces: [WoolooSpace] = []
+    /// What the Changes list holds, and the way into the review of this worktree (issue #415); no closure, no button.
+    var changeCount = 0
+    var canOpenReview = false
+    var onOpenReview: (() -> Void)?
 
     /// Injectable so tests can wait for its load.
     @StateObject var model = WorkspaceGitBarModel()
@@ -62,13 +66,30 @@ struct WorkspaceGitBar: View {
         }
     }
 
+    private func statusContent(_ status: WorkspaceBranchStatus, reviewLabel: Bool, syncTitle: Bool) -> some View {
+        HStack(spacing: 4) {
+            worktreeMenu
+            branchPicker(status)
+            Spacer(minLength: 6)
+            if let onOpenReview {
+                ReviewEntryButton(availability: ReviewEntry.availability(hasGit: true, changeCount: changeCount, canOpen: canOpenReview),
+                                  showsLabel: reviewLabel, action: onOpenReview)
+            }
+            syncButton(status, showsTitle: syncTitle)
+        }
+    }
+
     private var statusRow: some View {
         HStack(spacing: 4) {
             if let status = model.status {
-                worktreeMenu
-                branchPicker(status)
-                Spacer(minLength: 6)
-                syncButton(status)
+                // What gives up room before the branch name gives up any of its own, in this order: the Review
+                // button's label, then the sync button's title. The first row that fits at its ideal width wins;
+                // the last one truncates (the name, in the middle).
+                ViewThatFits(in: .horizontal) {
+                    statusContent(status, reviewLabel: true, syncTitle: true)
+                    statusContent(status, reviewLabel: false, syncTitle: true)
+                    statusContent(status, reviewLabel: false, syncTitle: false)
+                }
             } else if let error = model.loadError {
                 loadFailure(error)
             } else {
@@ -312,11 +333,11 @@ struct WorkspaceGitBar: View {
         model.perform(action, finished: finished(action.failureTitle))
     }
 
-    private func syncButton(_ status: WorkspaceBranchStatus) -> some View {
+    private func syncButton(_ status: WorkspaceBranchStatus, showsTitle: Bool = true) -> some View {
         let plan = WorkspaceSyncPlan(status: status)
         let action = plan.primaryAction
         let tracks = plan.tracksUpstream
-        return splitButton(title: running ?? plan.primaryTitle, icon: action.icon,
+        return splitButton(title: running ?? plan.primaryTitle, icon: action.icon, showsTitle: showsTitle,
                            enabled: plan.hasRemote, help: plan.primaryHelp,
                            action: { perform(action) }) {
             Button(WorkspaceGitSync.fetch.title, systemImage: WorkspaceGitSync.fetch.icon) { perform(.fetch) }
@@ -338,7 +359,7 @@ struct WorkspaceGitBar: View {
     }
 
     /// A primary action with a chevron menu of related actions, drawn as one bordered control.
-    private func splitButton<MenuContent: View>(title: String, icon: String?, enabled: Bool, help: String,
+    private func splitButton<MenuContent: View>(title: String, icon: String?, showsTitle: Bool = true, enabled: Bool, help: String,
                                                 action: @escaping () -> Void,
                                                 @ViewBuilder menu: () -> MenuContent) -> some View {
         HStack(spacing: 0) {
@@ -349,7 +370,7 @@ struct WorkspaceGitBar: View {
                     } else if let icon {
                         Image(systemName: icon).font(.system(size: typography.caption, weight: .semibold))
                     }
-                    Text(title).lineLimit(1)
+                    if showsTitle || icon == nil { Text(title).lineLimit(1) }
                 }
                 .font(.system(size: typography.secondary))
                 .padding(.horizontal, 6)
@@ -359,6 +380,7 @@ struct WorkspaceGitBar: View {
             .buttonStyle(.plain)
             .disabled(!enabled)
             .help(help)
+            .accessibilityLabel(title)
             .accessibilityHint(help)
 
             Rectangle()

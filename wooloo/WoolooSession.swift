@@ -59,6 +59,10 @@ enum AgentState: Hashable, Sendable {
     /// Whether a person is needed: the states that raise an attention alert.
     var needsAttention: Bool { self == .blocked || self == .error }
 
+    /// Whether the agent is asking the person something: the one rule behind the Space's bell, the sidebar's "Needs you" group
+    /// and the next-waiting key (#497). An error is urgent (it has its own dot) but is not a question, so it is not counted.
+    var needsYou: Bool { self == .blocked }
+
     /// The state in words, for VoiceOver where only its mark is drawn.
     var spokenName: String {
         switch self {
@@ -165,28 +169,28 @@ struct WoolooAgent: Hashable, Identifiable, Sendable {
     var id: String { paneID }
 }
 
-/// The agents list as the sidebar shows it: agents waiting on a person (blocked, Herdr's highest
-/// attention) first, under "Needs you", then finished agents nobody has looked at yet (done),
-/// under "Ready to review", then the rest. Each group keeps the order it was given (pins first,
-/// then the backend's or the Herdr view's order); filters have already applied.
+/// The agents list as the sidebar shows it (#500): one list, in the order it was given (pins first, then the order of the
+/// tabs, or the Herdr view's own sort); filters have already applied. An agent's state never moves its row, so there are
+/// no sections: `needsYou` and `readyToReview` are the blocked and the finished agents of that one list, in its order,
+/// for the counters and the keys.
 struct AgentListGroups: Equatable {
+    let all: [WoolooAgent]
     let needsYou: [WoolooAgent]
     let readyToReview: [WoolooAgent]
-    let others: [WoolooAgent]
 
     init(_ agents: [WoolooAgent]) {
-        needsYou = agents.filter { $0.state == .blocked }
+        all = agents
+        needsYou = agents.filter { $0.state.needsYou }
         readyToReview = agents.filter { $0.state == .done }
-        others = agents.filter { $0.state != .blocked && $0.state != .done }
     }
 
-    var isEmpty: Bool { needsYou.isEmpty && readyToReview.isEmpty && others.isEmpty }
+    var isEmpty: Bool { all.isEmpty }
 
-    /// The waiting agent after the pane `current` in "Needs you" order, wrapping around; the
-    /// first one when `current` is not waiting. Nil when no agent waits.
+    /// The waiting agent after the pane `current` in list order, wrapping around; the first one when `current` is not
+    /// waiting. Nil when no agent waits.
     func nextWaiting(after current: String?) -> WoolooAgent? { Self.next(in: needsYou, after: current) }
 
-    /// The same for finished agents, in "Ready to review" order.
+    /// The same for finished agents.
     func nextFinished(after current: String?) -> WoolooAgent? { Self.next(in: readyToReview, after: current) }
 
     private static func next(in agents: [WoolooAgent], after current: String?) -> WoolooAgent? {

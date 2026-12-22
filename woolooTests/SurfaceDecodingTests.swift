@@ -426,7 +426,7 @@ final class TerminalLinkTests: XCTestCase {
         XCTAssertNil(links.exists(TerminalFileReference(path: "a.txt"), paneID: "p") { answered += 1 })
         XCTAssertNil(links.exists(TerminalFileReference(path: "b.txt"), paneID: "p") { answered += 1 })
         XCTAssertNil(links.exists(TerminalFileReference(path: "missing.txt"), paneID: "p") { answered += 1 })
-        for _ in 0..<200 where answered < 2 { try? await Task.sleep(nanoseconds: 5_000_000) }
+        await waitUntil("two answers") { answered >= 2 }
         let paths = await checked.paths
         XCTAssertEqual(paths, ["a.txt", "missing.txt"], "Only the newest waiting path follows the running one")
         XCTAssertEqual(links.known(TerminalFileReference(path: "a.txt"), paneID: "p"), true)
@@ -445,7 +445,7 @@ final class TerminalLinkTests: XCTestCase {
         links.check = { _, _ in path }
         var answered = false
         _ = links.exists(file, paneID: "p") { answered = true }
-        for _ in 0..<200 where !answered { try await Task.sleep(nanoseconds: 5_000_000) }
+        await waitUntil("the answer") { answered }
         XCTAssertTrue(answered)
         time = time.addingTimeInterval(4)
         links.check = { _, _ in throw CancellationError() }
@@ -476,15 +476,13 @@ final class TerminalLinkTests: XCTestCase {
         _ = links.exists(file, paneID: "p") {}
         XCTAssertTrue(links.open(file, paneID: "p") { opened = $0 })
         XCTAssertNil(opened)
-        for _ in 0..<200 where opened == nil { try await Task.sleep(nanoseconds: 5_000_000) }
+        await waitUntil("the path opens") { opened != nil }
         XCTAssertEqual(opened, path)
         let paths = await checked.paths
         XCTAssertEqual(paths, ["a.txt"])
         let word = TerminalFileReference(path: "Node.js")
         XCTAssertTrue(links.open(word, paneID: "p") { _ in XCTFail("Missing paths must not open") })
-        for _ in 0..<200 where links.known(word, paneID: "p") == nil {
-            try await Task.sleep(nanoseconds: 5_000_000)
-        }
+        await waitUntil("the missing path is known") { links.known(word, paneID: "p") != nil }
         XCTAssertEqual(links.known(word, paneID: "p"), false)
         XCTAssertFalse(links.open(word, paneID: "p") { _ in XCTFail("Missing paths must not open") })
     }

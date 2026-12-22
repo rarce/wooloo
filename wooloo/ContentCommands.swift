@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// What the Rename alert renames.
@@ -88,6 +89,9 @@ final class ContentWindowModel: ObservableObject {
     @Published var showsFilesSidebar = true
     @Published var showsSessionPicker = false
     @Published var showsSettings = false
+    /// The in-app help for the editor and Review, and the topic it opens at (#482).
+    @Published var showsEditorHelp = false
+    var editorHelpTopic = EditorHelp.Topic.changedOnDisk
     @Published var settingsShowShortcuts = false
     @Published var settingsShowRemoteAccess = false
     /// The Settings page last open in this window, to reopen on it: not saved anywhere, and not
@@ -98,6 +102,9 @@ final class ContentWindowModel: ObservableObject {
     @Published var pendingCloseDocumentID: String?
     /// The untitled document the Save As sheet asks a path for.
     @Published var saveAsDocumentID: String?
+    /// A sheet of the window other than the editor help is shown: SwiftUI shows one at a time, so the help is not offered
+    /// then. One answer for the availability and for the command itself, so the two cannot diverge (#482).
+    var showsOtherSheet: Bool { showsSettings || showsSessionPicker || saveAsDocumentID != nil }
     /// Bumped to reload the explorer and repository views.
     @Published var fileRefreshVersion = 0
     @Published var showsSearchTab = false
@@ -105,6 +112,8 @@ final class ContentWindowModel: ObservableObject {
     @Published var showsTerminalFind = false
     /// The terminal that had the keyboard when the find bar opened, which gets it back on close.
     let terminalFindReturnFocus = TerminalFindBar.WeakView()
+    /// What each pane's find bar last searched, per connection, pruned when a connection's panes change.
+    let terminalFindQueries = TerminalFindQueries()
     weak var commandStore: HerdrStore?
     var renameConnection: HerdrActionConnection?
     var closeConnection: HerdrActionConnection?
@@ -143,6 +152,18 @@ final class ContentWindowModel: ObservableObject {
     let symbols = EditorSymbolTarget()
     /// The explorer's Files and Changes trees, for their file commands from the palette.
     let explorer = ExplorerCommandTarget()
+    /// The review view shown, for the Review menu and the palette.
+    let review = ReviewCommandTarget()
+    /// The review tabs' sessions.
+    let reviews = ReviewSessions()
+    /// What ⌥⌘V's walk in the editor says, for this window only (#481 N11).
+    let walkStatus = EditorWalkStatus()
+    /// Worktrees to choose from for Review Worktree…, while the choice is asked.
+    @Published var reviewChoices: [ReviewWorktreeEntry]?
+    /// Bumped when the review view's answers to "which commands apply" may have changed (its table gained or lost
+    /// the keyboard, its selection moved): `availability` is read from the window each time `ContentView` builds
+    /// its commands, so a change that only the review sees must make the window build them again.
+    @Published private(set) var reviewRevision = 0
     /// A tab dragged in the tab bar; only the tabs observe it, so hovering redraws only them.
     let tabDrag = TabDragModel()
     let spaceDrag = SpaceDragModel()
@@ -159,6 +180,7 @@ final class ContentWindowModel: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         quickOpen = QuickOpenModel(defaults: defaults)
         commandPalette = CommandPaletteModel(defaults: defaults)
+        review.onChange = { [weak self] in self?.reviewRevision &+= 1 }
     }
 }
 
@@ -220,16 +242,21 @@ struct ContentCommands {
     var availability: WoolooCommandAvailability {
         let document = focusedDocumentID.flatMap(documents.document)
         let hasFileDocument = document.map { $0.kind == .file && !$0.isImage && !$0.isLoading && ($0.version != nil || $0.isUntitled) } ?? false
+        let hasDiffDocument = document.map { $0.kind == .change || $0.kind == .commit } ?? false
         let showsSource = document.map {
             $0.isEditable && (!$0.supportsPreview || $0.markdownMode != .preview)
         } ?? false
-        return WoolooCommandAvailability(isConnected: herdr.isConnected, hasSpace: herdr.selectedWorkspace != nil,
+        var availability = WoolooCommandAvailability(isConnected: herdr.isConnected, hasSpace: herdr.selectedWorkspace != nil,
                                          tabCount: herdr.selectedTabs.count, hasPane: herdr.selectedPaneID != nil && herdr.surfaceLayout?.popupTerminalID == nil,
-                                         hasFiles: explorerLocation != nil && acceptsFileAction(at: explorerLocation), hasFileDocument: hasFileDocument,
+                                         hasFiles: explorerLocation != nil && acceptsFileAction(at: explorerLocation), hasFileDocument: hasFileDocument, hasDiffDocument: hasDiffDocument,
                                          hasReadOnlyDocument: document?.isReadOnly ?? false,
                                          showsSource: showsSource,
+                                         editorActions: Set(EditorCommand.allCases.filter(\.editorDecides)
+                                             .filter(window.editor.isAvailable).map(\.rawValue)),
                                          explorerActions: Set(ExplorerFileCommand.paletteCommands
                                              .filter(window.explorer.isAvailable).map(\.paletteAction)),
+                                         reviewActions: Set(ReviewCommand.allCases.filter(window.review.isAvailable).map(\.rawValue)),
+                                         titles: reviewTitles,
                                          canCheckForUpdates: effects.canCheckForUpdates(),
                                          findsInTerminal: herdr.findsInTerminal && focusedDocumentID == nil,
                                          hasWaitingAgent: !waitingAgents.needsYou.isEmpty,
@@ -239,6 +266,10 @@ struct ContentCommands {
                                          layoutLocked: herdr.layoutLocked,
                                          hasFocusedDocument: focusedDocumentID != nil,
                                          hasCrew: hasCrew)
+        // Somewhere to open a review: the selected Space's files, which are a Git worktree or say why not.
+        availability.canOpenReview = canOpenReview
+        availability.hasOtherSheet = window.showsOtherSheet
+        return availability
     }
 
     /// Every agent of this connection, whatever the sidebar's filters show: a request elsewhere
@@ -246,6 +277,10 @@ struct ContentCommands {
     private var waitingAgents: AgentListGroups {
         AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: false, followHerdrView: false))
     }
+
+    /// Somewhere to open a review: the selected Space's files, as this window's commands see them now. The menu, the
+    /// palette and the Review buttons of the Changes header and the Git bar all read this one answer (#415).
+    var canOpenReview: Bool { explorerLocation != nil && acceptsFileAction(at: explorerLocation) }
 
     private func acceptsFileAction(at location: WorkspaceFileLocation?) -> Bool {
         guard let workspaceContext else { return true }
@@ -270,6 +305,14 @@ struct ContentCommands {
         perform(command)
     }
 
+    /// Opens the in-app help for the editor and Review, at a topic (the first one from the Help menu).
+    func showEditorHelp(_ topic: EditorHelp.Topic = .changedOnDisk) {
+        // One sheet at a time: with Settings or Connections shown the flag would stay set and the help appear when they close.
+        guard !window.showsOtherSheet else { return }
+        window.editorHelpTopic = topic
+        window.showsEditorHelp = true
+    }
+
     func perform(_ command: HerdrCommand) {
         // A herdr-core layout wooloo can't read stays as it is, whatever asked: a menu, the
         // palette, a Herdr key binding, or ⌘W's fall-through to the terminal tab.
@@ -289,6 +332,7 @@ struct ContentCommands {
             window.settingsShowShortcuts = true
             window.settingsShowRemoteAccess = false
             window.showsSettings = true
+        case .editorHelp: showEditorHelp()
         case .settings:
             window.settingsShowShortcuts = false
             window.settingsShowRemoteAccess = false
@@ -407,21 +451,42 @@ struct ContentCommands {
                                          symbolSource: current.map { QuickOpenModel.SymbolSource(document: $0) }, query: "#")
             }
         case .editor(let command):
-            guard WoolooCommandItem.named(command.rawValue)?.isAvailable(availability) == true else { return }
+            // From the palette, what applied when it opened: its own field has the keyboard now, and Go Back applies only while
+            // the editor has it (#453).
+            var applicable: WoolooCommandAvailability = availability
+            if window.commandPalette.isRunningSelection, let opened = window.commandPalette.openedWith { applicable = opened }
+            guard WoolooCommandItem.named(command.rawValue)?.isAvailable(applicable) == true else { return }
+            // One path for the key, the menu and the palette: a diff tab is not searched, and says where to search.
+            if command.isFind, let id = focusedDocumentID, let document = documents.document(id),
+               document.kind == .change || document.kind == .commit {
+                documents.showFindNotice(id)
+                return
+            }
             window.editor.perform(command)
         // Listed only while the tree had focus; the explorer checks its selection again.
         case .explorer(let command):
             window.explorer.perform(command)
+        // Offered only while a review view is shown and says the command applies.
+        case .review(let command):
+            // From the palette, what applied when it opened: the palette's own field has the keyboard now.
+            let applicable = window.commandPalette.isRunningSelection ? window.commandPalette.openedWith ?? availability : availability
+            guard WoolooCommandItem.named(command.rawValue)?.isAvailable(applicable) == true else { return }
+            // These two open a review, so they work with none shown.
+            switch command {
+            case .openReviewChanges: openReviewChanges()
+            case .reviewWorktree: chooseReviewWorktree()
+            default: window.review.perform(command)
+            }
         case .commandPalette:
             if window.commandPalette.isPresented {
                 window.commandPalette.move(1)
             } else {
                 window.quickOpen.dismiss()
                 let availability = availability
-                let items = WoolooCommandItem.all.filter { $0.isAvailable(availability) }
+                let items = WoolooCommandItem.all.filter { $0.isAvailable(availability) }.map { $0.titled(availability.titles[$0.action]) }
                 let bindings = Dictionary(items.compactMap { item in bindingLabel(item.action).map { (item.action, $0) } },
                                           uniquingKeysWith: { first, _ in first })
-                window.commandPalette.present(items, bindings: bindings)
+                window.commandPalette.present(items, bindings: bindings, availability: availability)
             }
         case .findInTerminal:
             guard herdr.findsInTerminal else { return }
@@ -429,6 +494,8 @@ struct ContentCommands {
             let terminal = effects.releaseTerminalKeyboard()
             if terminal != nil || !window.showsTerminalFind { window.terminalFindReturnFocus.view = terminal }
             window.showsTerminalFind = true
+            // A new find (⌘F again with the bar open counts too): the pane may be attached with a deeper history (#483).
+            herdr.widenTerminalFindHistory()
             if let field = window.terminalFindReturnFocus.field { field.window?.makeFirstResponder(field) }
         case .crew(let command):
             guard herdr.isConnected, hasCrew else {
@@ -487,7 +554,11 @@ struct ContentCommands {
         guard let item = palette.selectedMatch?.item else { return }
         palette.dismiss()
         palette.record(item.action)
+        palette.isRunningSelection = true
         perform(item.action)
+        palette.isRunningSelection = false
+        // A review command leaves the keyboard in the review's table, whatever the command did.
+        if ReviewCommand(action: item.action)?.needsTableKeyboard == true { window.review.restoreFocus?() }
     }
 
     /// Opens Go to File's selected file, at the line and column typed after its name, or creates
@@ -576,6 +647,7 @@ struct ContentCommands {
 
     func closeSearch() {
         window.showsSearchTab = false
+        documents.forgetSearchTab()
         closePanel(.search)
         if documents.activeID == WorkspaceSearchModel.tabID { documents.activeID = nil }
     }
@@ -593,6 +665,27 @@ struct ContentCommands {
             window.saveAsDocumentID = id
         } else {
             documents.save(id) { [window] in window.fileRefreshVersion += 1 }
+        }
+    }
+
+    /// The titles the shown review or editor gives its review commands now ("Save and Add Note…").
+    private var reviewTitles: [String: String] {
+        var titles: [String: String] = [:]
+        for command in ReviewCommand.allCases {
+            if let title = window.review.title(for: command) { titles[command.rawValue] = title }
+        }
+        return titles
+    }
+
+    /// Saves a document and runs `then` only once the file was written: a save that asks first or fails never does.
+    /// Save and Add Note (#481 N13).
+    /// Returns whether the save started, so a caller that waits for `then` can say why nothing happens.
+    /// `then` gets the document as the save left it, found again by its id: a tab closed in the meantime moves the indices.
+    func saveDocument(_ id: String, then: @escaping (WorkspaceDocument) -> Void) -> Bool {
+        guard let document = documents.document(id), !document.isUntitled else { return false }
+        return documents.save(id) { [window, documents] in
+            window.fileRefreshVersion += 1
+            if let saved = documents.document(id) { then(saved) }
         }
     }
 
@@ -627,7 +720,222 @@ struct ContentCommands {
 
     /// Closes a document, or asks first when it has unsaved edits.
     func closeDocument(_ id: String, force: Bool = false) {
-        if !documents.close(id, force: force) { window.pendingCloseDocumentID = id }
+        let review = documents.document(id).flatMap { $0.kind == .review ? $0.location : nil }
+        if !documents.close(id, force: force) { window.pendingCloseDocumentID = id } else if let review { window.reviews.close(review) }
+    }
+
+    // MARK: Review
+
+    /// The panes of the selected Space, with their agents, for the worktree picker's labels and states.
+    var reviewPanes: [ReviewWorktrees.Pane] {
+        (herdr.session?.panes ?? []).filter { $0.spaceID == herdr.selectedWorkspaceID }.map { pane in
+            let agent = herdr.session?.agents.first { $0.paneID == pane.id }
+            return ReviewWorktrees.Pane(cwd: pane.cwd, agent: agent?.name, agentStatus: agent?.statusLabel ?? pane.state.map { "\($0)" })
+        }
+    }
+
+    /// The focused pane's directory, whose worktree a plain Open Review Changes opens.
+    private var focusedPaneDirectory: String? {
+        herdr.selectedPaneID.flatMap { id in herdr.session?.panes.first { $0.id == id }?.cwd }
+    }
+
+    /// Opens, or shows, the review of the worktree of the focused pane when it is one of the Space's, else of the
+    /// Space's own checkout.
+    func openReviewChanges() {
+        guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
+        let (panes, focused) = (reviewPanes, focusedPaneDirectory)
+        Task { @MainActor in
+            let found = await Self.reviewWorktreeEntries(at: space, panes: panes, focusedDirectory: focused)
+            openReview(root: found.focused ?? space.root)
+        }
+    }
+
+    /// Opens, or shows, the review of the worktree at `root`, a tab per worktree.
+    /// `showingNotes` also shows its notes tray, whether the review was open or opens now (#448).
+    func openReview(root: String, revealing target: (path: String, line: Int)? = nil, showingNotes: Bool = false) {
+        guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
+        let location = reviewLocation(root: root, in: space)
+        documents.open(.review, path: ".", at: location, focus: true)
+        if let target { reviewSession(for: location, in: space).requestReveal(path: target.path, line: target.line) }
+        if showingNotes { reviewSession(for: location, in: space).showsNotesOnAppear = true }
+    }
+
+    /// Opens, or shows, the review of the worktree of a file the editor has open, at a 1-based line of that file (#452). The
+    /// root and the path are the worktree helper's, so the tab is the one `openReview(root:)` gives the worktree; a change
+    /// that is only staged enters the Staged scope, which lists it, instead of Review's default.
+    func openReview(from worktree: EditorWorktree.Resolved, line: Int, scope: ReviewScope) {
+        if scope == .staged {
+            openReview(root: worktree.root, entering: ReviewEntry.Target(path: worktree.path, stagedOnly: true), line: line)
+        } else {
+            openReview(root: worktree.root, revealing: (worktree.path, line))
+        }
+    }
+
+    /// Opens, or shows, the review of `root` from where changes are listed (the Changes tab's button, its rows, the Git
+    /// bar), at the file a person opened when there is one: in the scope that holds it, with the file at the top (#415).
+    func openReview(root: String, entering target: ReviewEntry.Target?, line: Int = 0) {
+        guard let target else { return openReview(root: root) }
+        guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
+        let location = reviewLocation(root: root, in: space)
+        documents.open(.review, path: ".", at: location, focus: true)
+        let session = reviewSession(for: location, in: space)
+        session.enter(revealing: target.path, line: line, in: ReviewEntry.scope(for: target, current: session.scope))
+    }
+
+    /// The review session of a worktree, as the review tab asks for it: the Space's root only when the Space is local, which
+    /// the crew's base branch is read from. One place, so the tab and the editor never build two (#481).
+    func reviewSession(for location: WorkspaceFileLocation, in space: WorkspaceFileLocation?) -> ReviewSession {
+        window.reviews.session(for: location, spaceRoot: space?.isLocal == true ? space?.root : nil)
+    }
+
+    /// The session of the worktree at `root`, ready to send notes: it has the send context of the review's worktree location
+    /// (`reviewNoteContext(for:)`), not the Space's, which in a listed worktree would name the Space's agent (#481 N12). A
+    /// review tab on screen sets the same context; setting it again is harmless and a session with none is no use to a send.
+    func reviewNoteSession(root: String) -> ReviewSession? {
+        guard let space = explorerLocation, acceptsFileAction(at: space) else { return nil }
+        let location = reviewLocation(root: root, in: space)
+        let session = reviewSession(for: location, in: space)
+        let context = reviewNoteContext(for: location)
+        if session.noteContext?.identity != context.identity { session.noteContext = context }
+        return session
+    }
+
+    func reviewLocation(root: String, in space: WorkspaceFileLocation) -> WorkspaceFileLocation {
+        WorkspaceFileLocation(machine: space.machine, session: space.session, workspaceID: space.workspaceID,
+                              workspaceLabel: space.workspaceLabel, root: ReviewWorktrees.normalized(root),
+                              backend: space.backend)
+    }
+
+    /// ⌥⌘V's next file: the listed `path` of the worktree at `root`, in an editor tab at its first change (#481 N11).
+    func openNextReviewFile(_ path: String, root: String) {
+        guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
+        openReviewFile(path, atFirstChange: true, in: reviewLocation(root: root, in: space))
+    }
+
+    /// Opens a file of a reviewed worktree in an editor tab. `path` is the review's: relative to the repository's top
+    /// level, which a Space in a folder of its repository is not (`ReviewRepositoryPaths.opening`).
+    func openReviewFile(_ path: String, line: Int? = nil, atFirstChange: Bool = false, in worktree: WorkspaceFileLocation) {
+        guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
+        let repository = window.reviews.repository(for: worktree)
+        let opened = repository?.opening(path, in: worktree) ?? (location: worktree, path: path)
+        // A file outside the Review's folder is a tab at the top level that still belongs to this Review (#489).
+        let reviewRoot = repository?.reviewRoot(for: path, in: worktree)
+        // The line is the saved file's. A tab with unsaved edits shows the line where a note's mark is: the saved
+        // line moved onto the buffer (a line the edits removed stays as it was, as nothing better is known).
+        var target = line
+        let id = WorkspaceDocument(space: documents.space, location: opened.location, path: opened.path, kind: .file,
+                                   reviewRoot: reviewRoot).id
+        if let line, let open = documents.documents.first(where: { $0.id == id }), open.isDirty {
+            target = EditorNoteProjection.line(line, saved: open.savedText, buffer: open.text) ?? line
+        }
+        documents.open(.file, path: opened.path, at: opened.location, reveal: target.map { WorkspaceDocumentReveal(line: $0, range: nil) },
+                       focus: true, reviewRoot: reviewRoot)
+        if atFirstChange, let index = documents.documents.firstIndex(where: { $0.id == id }) {
+            documents.documents[index].revealsFirstChangeUntil = Date().addingTimeInterval(EditorFirstChange.window)
+        }
+    }
+
+    /// What a review's notes need from this window: who the send would go to, and the paste that shows the terminal
+    /// first, because a note is pasted only into a pane that is shown (`ReviewNoteDelivery`).
+    func reviewNoteContext(for location: WorkspaceFileLocation) -> ReviewNoteSendContext {
+        let (space, panes, herdr) = (explorerLocation, reviewPanes, herdr)
+        return ReviewNoteSendContext(
+            identity: "\(ObjectIdentifier(herdr).hashValue)|\(herdr.contextID)|\(location.workspaceID)",
+            read: { await Self.reviewNoteReading(of: location, space: space, panes: panes, herdr: herdr) },
+            deliver: { message, paneID in
+                showTerminal()
+                return await ReviewNoteDelivery.deliver(message, to: paneID, in: herdr, copy: { effects.copy($0) })
+            },
+            copy: { effects.copy($0) },
+            refreshLive: { inputs in
+                var next = inputs
+                next.snapshot = herdr.snapshot
+                next.focusHistory = herdr.paneFocusHistory[location.workspaceID] ?? []
+                return next
+            },
+            changes: herdr.objectWillChange.debounce(for: .milliseconds(500), scheduler: RunLoop.main)
+                .map { _ in () }.eraseToAnyPublisher())
+    }
+
+    /// The worktree's label and the inputs of the target rules, read now: the snapshot, the Space's other
+    /// worktrees, and on a local herdr-core session the crew's roles and its own list of live role terminals.
+    private static func reviewNoteReading(of location: WorkspaceFileLocation, space: WorkspaceFileLocation?,
+                                          panes: [ReviewWorktrees.Pane], herdr: HerdrStore) async -> ReviewNoteSendContext.Reading {
+        let worktree = ReviewWorktrees.normalized(location.root)
+        var entries: [ReviewWorktreeEntry] = []
+        if let space { entries = await reviewWorktreeEntries(at: space, panes: panes, focusedDirectory: nil).entries }
+        let entry = entries.first { ReviewWorktrees.normalized($0.path) == worktree }
+        let label = [entry?.label ?? (worktree as NSString).lastPathComponent, entry?.branch]
+            .compactMap { $0 }.joined(separator: " · ")
+        guard let snapshot = herdr.snapshot else { return .init(inputs: nil, label: label) }
+        var inputs = ReviewNoteTargets.Inputs(snapshot: snapshot, workspaceID: location.workspaceID, worktree: worktree)
+        inputs.otherRoots = entries.map { ReviewWorktrees.normalized($0.path) }.filter { $0 != worktree }
+        inputs.focusHistory = herdr.paneFocusHistory[location.workspaceID] ?? []
+        if let space, space.isLocal, herdr.machine == nil, herdr.backendKind == .core, let backend = herdr.backend as? CoreSessionBackend {
+            inputs.roles = (try? await WorkspaceFiles.blocking(at: space, priority: .userInitiated) { () -> [(name: String, path: String)] in
+                guard case .success(let manifest)? = try? CrewManifest.readBlocking(root: space.root) else { return [] }
+                return manifest.roles.compactMap { role in manifest.worktreePath(role.name).map { (name: role.name, path: $0) } }
+            }) ?? []
+            // The crew's own record of where each role runs: a role's terminal carries `crew.tab`, and its address
+            // is the pane. A name Herdr shows for an agent is not that record.
+            if !inputs.roles.isEmpty {
+                inputs.terminals = ((try? await BlockingWork.run {
+                    try backend.connectedCrewSession().call("terminal.list", [:], as: CoreListResult.self).terminals
+                }) ?? []).compactMap { terminal in
+                    guard terminal.state == "live", !terminal.address.contains("/"), let role = terminal.labels["crew.tab"] else { return nil }
+                    return ReviewNoteTargets.Terminal(address: terminal.address, role: role)
+                }
+            }
+        }
+        return .init(inputs: inputs, label: label)
+    }
+
+    /// Lists the Space's worktrees (its checkout, a crew role's, one a pane is in) and opens the one chosen; the
+    /// only one opens at once.
+    func chooseReviewWorktree() {
+        guard let space = explorerLocation, acceptsFileAction(at: space) else { return }
+        let panes = reviewPanes
+        Task { @MainActor in
+            let entries = await Self.reviewWorktreeEntries(at: space, panes: panes, focusedDirectory: nil).entries
+            if entries.count <= 1 { openReview(root: entries.first?.path ?? space.root) } else { window.reviewChoices = entries }
+        }
+    }
+
+    /// The worktrees the review offers, and which of them holds `focusedDirectory`. Local paths are compared after
+    /// `realpath`, so `/tmp` and `/private/tmp` are one place; each entry keeps the spelling the Space gave it.
+    static func reviewWorktreeEntries(at space: WorkspaceFileLocation, panes: [ReviewWorktrees.Pane], focusedDirectory: String?)
+        async -> (entries: [ReviewWorktreeEntry], focused: String?) {
+        (try? await WorkspaceFiles.blocking(at: space, priority: .userInitiated) {
+            let canonical: (String) -> String = { path in
+                ReviewWorktrees.normalized(space.isLocal ? WorkspaceFileWatcher.canonicalPath(path) : path)
+            }
+            var spelling: [String: String] = [:]
+            func register(_ path: String) -> String {
+                let key = canonical(path)
+                if spelling[key] == nil { spelling[key] = ReviewWorktrees.normalized(path) }
+                return key
+            }
+            var inputs = ReviewWorktrees.Inputs(checkout: register(space.root))
+            inputs.panes = panes.map { ReviewWorktrees.Pane(cwd: $0.cwd.map(canonical), agent: $0.agent, agentStatus: $0.agentStatus) }
+            inputs.listed = ((try? WorkspaceFiles.repository(at: space))?.worktrees ?? []).map {
+                .init(path: register($0.path), branch: $0.branch, isBare: $0.isBare, isPrunable: $0.isPrunable)
+            }
+            if space.isLocal, case .success(let manifest)? = try? CrewManifest.readBlocking(root: space.root) {
+                for role in manifest.roles {
+                    if let path = manifest.worktreePath(role.name) { inputs.roles.append((role.name, register(path))) }
+                }
+            }
+            let entries = ReviewWorktrees.entries(inputs)
+            let focus = focusedDirectory.map(canonical)
+            let focused = focus.flatMap { directory in
+                entries.filter { ReviewWorktrees.contains($0.path, directory) }.max { $0.path.count < $1.path.count }
+            }
+            let named = entries.map {
+                ReviewWorktreeEntry(path: spelling[$0.path] ?? $0.path, label: $0.label, branch: $0.branch,
+                                    agentStatus: $0.agentStatus, isCheckout: $0.isCheckout)
+            }
+            return (named, focused.map { spelling[$0.path] ?? $0.path })
+        }) ?? ([], nil)
     }
 
     /// Applies the Rename alert's text. An empty name resets an agent to its detected name, and a

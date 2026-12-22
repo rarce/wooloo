@@ -99,158 +99,6 @@ extension WorkspaceFiles {
         return (tracked.sorted(), untracked.subtracting(tracked).sorted())
     }
 
-    /// Net changes against HEAD, plus text files that Git lists as untracked. Read only when
-    /// Changes is visible so Files and background status refreshes stay lightweight.
-    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func changeLineCounts(at location: WorkspaceFileLocation,
-                                 changes: [WorkspaceFileChange]) throws -> [String: WorkspaceLineCounts] {
-        let limit = 4_000_000
-        let options = ["diff", "--no-ext-diff", "--no-textconv", "--relative", "--ignore-submodules=all", "-M", "--numstat", "-z"]
-        let trackedData: Data
-        do {
-            trackedData = try git(location, options + ["HEAD", "--"], limit: limit)
-        } catch {
-            if (try? git(location, ["rev-parse", "--verify", "HEAD"], limit: 1_000)) != nil { throw error }
-            let emptyTree = String(decoding: try git(location, ["hash-object", "-t", "tree", "/dev/null"], limit: 1_000),
-                                   as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            trackedData = try git(location, options + [emptyTree, "--"], limit: limit)
-        }
-        var counts = parseNumstat(trackedData)
-        // Status can see the rename in the index even if edits in the working tree
-        // make the diff against HEAD report a separate addition and deletion.
-        for change in changes where change.indexStatus == "R" || change.worktreeStatus == "R" {
-            guard let source = change.originalPath, let removed = counts[source],
-                  removed.additions == 0, removed.deletions > 0,
-                  let added = counts[change.path], added.deletions == 0 else { continue }
-            counts.removeValue(forKey: source)
-            counts[change.path] = WorkspaceLineCounts(additions: added.additions, deletions: removed.deletions)
-        }
-
-        // Each no-index diff compares one file with /dev/null. Batch the paths for SSH and
-        // keep each command short enough for the shell and the local process argument limit.
-        let gitCommand = location.isLocal ? localGit.map(quote) ?? "git" : "git"
-        var batches: [GitSection] = []
-        var paths: [String] = []
-        var size = 0
-        func appendBatch() {
-            guard !paths.isEmpty else { return }
-            let script = "set -- " + paths.joined(separator: " ") + "\n" + #"""
-            for path do
-                if [ -L "$path" ] || [ -f "$path" ]; then
-                    \#(gitCommand) diff --no-index --no-ext-diff --no-textconv --numstat -z -- /dev/null "$path" 2>/dev/null
-                fi
-            done
-            exit 0
-            """#
-            batches.append(GitSection([], limit: limit, script: script))
-            paths.removeAll(keepingCapacity: true)
-            size = 0
-        }
-        for change in changes where change.kind == .untracked {
-            let path = change.path
-            guard !path.hasSuffix("/"), (try? validateRelativePath(path)) != nil else { continue }
-            let argument = quote("./" + path)
-            let bytes = argument.utf8.count + 1
-            if size + bytes > 16_000 { appendBatch() }
-            paths.append(argument)
-            size += bytes
-        }
-        appendBatch()
-        if !batches.isEmpty, let results = try? gitBatch(location, batches) {
-            for result in results {
-                guard case .success(let data) = result else { continue }
-                for (path, count) in parseNumstat(data) where path.hasPrefix("./") {
-                    counts[String(path.dropFirst(2))] = count
-                }
-            }
-        }
-        return counts
-    }
-
-    /// A changed file's patches. `.all` compares HEAD with the working tree; `.staged` and
-    /// `.unstaged` are added when the file has both kinds of changes.
-    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func diff(_ path: String, at location: WorkspaceFileLocation) throws -> [WorkspaceDiffScope: String] {
-        let target = try literalPathspec(path)
-        let options = ["--no-ext-diff", "--no-textconv", "--"]
-        func patch(_ args: [String]) throws -> String {
-            String(data: try git(location, ["diff"] + args + options + [target], limit: maximumDiffBytes), encoding: .utf8) ?? ""
-        }
-        let staged = try patch(["--cached"])
-        let unstaged = try patch([])
-        if !staged.isEmpty && !unstaged.isEmpty {
-            let hasHead = (try? git(location, ["rev-parse", "--verify", "--quiet", "HEAD"], limit: 1_000)) != nil
-            let base = hasHead ? "HEAD" : String(decoding: try git(location, ["hash-object", "-t", "tree", "/dev/null"], limit: 1_000),
-                                                 as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            return [.all: try patch([base]), .staged: staged, .unstaged: unstaged]
-        }
-        if !staged.isEmpty || !unstaged.isEmpty { return [.all: staged + unstaged] }
-        if (try? git(location, ["ls-files", "--error-unmatch", "--", target], limit: 1_000)) == nil,
-           let file = try? read(path, at: location) {
-            return [.all: untrackedPatch(file.text, path: path)]
-        }
-        return [.all: "No text diff available. Open the file to view its contents."]
-    }
-
-    /// Compare captured text on this Mac, including text read over SSH. Exit 1 means a
-    /// difference, not a command failure. Inputs stay in a private temporary directory.
-    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func comparisonPatch(disk: String, buffer: String, path: String,
-                                temporaryRoot: URL = FileManager.default.temporaryDirectory) throws -> String {
-        let root = temporaryRoot.appendingPathComponent("wooloo-compare-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false,
-                                               attributes: [.posixPermissions: 0o700])
-        defer { try? FileManager.default.removeItem(at: root) }
-        let name = (path as NSString).lastPathComponent
-        try validateName(name)
-        for (folder, text) in [("Disk", disk), ("Buffer", buffer)] {
-            let directory = root.appendingPathComponent(folder)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-            try Data(text.utf8).write(to: directory.appendingPathComponent(name))
-        }
-        let script = #"/usr/bin/git --no-pager -C "$1" diff --no-index --no-color --no-ext-diff --no-textconv --text -- "$2" "$3"; status=$?; [ "$status" -eq 0 ] || [ "$status" -eq 1 ]"#
-        let bytes = try run("/bin/sh", ["-c", script, "sh", root.path, "Disk/" + name, "Buffer/" + name],
-                            limit: maximumDiffBytes, label: "compare disk")
-        return String(decoding: bytes, as: UTF8.self)
-    }
-
-    /// A patch that adds every line of an untracked file, as `git diff --no-index /dev/null` would.
-    static func untrackedPatch(_ text: String, path: String) -> String {
-        let header = "--- /dev/null\n+++ b/\(path)\n"
-        guard !text.isEmpty else { return header }
-        var lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        let endsWithNewline = text.hasSuffix("\n")
-        if endsWithNewline { lines.removeLast() }
-        return header + "@@ -0,0 +1,\(lines.count) @@\n" + lines.map { "+" + $0 }.joined(separator: "\n")
-            + (endsWithNewline ? "\n" : "\n\\ No newline at end of file\n")
-    }
-
-    /// The whole file before and after a patch, for syntax highlighting and expanding unchanged lines.
-    /// A side is nil when it doesn't exist, isn't UTF-8 text, or is too large.
-    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func diffSides(_ path: String, originalPath: String?, commit: String?, scope: WorkspaceDiffScope,
-                          at location: WorkspaceFileLocation) -> (old: String?, new: String?) {
-        guard (try? validateRelativePath(path)) != nil,
-              originalPath.map({ (try? validateRelativePath($0)) != nil }) ?? true else { return (nil, nil) }
-        if let commit {
-            guard (try? validateCommit(commit)) != nil else { return (nil, nil) }
-            // Commit paths are relative to the repository root, like `diff-tree` output.
-            return (blob("\(commit)^:\(originalPath ?? path)", at: location), blob("\(commit):\(path)", at: location))
-        }
-        let worktree = { (try? read(path, at: location))?.text }
-        switch scope {
-        case .all: return (blob("HEAD:./\(path)", at: location), worktree())
-        case .staged: return (blob("HEAD:./\(path)", at: location), blob(":./\(path)", at: location))
-        case .unstaged: return (blob(":./\(path)", at: location), worktree())
-        }
-    }
-
-    private static func blob(_ revision: String, at location: WorkspaceFileLocation) -> String? {
-        guard let data = try? git(location, ["cat-file", "blob", revision], limit: fileByteLimit(for: revision)),
-              !data.contains(0) else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
-
     /// Recent repository listings. When the Files sidebar refreshes, the Git bar and the
     /// repository panel each ask for one; they share a single load instead of running the same
     /// four git commands twice.
@@ -746,7 +594,7 @@ extension WorkspaceFiles {
 
     // numstat -z: "added\tdeleted\tpath" or "added\tdeleted\t" followed by old and new paths.
     // Binary records use hyphens in place of numbers.
-    private static func parseNumstat(_ data: Data) -> [String: WorkspaceLineCounts] {
+    static func parseNumstat(_ data: Data) -> [String: WorkspaceLineCounts] {
         var counts: [String: WorkspaceLineCounts] = [:]
         var stats = nulStrings(data)[...]
         while let record = stats.popFirst() {
@@ -763,22 +611,6 @@ extension WorkspaceFiles {
             }
         }
         return counts
-    }
-
-    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func commitDiff(_ hash: String, path: String, originalPath: String?,
-                           at location: WorkspaceFileLocation) throws -> String {
-        try validateCommit(hash)
-        try validateRelativePath(path)
-        var paths = [path]
-        if let originalPath {
-            try validateRelativePath(originalPath)
-            paths.insert(originalPath, at: 0)
-        }
-        let data = try git(location, ["diff-tree", "-p", "-r", "--root", "-m", "--first-parent", "-M",
-                                      "--no-commit-id", hash, "--"] + paths, limit: maximumDiffBytes)
-        let text = String(decoding: data, as: UTF8.self)
-        return text.isEmpty ? "No textual changes" : text
     }
 
     static func validateCommit(_ hash: String) throws {
@@ -958,7 +790,7 @@ extension WorkspaceFiles {
         return parseLog(try git(location, ["log", "-n", "100", "--follow", "--format=\(logFormat)", "--", path], limit: 400_000))
     }
 
-    private static func literalPathspec(_ path: String) throws -> String {
+    static func literalPathspec(_ path: String) throws -> String {
         try validateRelativePath(path)
         return ":(literal)./" + path
     }
@@ -1145,9 +977,13 @@ extension WorkspaceFiles {
                             limit: Int, timeout: TimeInterval = 15, optionalLocks: Bool = true,
                             cancellation: ProcessCancellation? = nil) throws -> Data {
         // No terminal is attached, so credential prompts must fail instead of hanging.
-        let label = "git " + (args.first ?? "")
+        // The `-c key=value` pairs before the command (the diff pins) are not its name.
+        var named = args[...]
+        while named.first == "-c" { named = named.dropFirst(2) }
+        let label = "git " + (named.first ?? "")
         if let machine = location.machine {
-            let remote = (["env", "GIT_TERMINAL_PROMPT=0", "git", "-C", location.root] + args).map(quote).joined(separator: " ")
+            let locks = optionalLocks ? [] : ["GIT_OPTIONAL_LOCKS=0"]
+            let remote = (["env", "GIT_TERMINAL_PROMPT=0"] + locks + ["git", "-C", location.root] + args).map(quote).joined(separator: " ")
             return try ssh(machine, remote, input: input, limit: limit, timeout: timeout, label: label)
         }
         guard let localGit else {
@@ -1256,7 +1092,7 @@ extension WorkspaceFiles {
         func outcome(_ index: Int, limit: Int) -> Result<Data, Error> {
             guard index < parsed.count else { return .failure(incomplete) }
             let section = parsed[index]
-            if section.output.count > limit { return .failure(WorkspaceFileError.message("Output is too large")) }
+            if section.output.count > limit { return .failure(WorkspaceFileError.outputTooLarge) }
             if section.status != 0 {
                 return .failure(WorkspaceFileError.message(failureMessage(errors: section.errors, output: section.output)))
             }
@@ -1293,21 +1129,52 @@ extension WorkspaceFiles {
     /// printed every section, whatever their statuses, so each command fails on its own.
     static func remoteBatchScript(_ commands: [(words: [String], gate: Bool)], otherwise: [String]? = nil) -> String {
         // `start` runs a command in the background and `run` in the foreground, each into files
-        // numbered by its section; `emit` prints sections. A signal stops the jobs still running,
-        // and the exit then removes the folder. SIGPIPE is among them: without a terminal, sshd
-        // sends no SIGHUP when the client goes away, so the script only learns it when `emit`
-        // writes, and dash or BusyBox would otherwise die there without running the EXIT trap.
-        // The folder is named from a template, which every `mktemp` takes and macOS needs to
-        // honor TMPDIR, and the name shows what left it behind.
+        // numbered by its section; `emit` prints sections. The traps come first, before the folder
+        // exists, so a signal at any moment finds the script either with nothing to remove or able
+        // to remove it. A signal makes the script clean up and exit, and so does any other exit:
+        // `cleanup` tells the jobs still running to stop and removes the folder. It does not wait
+        // for them: once the folder is gone, a late job cannot create files in it. One that adds a
+        // file while `rm` runs makes it fail, so `rm` is repeated, the last times a second apart.
+        // A job that ignores TERM ends by itself, and holds nothing meanwhile: `start` points it
+        // away from the output of the script, so the connection closes. That takes the braces, as
+        // dash and BusyBox otherwise keep a copy of the output open while the function runs.
+        // `start` records the job's process id with signals only noted, since one that arrived
+        // between `&` and the record would leave a job nobody stops; `jobs -p` cannot replace the
+        // record, as dash prints nothing from a command substitution and bash 3.2 sometimes nothing
+        // directly. A second signal, such as the channel dropping after a cancel, must not end the
+        // script before the folder is removed: `cleanup` ignores them first and runs once, and a
+        // handler that finds it running does nothing. SIGPIPE is among the signals: without a
+        // terminal, sshd sends no SIGHUP when the client goes away, so the script only learns it
+        // when `emit` writes, and dash or BusyBox would otherwise die there without running the
+        // EXIT trap. SIGINT is ignored: nothing sends it without a terminal, and bash, above all 3.2,
+        // the `sh` of macOS, can spin forever when one that has a trap arrives as it waits. Ignored,
+        // it still can, but about once in 10,000 bursts of signals that include it, as bash sets a
+        // handler of its own around each wait. Two limits: a signal during a gate takes effect once
+        // the gate ends, and one sent to the whole process group, which also stops `mktemp` and
+        // `rm`, can leave the folder. The variables are set before any is read, as an account may
+        // export one of the same name. The folder is named from a template, which every `mktemp`
+        // takes and macOS needs to honor TMPDIR, and the name shows what left it behind.
+        let stop = #"[ -n "$cleaning" ] || { cleanup; exit 1; }"#
         var lines = [
-            #"d=$(mktemp -d "${TMPDIR:-/tmp}/wooloo-batch.XXXXXX") || exit 1"#,
+            #"d="#,
             #"p="#,
-            #"trap 'rm -rf "$d"' EXIT"#,
-            #"trap 'kill $p 2>/dev/null; exit 1' HUP INT PIPE TERM"#,
+            #"sig="#,
+            #"cleaning="#,
+            #"c="#,
+            #"n=0"#,
+            #"cleanup() { [ -z "$cleaning" ] || return 0; cleaning=1; trap "" HUP PIPE TERM; "#
+                + #"[ -z "$p" ] || kill $p 2>/dev/null; "#
+                + #"[ -z "$d" ] || for k in 1 2 3 4 5 6; do rm -rf "$d" 2>/dev/null; "#
+                + #"[ -e "$d" ] || break; [ $k -lt 5 ] || sleep 1; done; }"#,
+            #"trap cleanup EXIT"#,
+            #"trap "" INT"#,
+            "trap '\(stop)' HUP PIPE TERM",
+            #"d=$(mktemp -d "${TMPDIR:-/tmp}/wooloo-batch.XXXXXX") || exit 1"#,
             #"export GIT_OPTIONAL_LOCKS=0"#,
-            #"run() { i=$1; shift; "$@" >"$d/o$i" 2>"$d/e$i"; r=$?; echo "$r" >"$d/r$i"; return $r; }"#,
+            #"run() { i=$1; shift; { "$@"; } >"$d/o$i" 2>"$d/e$i"; r=$?; echo "$r" >"$d/r$i"; return $r; }"#,
             #"start() { if [ "${c:-0}" -gt 0 ] 2>/dev/null && [ "$n" -ge $((c * 2)) ]; then wait; n=0; p=; fi; "#
-                + #"run "$@" & p="$p $!"; n=$((n + 1)); }"#,
+                + #"trap 'sig=1' HUP PIPE TERM; { run "$@"; } >/dev/null 2>&1 & p="$p $!"; trap '\#(stop)' HUP PIPE TERM; "#
+                + #"[ -z "$sig" ] || exit 1; n=$((n + 1)); }"#,
             #"emit() { for i do r=$(cat "$d/r$i" 2>/dev/null); "#
                 + #"printf 'wooloo-section %s %s %s\n' "${r:-1}" $(wc -c <"$d/o$i") $(wc -c <"$d/e$i"); "#
                 + #"cat "$d/o$i" "$d/e$i"; done; }"#,
@@ -1315,7 +1182,7 @@ extension WorkspaceFiles {
         func words(_ words: [String]) -> String { words.map(quote).joined(separator: " ") }
         // Two background commands never reach the cap, so their batch skips looking up the processors.
         if commands.filter({ !$0.gate }).count > 2 {
-            lines.append(#"c=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null); n=0"#)
+            lines.append(#"c=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)"#)
         }
         for (index, command) in commands.enumerated() {
             guard command.gate else {
@@ -1325,9 +1192,9 @@ extension WorkspaceFiles {
             let printed = Array(0...index) + (otherwise == nil ? [] : [index + 1])
             lines.append("run \(index) " + words(command.words) + " || { "
                 + (otherwise.map { "run \(index + 1) " + words($0) + "; " } ?? "")
-                + "wait; emit " + printed.map(String.init).joined(separator: " ") + "; exit 0; }")
+                + "wait; p=; emit " + printed.map(String.init).joined(separator: " ") + "; exit 0; }")
         }
-        lines.append("wait")
+        lines.append("wait; p=")
         if !commands.isEmpty { lines.append("emit " + commands.indices.map(String.init).joined(separator: " ")) }
         lines.append("exit 0")
         return lines.joined(separator: "\n") + "\n"

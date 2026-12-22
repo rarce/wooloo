@@ -341,13 +341,28 @@ final class CoreConnectionTests: XCTestCase {
 
     private func backend(_ core: FakeCore, layoutStore: CoreLayoutStore = .wooloo,
                          now: @escaping @Sendable () -> Date = { Date() },
-                         folders: CoreFolders = .local) -> CoreSessionBackend {
+                         folders: CoreFolders = present) -> CoreSessionBackend {
         CoreSessionBackend(target: .local(hc: "/usr/local/bin/hc", session: "wooloo-ui-test"),
                            layoutStore: { layoutStore },
                            makeTransport: { _ in core.connect() }, now: now, folders: folders)
     }
 
+    /// This Mac's folders, except that the made-up paths the tests use count as there.
+    private static var present: CoreFolders {
+        var folders = CoreFolders.local
+        folders.exists = { _ in true }
+        return folders
+    }
+
     private final class TestClock: @unchecked Sendable { var now = Date(timeIntervalSince1970: 0) }
+
+    /// The folders a test has deleted, read from the backend's threads.
+    private final class GoneFolders: @unchecked Sendable {
+        private let lock = NSLock()
+        private var paths: Set<String> = []
+        func set(_ paths: Set<String>) { lock.withLock { self.paths = paths } }
+        func contains(_ path: String) -> Bool { lock.withLock { paths.contains(path) } }
+    }
 
     /// A shared layout with `t1`, and loose terminals labelled for the Space `X`.
     private func coreWithTerminalsToAdopt(_ addresses: [String]) -> FakeCore {
@@ -438,6 +453,44 @@ final class CoreConnectionTests: XCTestCase {
         _ = try remote.create(.space(sourceSpaceID: source, cwd: nil, label: nil))
         XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/src/gone",
                        "A folder not known to be gone is still used")
+    }
+
+    /// #382: a new tab in a Space whose folder was deleted starts elsewhere too, and both new
+    /// Spaces and new tabs report the folder they skipped.
+    func testNewTabSkipsDefaultFoldersThatAreGoneAndReportsIt() throws {
+        let core = FakeCore()
+        let gone = GoneFolders()
+        let folders = CoreFolders(home: { "/Users/me" }, top: { _ in nil }, exists: { !gone.contains($0) })
+        let backend = backend(core, folders: folders)
+        let space = try backend.open(.space(sourceSpaceID: nil, cwd: "/src/app", label: nil))
+        XCTAssertNil(space.fallback, "A chosen folder is used as given")
+
+        var tab = try backend.open(.tab(spaceID: space.id, cwd: nil))
+        XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/src/app")
+        XCTAssertNil(tab.fallback, "No notice while the first default folder is there")
+
+        gone.set(["/src/app"])
+        tab = try backend.open(.tab(spaceID: space.id, cwd: nil))
+        XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/Users/me",
+                       "With the Space's folder and its shell's gone, the home folder")
+        XCTAssertEqual(tab.fallback, FolderFallback(missing: "/src/app", used: "/Users/me"))
+
+        core.update { $0.terminals[0].foreground = .init(cwd: "/src/app/sub") }
+        gone.set(["/src/app/sub"])
+        tab = try backend.open(.tab(spaceID: space.id, cwd: nil))
+        XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/src/app",
+                       "The Space's folder, when only the shell's is gone")
+        XCTAssertEqual(tab.fallback, FolderFallback(missing: "/src/app/sub", used: "/src/app"))
+
+        tab = try backend.open(.tab(spaceID: space.id, cwd: "/src/app/sub"))
+        XCTAssertEqual(core.callsTo("terminal.run").last?.params["cwd"] as? String, "/src/app/sub",
+                       "A folder chosen for the tab is not second-guessed")
+        XCTAssertNil(tab.fallback)
+
+        gone.set(["/src/app", "/src/app/sub"])
+        let opened = try backend.open(.space(sourceSpaceID: space.id, cwd: nil, label: nil))
+        XCTAssertEqual(opened.fallback, FolderFallback(missing: "/src/app", used: "/Users/me"),
+                       "A new Space beside it reports the skipped folder as well")
     }
 
     func testNewTabFollowsRootTerminalAfterChangingDirectory() throws {
@@ -835,6 +888,79 @@ final class CoreConnectionTests: XCTestCase {
         }
     }
 
+    // MARK: Closing the hub of roles on machines (#440)
+
+    private func hubCore(_ terminals: [CoreTerminal]) -> FakeCore {
+        let core = FakeCore()
+        core.keepsFinished = true
+        core.terminals = terminals
+        return core
+    }
+
+    func testClosingAMarkedHubRemovesItsRecordAndTheFinishedRecordsOfTheHub() throws {
+        let marked = ["crew.project": "c1", "crew.tab": "lead", "crew.remote": "1"]
+        let core = hubCore([
+            CoreTerminal(address: "t1", labels: marked),
+            CoreTerminal(address: "t2", labels: marked, state: "finished"),
+            CoreTerminal(address: "t3", labels: ["crew.project": "c2", "crew.tab": "lead", "crew.remote": "1"], state: "finished"),
+            CoreTerminal(address: "t4", labels: ["crew.project": "c1", "crew.tab": "dev"], state: "finished")])
+        try backend(core).perform(.closePane(paneID: "t1"))
+        XCTAssertEqual(core.callsTo("terminal.rm").compactMap { $0.params["terminal"] as? String }.sorted(), ["t1", "t2"])
+        XCTAssertEqual(core.terminals.map(\.address).sorted(), ["t3", "t4"], "another crew's record and a role's own are not the hub's")
+        XCTAssertEqual(core.callsTo("terminal.list").count, 1, "one list, of every record, for the sweep; none to find out it was a hub")
+    }
+
+    func testClosingAHubMadeBeforeTheMarkIsFoundByTheMachineTerminalsThatNameIt() throws {
+        let core = hubCore([
+            CoreTerminal(address: "t1", labels: ["crew.project": "c1", "crew.tab": "lead", "crew.core": "n1"]),
+            CoreTerminal(address: "box/t5", labels: ["crew.project": "c1", "crew.hub": "t1", "crew.hub.core": "n1"])])
+        try backend(core).perform(.closePane(paneID: "t1"))
+        XCTAssertEqual(core.callsTo("terminal.rm").compactMap { $0.params["terminal"] as? String }, ["t1"])
+    }
+
+    func testAKillAnswerWithoutLabelsStillFindsAMarkedHubFromTheLastSnapshot() throws {
+        let marked = ["crew.project": "c1", "crew.tab": "lead", "crew.remote": "1"]
+        let core = hubCore([CoreTerminal(address: "t1", labels: marked), CoreTerminal(address: "t2", labels: marked, state: "finished")])
+        let backend = backend(core)
+        _ = try backend.snapshot()
+        // Core ends the terminal but answers with no record: the labels are the ones the backend read. (An override that did not end it
+        // would leave a live terminal that `terminal.rm` refuses.)
+        core.killAnswersWithoutTheRecord = true
+        try backend.perform(.closePane(paneID: "t1"))
+        XCTAssertTrue(core.callsTo("terminal.rm").compactMap { $0.params["terminal"] as? String }.contains("t2"), "the sweep ran")
+        XCTAssertTrue(core.callsTo("terminal.rm").compactMap { $0.params["terminal"] as? String }.contains("t1"))
+        XCTAssertTrue(core.terminals.isEmpty, "both records are gone")
+    }
+
+    func testClosingAMarkedHubThatHadAlreadyFinishedRemovesItsRecordToo() throws {
+        let marked = ["crew.project": "c1", "crew.tab": "lead", "crew.remote": "1"]
+        let core = hubCore([CoreTerminal(address: "t1", labels: marked, state: "finished")])
+        try backend(core).perform(.closePane(paneID: "t1"))
+        XCTAssertEqual(core.callsTo("terminal.rm").compactMap { $0.params["terminal"] as? String }, ["t1"])
+        XCTAssertTrue(core.terminals.isEmpty)
+    }
+
+    func testAnyOtherTerminalIsClosedWithNothingMoreThanItsKill() throws {
+        // A crew's own role that no machine names, and a terminal of no crew whose label looks like a mark of someone else's.
+        let core = hubCore([
+            CoreTerminal(address: "t1", labels: ["crew.project": "c1", "crew.tab": "dev", "crew.core": "n1"]),
+            CoreTerminal(address: "box/t5", labels: ["crew.project": "c2", "crew.hub": "t1", "crew.hub.core": "n1"]),
+            CoreTerminal(address: "t2", labels: [:])])
+        try backend(core).perform(.closePane(paneID: "t2"))
+        XCTAssertEqual(core.callsTo("terminal.list").count, 0, "a terminal of no crew costs nothing")
+        try backend(core).perform(.closePane(paneID: "t1"))
+        XCTAssertEqual(core.callsTo("terminal.rm").count, 0, "a crafted label of another crew does not make it a hub")
+    }
+
+    func testAHubRecordThatCannotBeRemovedIsSaidAfterTheCloseAndDoesNotUndoIt() throws {
+        let core = hubCore([CoreTerminal(address: "t1", labels: ["crew.project": "c1", "crew.tab": "lead", "crew.remote": "1"])])
+        core.overrides["terminal.rm"] = { _ in nil }
+        XCTAssertThrowsError(try backend(core).perform(.closePane(paneID: "t1"))) {
+            XCTAssertTrue($0.localizedDescription.contains("may still read"), $0.localizedDescription)
+        }
+        XCTAssertEqual(core.terminals.first?.state, "finished", "the close was done")
+    }
+
     func testTypingAttachesAtTheTerminalsOwnSizeAndKeysUseTerminalKeys() throws {
         let core = FakeCore()
         core.terminals = [CoreTerminal(address: "t1", cols: 100, rows: 30)]
@@ -1208,12 +1334,12 @@ final class CoreConnectionTests: XCTestCase {
             }, onAgents: nil, onClipboard: nil)
         }
         defer { presentation.cancel() }
-        for _ in 0..<500 where positions.withLock({ $0.isEmpty }) { try await Task.sleep(for: .milliseconds(10)) }
+        await waitUntil("the first surface") { !positions.withLock({ $0.isEmpty }) }
         let stored = try XCTUnwrap(positions.withLock { $0.last })
 
         XCTAssertTrue(presentation.setSplitRatio(tabID: "tb1", path: [], ratio: 0.2))
-        for _ in 0..<500 where errors.withLock({ $0.isEmpty }) || positions.withLock({ $0.last != stored }) {
-            try await Task.sleep(for: .milliseconds(10))
+        await waitUntil("the refusal and the stored split") {
+            !errors.withLock({ $0.isEmpty }) && positions.withLock({ $0.last == stored })
         }
         XCTAssertEqual(errors.withLock { $0 }, [CoreLayoutRefusal.fixedSize.localizedDescription])
         XCTAssertTrue(positions.withLock { $0.contains { $0 != stored } }, "The drag was shown")
@@ -1572,7 +1698,7 @@ final class CoreConnectionTests: XCTestCase {
             catch { XCTFail(error.localizedDescription) }
             finished.signal()
         }
-        for _ in 0..<500 where !core.lock.withLock({ held }) { Thread.sleep(forTimeInterval: 0.01) }
+        waitUntilBlocking("the split is held") { core.lock.withLock({ held }) }
         XCTAssertTrue(core.lock.withLock { held })
         XCTAssertEqual(try backend.snapshot().panes.map(\.paneID), ["t1"])
         for server in core.lock.withLock({ core.connections }) { server.releaseReplies() }

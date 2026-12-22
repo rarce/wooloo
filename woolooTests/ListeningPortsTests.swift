@@ -129,9 +129,9 @@ final class ListeningPortsTests: XCTestCase {
         defer { if listener.isRunning { listener.terminate() } }
 
         var found: [ListeningPort] = []
-        for _ in 0..<20 where found.isEmpty {
+        try waitUntilBlocking("the port is listed", every: 0.1) {
             found = try ListeningPortScanner.scan(machine: nil, session: "wooloo-ports-test").spaces["w9"] ?? []
-            if found.isEmpty { usleep(100_000) }
+            return !found.isEmpty
         }
         XCTAssertEqual(found.map(\.port), [port])
         XCTAssertEqual(found.first?.pid, listener.processIdentifier)

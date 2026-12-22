@@ -247,6 +247,69 @@ enum MultiCursor {
     }
 }
 
+/// The keys of the editor's text view, in one table (#481 N18).
+enum EditorKeyTable {
+    /// One key the text view's handler takes, as the table of every such key (`EditorKeyTable.aliases`) holds it.
+    struct Row {
+        enum Action: Equatable {
+            /// The command of the same name, which the palette and the menus offer too.
+            case command(EditorCommand)
+            /// ⌘K, which waits for a second chord.
+            case awaitsChord
+            /// Escape with several cursors goes back to one.
+            case collapse
+        }
+
+        let flags: NSEvent.ModifierFlags
+        /// The key's character without modifiers, lowercased; nil when the row is by key code.
+        let character: String?
+        let keyCode: Int?
+        let action: Action
+        /// Taken only as the second chord after ⌘K.
+        let afterPrefix: Bool
+
+        init(_ flags: NSEvent.ModifierFlags, character: String? = nil, keyCode: Int? = nil, _ action: Action,
+             afterPrefix: Bool = false) {
+            self.flags = flags
+            self.character = character
+            self.keyCode = keyCode
+            self.action = action
+            self.afterPrefix = afterPrefix
+        }
+
+        func matches(flags pressed: NSEvent.ModifierFlags, character typed: String, code: Int) -> Bool {
+            guard flags == pressed else { return false }
+            if let character, character != typed { return false }
+            if let keyCode, keyCode != code { return false }
+            return true
+        }
+    }
+
+    /// **Every** key the handler takes, including the ones that are only an alias of a command's key (the Emacs
+    /// ⌃⌘P, ⌃⌘D, ⌘F2) and the two that are no command (⌘K, Escape). The handler reads this table and nothing
+    /// else, so a key cannot be added without the clash test (`EditorKeyClashTests`) seeing it.
+    static let aliases: [Row] = [
+        Row(.command, character: "d", .command(.selectNextOccurrence)),
+        // ⌃⌘D is Look Up in macOS, which takes it first unless that shortcut is off: ⌃⌘G is the command's own key.
+        Row([.command, .control], character: "g", .command(.selectPreviousOccurrence)),
+        Row([.command, .control], character: "d", .command(.selectPreviousOccurrence)),
+        Row(.command, character: "k", .awaitsChord),
+        Row([.command, .shift], character: "l", .command(.selectAllOccurrences)),
+        Row(.command, keyCode: kVK_F2, .command(.selectAllOccurrences)),
+        Row([.command, .option], keyCode: kVK_UpArrow, .command(.addCursorAbove)),
+        Row([.command, .control], character: "p", .command(.addCursorAbove)),
+        Row([.command, .option], keyCode: kVK_DownArrow, .command(.addCursorBelow)),
+        // ⌃⌘N is New Untitled File: the handler runs before the menu, so an alias of Add Cursor Below here took it from the app.
+        Row(.command, character: "u", .command(.undoSelection)),
+        Row([.command, .shift], character: "u", .command(.redoSelection)),
+        Row([], keyCode: kVK_Escape, .collapse),
+        // After ⌘K: skip this occurrence and take the next or the previous.
+        Row(.command, character: "d", .command(.selectNextOccurrence), afterPrefix: true),
+        Row([.command, .control], character: "g", .command(.selectPreviousOccurrence), afterPrefix: true),
+        Row([.command, .control], character: "d", .command(.selectPreviousOccurrence), afterPrefix: true)
+    ]
+}
+
 /// Runs the multi-cursor shortcuts and Option-drag column selection while the document editor
 /// has focus, keeps track of the newest selection, which the editor itself does not order, and
 /// of the selection changes ⌘U goes back through and ⇧⌘U forward again.
@@ -491,38 +554,24 @@ final class EditorMultiCursorCoordinator: TextViewCoordinator {
         let code = Int(event.keyCode)
         if awaitsChord {
             awaitsChord = false
-            switch (flags, key) {
-            case (.command, "d"):
-                run { self.selectOccurrence($0, text: $1, backward: false, replaceNewest: true) }
-            case ([.command, .control], "g"), ([.command, .control], "d"):
-                run { self.selectOccurrence($0, text: $1, backward: true, replaceNewest: true) }
-            default:
-                return false
-            }
-            return true
+            guard let row = EditorKeyTable.aliases.first(where: { $0.afterPrefix && $0.matches(flags: flags, character: key, code: code) }),
+                  case .command(let command) = row.action else { return false }
+            // ⌘K then the key: skip this occurrence and take the next or the previous, the command's own way.
+            return perform(command, replacingNewest: true)
         }
-        switch (flags, key, code) {
-        case (.command, "d", _):
-            perform(.selectNextOccurrence)
-        case ([.command, .control], "g", _), ([.command, .control], "d", _):
-            perform(.selectPreviousOccurrence)
-        case (.command, "k", _):
+        guard let row = EditorKeyTable.aliases.first(where: { !$0.afterPrefix && $0.matches(flags: flags, character: key, code: code) }) else {
+            return false
+        }
+        switch row.action {
+        case .command(let command):
+            // What the command says: Undo and Redo Selection say whether there was a selection to step to. A row does nothing
+            // else and swallows nothing, so a future row cannot behave differently from its command.
+            return perform(command)
+        case .awaitsChord:
             awaitsChord = true
-        case ([.command, .shift], "l", _), (.command, _, kVK_F2):
-            perform(.selectAllOccurrences)
-        case ([.command, .option], _, kVK_UpArrow), ([.command, .control], "p", _):
-            perform(.addCursorAbove)
-        case ([.command, .option], _, kVK_DownArrow), ([.command, .control], "n", _):
-            perform(.addCursorBelow)
-        case (.command, "u", _):
-            return perform(.undoSelection)
-        case ([.command, .shift], "u", _):
-            return perform(.redoSelection)
-        case ([], _, kVK_Escape):
+        case .collapse:
             guard ranges.count > 1 else { return false }
             run { selection, _ in MultiCursor.collapse(selection) }
-        default:
-            return false
         }
         return true
     }
@@ -837,15 +886,15 @@ final class EditorMultiCursorCoordinator: TextViewCoordinator {
     /// Runs a cursor command, from its key or the command palette, giving the editor the keyboard.
     /// Returns false when there is nothing to do, such as no selection to undo.
     @discardableResult
-    func perform(_ command: EditorCommand) -> Bool {
+    func perform(_ command: EditorCommand, replacingNewest: Bool = false) -> Bool {
         guard let textView = controller?.textView, textView.isEditable else { return false }
         if textView.window?.firstResponder !== textView { textView.window?.makeFirstResponder(textView) }
         syncSelection()
         switch command {
         case .selectNextOccurrence:
-            run { self.selectOccurrence($0, text: $1, backward: false, replaceNewest: false) }
+            run { self.selectOccurrence($0, text: $1, backward: false, replaceNewest: replacingNewest) }
         case .selectPreviousOccurrence:
-            run { self.selectOccurrence($0, text: $1, backward: true, replaceNewest: false) }
+            run { self.selectOccurrence($0, text: $1, backward: true, replaceNewest: replacingNewest) }
         case .selectAllOccurrences:
             run { selection, text in
                 let result = MultiCursor.selectAll(selection, in: text, wordwise: self.isWordwise(selection, text))
@@ -860,10 +909,32 @@ final class EditorMultiCursorCoordinator: TextViewCoordinator {
             return undoSelection()
         case .redoSelection:
             return redoSelection()
-        case .save, .find, .findAndReplace, .findNext, .findPrevious, .goToLine:
+        case .toggleLineComment:
+            toggleLineComment()
+        case .indentLines:
+            controller?.handleIndent()
+        case .outdentLines:
+            controller?.handleIndent(inwards: true)
+        case .save, .find, .findAndReplace, .findNext, .findPrevious, .goToLine, .showChange, .revertChange, .reviewFile,
+             .reviewChange, .goBack, .goForward, .toggleOutline, .toggleBlame:
             return false
         }
         return true
+    }
+
+    /// The marks Toggle Line Comment writes for the syntax shown: its line comment, else its range comment, else none.
+    var lineCommentMarks: EditorLineComment.Marks?
+
+    /// Every selection's lines, decided once (`EditorLineComment`), in one undo group. The selections are the text view's own
+    /// (`selectionManager.textSelections`), which are never behind the text as the `cursorPositions` binding can be.
+    private func toggleLineComment() {
+        guard let textView = controller?.textView, let marks = lineCommentMarks else { return }
+        let edits = EditorLineComment.toggle(textView.selectionManager.textSelections.map(\.range),
+                                             in: textView.textStorage.string as NSString, marks: marks)
+        guard !edits.isEmpty else { return }
+        textView.undoManager?.beginUndoGrouping()
+        for edit in edits { textView.replaceCharacters(in: edit.range, with: edit.string) }
+        textView.undoManager?.endUndoGrouping()
     }
 
     private func selectOccurrence(_ selection: MultiCursorSelection, text: NSString, backward: Bool,

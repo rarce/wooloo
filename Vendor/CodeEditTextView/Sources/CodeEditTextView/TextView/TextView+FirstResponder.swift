@@ -12,14 +12,18 @@ extension TextView {
         isFirstResponder = true
         selectionManager.cursorTimer.resetTimer()
         needsDisplay = true
-        return super.becomeFirstResponder()
+        let result = super.becomeFirstResponder()
+        onFirstResponderChange?(true) // wooloo patch
+        return result
     }
 
     open override func resignFirstResponder() -> Bool {
         isFirstResponder = false
         selectionManager.removeCursors()
         needsDisplay = true
-        return super.resignFirstResponder()
+        let result = super.resignFirstResponder()
+        onFirstResponderChange?(false) // wooloo patch
+        return result
     }
 
     open override var canBecomeKeyView: Bool {

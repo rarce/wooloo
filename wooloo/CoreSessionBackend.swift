@@ -26,6 +26,9 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         opensWorktrees: true, serverAgentViews: false, reloadsConfig: false, serverScrollback: false)
 
     let target: CoreTarget
+    /// Kitty images of terminals a window left, kept here because presentations are rebuilt on every
+    /// reconnect and this object is not. Memory only; see `CoreImageStore`.
+    let imageBox = CoreImageStoreBox()
     private let layoutStoreProvider: @Sendable () -> CoreLayoutStore
     private let makeTransport: @Sendable (CoreTarget) throws -> CoreTransport
     private let now: @Sendable () -> Date
@@ -35,6 +38,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     private var shared: CoreConnection?
     // A newly opened Space can be connected solely through its metadata watcher.
     private weak var observed: CoreConnection?
+    private var latestTerminals: [CoreTerminal] = []
     /// Terminals this client is opening or closing in the shared layout: not placed meanwhile.
     private var inFlight: [String: Int] = [:]
     /// Terminals the core refused to keep, with why and when: not adopted for a while.
@@ -91,8 +95,19 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     }
 
     func disconnect() {
-        let current = lock.withLock { () -> CoreConnection? in defer { shared = nil; observed = nil }; return shared }
+        let current = lock.withLock { () -> CoreConnection? in
+            defer { shared = nil; observed = nil; latestTerminals = [] }
+            return shared
+        }
         current?.close()
+    }
+
+    /// Live crew terminals from the most recent Core snapshot/event without issuing an extra RPC.
+    func cachedLiveCrewTerminals(crew: String) -> [CoreTerminal] {
+        lock.withLock { latestTerminals }.filter { terminal in
+            terminal.crewID == crew
+                && !terminal.address.contains("/") && terminal.state == "live" && terminal.labels["crew.tab"] != nil
+        }
     }
 
     // MARK: - State
@@ -501,6 +516,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                   focus: (space: String, tab: String, pane: String)? = nil) throws -> HerdrSnapshot {
         let current = try arrangement(on: connection)
         let zoom = lock.withLock { () -> [String: String] in
+            latestTerminals = current.terminals
             // A zoomed pane that left its tab ends the zoom.
             zoomed = zoomed.filter { tab, pane in
                 current.structure.tab(tab).map { current.structure.spaces[$0.space].tabs[$0.tab].root.terminals.contains(pane) } == true
@@ -552,17 +568,18 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                                            zoomed: zoom != nil))
                 for address in addresses {
                     let terminal = byAddress[address]
-                    let state = terminal.flatMap(agentState)
+                    let effective = terminal.flatMap { effectiveStatus(of: $0) }
+                    let state = effective?.state
                     panes.append(HerdrPane(paneID: address, workspaceID: space.id, tabID: tab.id,
                                            cwd: terminal?.currentDirectory, agentStatus: state))
-                    if let terminal, let status = terminal.status {
+                    if let terminal, let status = effective {
                         agents.append(HerdrAgent(paneID: address, workspaceID: space.id, tabID: tab.id,
-                                                 agent: status.app, name: terminal.name, title: status.msg ?? terminal.title,
+                                                 agent: status.app, name: terminal.name,
+                                                 title: AgentStatusRules.detail(of: status, terminalTitle: terminal.title),
                                                  terminalTitleStripped: nil,
                                                  // `wooloo.name`: the private layout's, Unfiled's, and names given
                                                  // before the shared layout used the app's pane titles.
-                                                 displayAgent: paneTitles[address]
-                                                     ?? terminal.labels["wooloo.name"].flatMap { $0.isEmpty ? nil : $0 } ?? status.app,
+                                                 displayAgent: displayName(of: terminal, status: status, paneTitle: paneTitles[address]),
                                                  agentStatus: state, stateLabels: nil, tokens: nil,
                                                  stateChangeSeq: terminal.turn ?? 0,
                                                  pinned: terminal.labels["herdr.pinned"] == "1"))
@@ -576,17 +593,27 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                              layoutUnreadable: layoutUnreadable, layoutNotice: layoutNotice)
     }
 
-    /// An agent's state as wooloo shows it: blocked and working as reported; otherwise done
-    /// while a finished turn has not been seen (`herdr.seen`, as herdr-app's labels document
-    /// says), else idle. Without the label, the report stands.
+    /// The name of an agent's row: a name someone gave, else the app it reports, the terminal's name, and the program that
+    /// runs there. Never the row's detail, which for a blocked agent without an app would be "Waiting for permission".
+    private static func displayName(of terminal: CoreTerminal, status: AgentStatusRules.Effective, paneTitle: String?) -> String {
+        if let paneTitle { return paneTitle }
+        if let given = terminal.labels["wooloo.name"], !given.isEmpty { return given }
+        if let app = status.app, !app.isEmpty { return app }
+        return terminal.name ?? CoreProgram(terminal).name
+    }
+
+    /// An agent's state as wooloo shows it (`AgentStatusRules`, #497): a blocked record, root or child, means blocked;
+    /// an error stays an error; a state word wooloo does not know stays as it came; only `idle` and `done` go through
+    /// `herdr.seen` (done while a finished turn has not been seen, as herdr-app's labels document says, else idle).
+    /// Without the label, the report stands.
     static func agentState(_ terminal: CoreTerminal) -> String? {
-        guard let state = terminal.status?.state else { return nil }
-        switch state {
-        case "blocked", "working", "error": return state
-        default:
-            guard let seen = terminal.labels["herdr.seen"].flatMap(UInt64.init) else { return state }
-            return (terminal.turn ?? 0) > seen ? "done" : "idle"
-        }
+        effectiveStatus(of: terminal)?.state
+    }
+
+    /// The state and the words of an agent's row, from the terminal's root record and its child records.
+    static func effectiveStatus(of terminal: CoreTerminal) -> AgentStatusRules.Effective? {
+        AgentStatusRules.effective(root: terminal.status, records: terminal.records, turn: terminal.turn,
+                                   seen: terminal.labels["herdr.seen"].flatMap(UInt64.init))
     }
 
     /// Records that a person looked at a terminal's last finished turn, for every client that
@@ -671,20 +698,65 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         return try connection().call("terminal.run", params, as: CoreTerminal.self).address
     }
 
+    /// What `terminal.kill` answers: the terminal's own record, of which only the labels are read, leniently.
+    private struct KilledTerminal: Decodable {
+        let labels: [String: String]
+        private enum CodingKeys: String, CodingKey { case labels }
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            labels = (try? values.decodeIfPresent([String: String].self, forKey: .labels)) ?? [:]
+        }
+    }
+
+    /// Ends `terminals`. For the ones that may have been the hub of roles on machines the labels come from the answer: core 0.1.23's
+    /// `terminal_kill` (`api.rs`) ends the terminal only if it is live and then answers with its record, labels included, whether it was
+    /// live or had already finished; it fails with `not_found` only for a record that is gone. Not relied on alone: a reply without labels,
+    /// or none, falls back to the labels of the last snapshot the backend read (`latestTerminals`, no extra call), and a terminal that
+    /// had finished or was already removed is treated like one that was just killed.
     private func kill(_ terminals: [String]) throws {
         let connection = try connection()
         var firstRefusal: CoreProtocolError?
+        var ended: [CrewPlanTerminal] = []
+        let snapshot = lock.withLock { latestTerminals }
+        func known(_ address: String) -> [String: String] { snapshot.first { $0.address == address }?.labels ?? [:] }
         for terminal in terminals {
             do {
-                _ = try connection.call("terminal.kill", ["terminal": terminal], as: TerminalCommandReply.self)
+                let killed = try connection.call("terminal.kill", ["terminal": terminal], as: KilledTerminal.self)
+                ended.append(CrewPlanTerminal(address: terminal, state: "finished", labels: known(terminal).merging(killed.labels) { $1 }))
             } catch CoreProtocolError.remote(kind: "not_found", _) {
-                continue // Another client already removed this terminal.
+                // Another client already removed this terminal: nothing to kill, but the sweep of the hub's records still applies.
+                ended.append(CrewPlanTerminal(address: terminal, state: "finished", labels: known(terminal)))
+                continue
             } catch let error as CoreProtocolError {
                 guard case .remote = error else { throw error }
                 if firstRefusal == nil { firstRefusal = error }
             }
         }
+        // The tab is closed whatever follows: a record that may still hold a machine's access is removed, and a failure is said after.
+        let unremoved = Self.releaseAccess(of: ended, on: connection)
         if let firstRefusal { throw firstRefusal }
+        if !unremoved.isEmpty {
+            throw WorkspaceFileError.message("The tab was closed, but a machine may still read \(unremoved.joined(separator: ", ")) "
+                                             + "until its record is removed.")
+        }
+    }
+
+    /// A closed terminal that was the hub of roles on machines (it carries the mark, or, made before the mark, a terminal of the same
+    /// crew on a machine names it) is removed from the core with the finished records of the hub, which are what a machine's access
+    /// lives in. Any other terminal costs nothing here, and a crew's own terminal costs one list. Returns what could not be removed.
+    private static func releaseAccess(of closed: [CrewPlanTerminal], on connection: CoreConnection) -> [String] {
+        var unremoved: [String] = []
+        var children: [CrewPlanTerminal]?
+        for terminal in closed {
+            guard let crew = CrewPlanner.crew(of: terminal), terminal.labels["crew.project"] != nil else { continue }
+            if terminal.labels[CrewRemoteHub.markLabel] == nil {
+                if children == nil { children = (try? CrewPlanTerminal.list(on: connection)) ?? [] }
+                guard CrewRemoteHub.grantsAccess(terminal, children: children ?? []) else { continue }
+            }
+            do { try CrewLauncher.endAndRemove(terminal.address, on: connection, kill: false) } catch { unremoved.append(terminal.address) }
+            unremoved += CrewLauncher.sweepHubRecords(crew: crew, hubRole: terminal.labels["crew.tab"], on: connection)
+        }
+        return unremoved
     }
 
     private static var closedTabDestination: WorkspaceFileError {
@@ -692,16 +764,21 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     }
 
     /// Where a new Space opened from `space` starts: the Space's folder, else its first terminal's.
-    /// A folder known to be gone (a removed worktree, a cleaned-up temporary folder) is skipped,
-    /// as no shell can start there; with none left, the home folder.
-    private func folder(of space: String) throws -> String? {
+    private func folder(of space: String) throws -> (folder: String?, fallback: FolderFallback?) {
         let current = try arrangement(on: connection())
-        guard let found = current.structure.spaces.first(where: { $0.id == space }) else { return nil }
+        guard let found = current.structure.spaces.first(where: { $0.id == space }) else { return (nil, nil) }
         let first = found.tabs.first?.root.terminals.first
-        let candidates = [found.folder, current.terminals.first { $0.address == first }?.currentDirectory]
-            .compactMap { $0 }.filter { !$0.isEmpty }
-        guard !candidates.isEmpty else { return nil }
-        return candidates.first { folders.exists($0) != false } ?? folders.home()
+        return startingFolder([found.folder, current.terminals.first { $0.address == first }?.currentDirectory])
+    }
+
+    /// The first of `candidates` not known to be gone (a removed worktree, a cleaned-up temporary
+    /// folder), as no shell can start there; with none left, the home folder. Skipping the first
+    /// one is reported, so the user learns the folder changed.
+    private func startingFolder(_ candidates: [String?]) -> (folder: String?, fallback: FolderFallback?) {
+        let known = candidates.compactMap { $0 }.filter { !$0.isEmpty }
+        guard let preferred = known.first else { return (nil, nil) }
+        let chosen = known.first { folders.exists($0) != false } ?? folders.home()
+        return (chosen, chosen == preferred ? nil : FolderFallback(missing: preferred, used: chosen))
     }
 
     /// Removes what `remove` takes out of the arrangement, then ends its terminals. In shared
@@ -807,26 +884,29 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
         }
     }
 
+    func create(_ item: SessionCreation) throws -> String { try open(item).id }
+
     /// New Spaces and tabs start a shell terminal and record it in the arrangement.
-    func create(_ item: SessionCreation) throws -> String {
+    func open(_ item: SessionCreation) throws -> SessionOpened {
         switch item {
         case let .space(source, cwd, label):
-            let start = try cwd ?? source.flatMap { try self.folder(of: $0) }
-            return try newSpace(folder: start, name: label)
+            var start: (folder: String?, fallback: FolderFallback?) = (cwd, nil)
+            if cwd == nil, let source { start = try folder(of: source) }
+            return SessionOpened(id: try newSpace(folder: start.folder, name: label), fallback: start.fallback)
         case let .worktreeSpace(checkout, _):
             // Each checkout has one Space, as with Herdr's `worktree.open`: the checkout's Space,
             // even one another window opened since this window's last snapshot, or else a
             // Space of wooloo's already open on that folder, which becomes the checkout's.
             let structure = try arrangement(on: connection()).structure
-            if let open = Self.worktreeSpace(of: checkout, in: structure) { return open }
+            if let open = Self.worktreeSpace(of: checkout, in: structure) { return SessionOpened(id: open) }
             if structure.spaces.contains(where: { Self.adoptable($0, checkout: checkout, in: structure) }) {
                 if let existing = try mutate({ structure, _ in Self.claimWorktree(checkout, in: &structure) }) {
-                    return existing
+                    return SessionOpened(id: existing)
                 }
             }
             // In the shared layout it is unnamed, as the app leaves it.
             let name = currentLayoutStore == .shared ? nil : (checkout as NSString).lastPathComponent
-            return try newSpace(folder: checkout, name: name, worktree: true)
+            return SessionOpened(id: try newSpace(folder: checkout, name: name, worktree: true))
         case let .tab(spaceID, cwd):
             let before = try arrangement(on: connection())
             try Self.requireReadableLayout(before)
@@ -835,8 +915,12 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 throw Self.closedTabDestination
             }
             let first = destination.tabs.first?.root.terminals.first
-            let defaultFolder = before.structure.worktrees[spaceID]
-                ?? before.terminals.first { $0.address == first }?.currentDirectory ?? destination.folder
+            // A folder chosen for the tab is used as given; the defaults skip folders that are gone.
+            let start: (folder: String?, fallback: FolderFallback?) = cwd.map { ($0, nil) } ?? startingFolder([
+                before.structure.worktrees[spaceID],
+                before.terminals.first { $0.address == first }?.currentDirectory,
+                destination.folder
+            ])
             // Unfiled has a reusable ID. A loose tab that Core reconciliation made for
             // another window's unplaced shell cannot establish continuity of this Space.
             var originalMembers = Set(destination.tabs.flatMap(\.root.terminals))
@@ -850,7 +934,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 guard !originalMembers.isEmpty else { throw Self.closedTabDestination }
             }
             let tabID = mode == .shared ? HerdrAppStructure.newTabID() : CoreStructure.newID()
-            let address = try run(in: spaceID, tab: tabID, cwd: cwd ?? defaultFolder, layoutStore: mode)
+            let address = try run(in: spaceID, tab: tabID, cwd: start.folder, layoutStore: mode)
             try placing(address) { try mutate { structure, _ -> Void in
                 // Recheck the original membership on every document-write retry.
                 guard let index = structure.spaces.firstIndex(where: { $0.id == spaceID }),
@@ -863,7 +947,7 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                 structure.remove(address)
                 structure.spaces[index].tabs.append(.init(id: tabID, name: nil, root: .terminal(address)))
             } }
-            return tabID
+            return SessionOpened(id: tabID, fallback: start.fallback)
         }
     }
 

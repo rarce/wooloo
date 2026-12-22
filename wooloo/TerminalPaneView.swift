@@ -2674,8 +2674,27 @@ final class HerdrTerminalTextView: NSTextView {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.contains(.command), handleShortcut(event) { return true }
+        // AppKit offers a key equivalent to every view of the window, not only the first responder: a terminal
+        // beside a focused review, editor or sidebar, or a second terminal, must not act on Herdr's direct ⌘ bindings
+        // (design 2b of #394). A key that reaches `keyDown` has the keyboard by definition.
+        if event.modifierFlags.contains(.command), window?.firstResponder === self, handleShortcut(event) { return true }
+        // Go Back and Go Forward in Editor (⌃− and ⌃⇧−, #453) are menu items that are enabled while an editor in another
+        // pane has history. AppKit offers a key to the menu first, so a terminal that has the keyboard takes these two chords
+        // itself, as `keyDown` does (C-_ is readline's undo). Every other ⌃ chord stays AppKit's: ⌃Tab switches window tabs.
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if modifiers.contains(.control), !modifiers.contains(.command), window?.firstResponder === self,
+           HerdrShortcutMap.isEditorOwned(event) {
+            keyDown(with: event)
+            return true
+        }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        // A prefix typed just before the keyboard moved away is not waiting for a key in another place.
+        if resigned, shortcutPrefixPending { clearShortcutPrefix() }
+        return resigned
     }
 
     // Non-nil while AppKit is interpreting a key. An unmark may be followed by

@@ -25,17 +25,31 @@ final class WorkspaceDocumentStore: ObservableObject {
     @Published var activeID: String? {
         didSet {
             if oldValue != activeID { navigationRevision &+= 1 }
+            if let activeID, let document = document(activeID), Self.jumpKinds.contains(document.kind) {
+                lastActiveDocumentIDs[WorkspaceSessionPersistence.key(for: document.space)] = activeID
+            }
             if let activeID, let document = document(activeID), document.kind == .file, !document.isUntitled {
                 remember(document)
             }
             if !switchingSpace && !applyingRestoration {
                 let key = WorkspaceSessionPersistence.key(for: space)
                 activeBySpace[key] = activeID.flatMap { document($0)?.backupID }
+                if activeID == WorkspaceSearchModel.tabID { searchActiveSpaces.insert(key) } else { searchActiveSpaces.remove(key) }
                 selectionChanged.insert(key)
                 schedulePersistence()
             }
         }
     }
+    /// The jump history of each Space (#453), by `WorkspaceSessionPersistence.key`: not persisted, as a browser tab's isn't.
+    private var jumpHistories: [String: EditorJumpHistory] = [:]
+    /// The tab that was active last in each Space, which is where the person was while a terminal is shown.
+    private var lastActiveDocumentIDs: [String: String] = [:]
+    /// The tabs that are places to come back to: files, and the review and change tabs that lead to them.
+    private static let jumpKinds: Set<WorkspaceDocumentKind> = [.file, .change, .commit, .review]
+    /// Where the last Next/Previous Change step landed: the next step from there is the same walk, not a new jump.
+    private var walkLanding: EditorJumpPlace?
+    /// Runs when a jump was recorded or the history moved, so the window asks again which editor commands apply.
+    var jumpsChanged: (() -> Void)?
     /// Files shown most recently first, for Go to File.
     private var recentFiles: [(space: String?, location: String, path: String)] = []
     /// The Space whose documents are shown and where new ones open.
@@ -127,7 +141,12 @@ final class WorkspaceDocumentStore: ObservableObject {
         return try recovered.document()
     }
 
-    @Published var diskComparison: WorkspaceDiskComparison?
+    @Published var diskComparison: WorkspaceDiskComparison? {
+        // "View Changes" closed or replaced: the change it showed has been seen.
+        didSet { acknowledge(oldValue) }
+    }
+    /// The clock of "Changed on disk", replaced by tests.
+    var clock: () -> Date = Date.init
 
     /// Capture the buffer now; a late read or a refreshed comparison cannot replace edits or
     /// change the version that Save/Overwrite protects.
@@ -170,6 +189,9 @@ final class WorkspaceDocumentStore: ObservableObject {
     private var legacyImports: Set<String> = []
     private var failedRestorations: Set<String> = []
     private var activeBySpace: [String: UUID] = [:]
+    /// The Spaces whose active tab is Search, which is no document and has no backup ID. Search is
+    /// not saved with the session: relaunching shows the terminal.
+    private var searchActiveSpaces: Set<String> = []
     private var selectionChanged: Set<String> = []
     private var closedBeforeRestoration: Set<String> = []
     private var discardedBySpace: [String: Set<UUID>] = [:]
@@ -382,6 +404,33 @@ final class WorkspaceDocumentStore: ObservableObject {
         documents.first { $0.id == id }
     }
 
+    /// Where the tab with this `backupID` is. `backupID` is unique among the open tabs (a restore skips one that is open, and
+    /// Save keeps it), and a comparison of UUIDs builds nothing, unlike `id`, a string made on each read. `hint` is the
+    /// place the caller last knew it at, tried first, so the usual read is one subscript (#492).
+    func position(ofBackupID backupID: UUID, hint: Int) -> Int? {
+        if documents.indices.contains(hint), documents[hint].backupID == backupID { return hint }
+        return documents.firstIndex { $0.backupID == backupID }
+    }
+
+    /// The tab that has this `backupID`, as it is now; nil when it is closed. It does not compare `id`, a string built on each
+    /// read (on SSH it hashes the machine's profile) while a body reads hundreds of times: a stale view whose tab became
+    /// another file reads that tab's current state, which is harmless, and `replace` still rejects its writes.
+    func document(backupID: UUID, hint: Int) -> WorkspaceDocument? {
+        position(ofBackupID: backupID, hint: hint).map { documents[$0] }
+    }
+
+    /// Writes `document` over its tab, whichever place it has now, if that tab is still the one with `id` (the document's
+    /// own by default); false, and nothing written, when it is closed or is another file now (never another tab's).
+    @discardableResult
+    func replace(_ document: WorkspaceDocument, id: String? = nil, hint: Int = -1) -> Bool {
+        // Computed once: `id` is a string built on each read (on SSH it hashes the machine's profile).
+        let expected = id ?? document.id
+        guard let index = position(ofBackupID: document.backupID, hint: hint),
+              documents[index].id == expected else { return false }
+        documents[index] = document
+        return true
+    }
+
     /// Shows another Space's tabs; the previous Space's stay open, hidden, until it is shown
     /// again. Documents opened before any Space was known join the first one shown.
     func showSpace(_ space: String?, legacySpace: String? = nil, machine: HerdrMachineProfile? = nil) {
@@ -414,7 +463,13 @@ final class WorkspaceDocumentStore: ObservableObject {
             activeBySpace[key] = document(activeID)?.backupID
         } else {
             activeID = activeBySpace[key].flatMap { id in visibleDocuments.first { $0.backupID == id }?.id }
+                ?? (searchActiveSpaces.contains(key) ? WorkspaceSearchModel.tabID : nil)
         }
+    }
+
+    /// The Search tab was closed: no Space returns to it.
+    func forgetSearchTab() {
+        searchActiveSpaces.removeAll()
     }
 
     enum TransitionIntent { case showTerminal, restoreDocument }
@@ -428,11 +483,15 @@ final class WorkspaceDocumentStore: ObservableObject {
     }
 
     /// Opens a document, or activates it when it is already open. A preview replaces the
-    /// previous preview unless that one has unsaved edits.
+    /// previous preview unless that one has unsaved edits. `reviewRoot` is the Review a file outside its folder was opened
+    /// from (#489): it is part of the tab's identity, so it names the tab, and an open one is not changed by it.
     func open(_ kind: WorkspaceDocumentKind, path: String, at location: WorkspaceFileLocation,
               reveal: WorkspaceDocumentReveal? = nil, commit: String? = nil, originalPath: String? = nil,
-              scope: WorkspaceDiffScope? = nil, preview: Bool = false, focus: Bool = false) {
-        var document = WorkspaceDocument(space: space, location: location, path: path, kind: kind)
+              scope: WorkspaceDiffScope? = nil, preview: Bool = false, focus: Bool = false, reviewRoot: String? = nil) {
+        // A big jump to a file (Go to File, a symbol, a result, a click in the terminal, Review's open at line) leaves a
+        // place to come back to; opening from the explorer passes neither a focus nor a reveal and records nothing (#453).
+        if kind == .file, focus || reveal != nil { recordJump() }
+        var document = WorkspaceDocument(space: space, location: location, path: path, kind: kind, reviewRoot: reviewRoot)
         document.reveal = reveal
         if focus { document.focusRequest = UUID() }
         if let scope { document.diffScope = scope }
@@ -462,6 +521,103 @@ final class WorkspaceDocumentStore: ObservableObject {
         documents.append(document)
         activeID = document.id
         load(document.id)
+    }
+
+    /// Find in a diff tab: it is not searched, and a notice says where to search (#454).
+    func showFindNotice(_ id: String) {
+        guard let index = documents.firstIndex(where: { $0.id == id }) else { return }
+        documents[index].findNoticeAt = Date()
+        EditorAnnouncement.post(EditorFindNotice.reviewText)
+    }
+
+    // MARK: Jump history (#453)
+
+    private var jumpKey: String { WorkspaceSessionPersistence.key(for: space) }
+
+    /// Whether a place's tab is open in this Space.
+    private func isOpenInSpace(_ id: String) -> Bool {
+        document(id).map { $0.space == space && Self.jumpKinds.contains($0.kind) } ?? false
+    }
+
+    /// Where the person is: the active tab, or, with a terminal shown, the last tab that was active and is still open, with
+    /// the cursor it left. A file has a line and a column; a review, change or commit tab has none.
+    func currentPlace() -> EditorJumpPlace? {
+        var id: String? = lastActiveDocumentIDs[jumpKey]
+        if let activeID, let active = document(activeID), Self.jumpKinds.contains(active.kind) { id = activeID }
+        guard let id, isOpenInSpace(id), let document = document(id) else { return nil }
+        guard document.kind == .file else { return EditorJumpPlace(documentID: id, line: nil, column: nil) }
+        let position = document.metadata.position(at: document.cursorPositions.first?.range.location ?? 0)
+        return EditorJumpPlace(documentID: id, line: position.line, column: position.column)
+    }
+
+    /// Notes the place the person is at, just before a big jump.
+    func recordJump() {
+        walkLanding = nil
+        guard let place = currentPlace() else { return }
+        jumpHistories[jumpKey, default: EditorJumpHistory()].record(origin: place)
+        jumpsChanged?()
+    }
+
+    /// One step of Next/Previous Change, which lands on `line`: the first step of a walk records where it started, and the
+    /// steps that follow from where the last one landed do not add entries of their own.
+    func recordWalk(landingOn line: Int) {
+        let landing = currentPlace().map { EditorJumpPlace(documentID: $0.documentID, line: line, column: 1) }
+        if let walkLanding, let current = currentPlace(), walkLanding.isSame(as: current) {
+            self.walkLanding = landing
+            return
+        }
+        recordJump()
+        walkLanding = landing
+    }
+
+    var canGoBackInHistory: Bool {
+        guard let current = currentPlace() else { return false }
+        return jumpHistories[jumpKey]?.canGoBack(from: current, isOpen: { isOpenInSpace($0) }) == true
+    }
+
+    var canGoForwardInHistory: Bool {
+        guard let current = currentPlace() else { return false }
+        return jumpHistories[jumpKey]?.canGoForward(from: current, isOpen: { isOpenInSpace($0) }) == true
+    }
+
+    /// Shows the previous place of the Space's history: its tab, with the cursor at its line and column. Returns false when
+    /// there is none. The move is the history's own and records nothing.
+    @discardableResult
+    func goBackInHistory() -> Bool {
+        guard let current = currentPlace(), var history = jumpHistories[jumpKey],
+              let target = history.back(from: current, isOpen: { isOpenInSpace($0) }) else { return false }
+        return show(target, in: history)
+    }
+
+    @discardableResult
+    func goForwardInHistory() -> Bool {
+        guard let current = currentPlace(), var history = jumpHistories[jumpKey],
+              let target = history.forward(from: current, isOpen: { isOpenInSpace($0) }) else { return false }
+        return show(target, in: history)
+    }
+
+    private func show(_ target: EditorJumpPlace, in history: EditorJumpHistory) -> Bool {
+        guard let index = documents.firstIndex(where: { $0.id == target.documentID }) else { return false }
+        jumpHistories[jumpKey] = history
+        walkLanding = nil
+        // A tab with no line is only shown. A Markdown file in its preview is shown as it is, its mode unchanged, and the
+        // cursor is placed only where the source is (a reveal left pending would move it later, out of the blue).
+        if let line = target.line, !(documents[index].supportsPreview && documents[index].markdownMode == .preview) {
+            // By absolute range, as Go to Line does: `WorkspaceDocumentReveal.line` counts LF lines only. A line the text no
+            // longer has goes to the last one, a column past its end to its end.
+            let metadata = documents[index].metadata
+            let text = documents[index].text as NSString
+            let lineNumber = min(max(line, 1), max(metadata.lineStarts.count, 1))
+            if let range = metadata.contentRange(ofLine: lineNumber, in: text) {
+                let location = range.location + min(max((target.column ?? 1) - 1, 0), range.length)
+                documents[index].reveal = WorkspaceDocumentReveal(line: lineNumber, range: nil,
+                                                                  absoluteRange: NSRange(location: location, length: 0))
+                documents[index].focusRequest = UUID()
+            }
+        }
+        activeID = target.documentID
+        jumpsChanged?()
+        return true
     }
 
     /// Opens a new empty file, "Untitled-N", as a regular tab of the current Space and focuses
@@ -598,6 +754,12 @@ final class WorkspaceDocumentStore: ObservableObject {
     @discardableResult
     func load(_ id: String) -> (request: UUID, task: Task<Void, Never>)? {
         guard let initialIndex = documents.firstIndex(where: { $0.id == id }) else { return nil }
+        // A review reads its worktree itself (`ReviewSession`); there is no file to open.
+        if documents[initialIndex].kind == .review {
+            documents[initialIndex].isLoading = false
+            documents[initialIndex].version = ""
+            return nil
+        }
         guard permitsBackgroundAccess(documents[initialIndex].location) else {
             if documents[initialIndex].version == nil && !documents[initialIndex].isUntitled {
                 deferredInitialLoads.insert(documents[initialIndex].backupID)
@@ -631,7 +793,7 @@ final class WorkspaceDocumentStore: ObservableObject {
                             commit, path: path, originalPath: originalPath, at: location), version: ""))
                     }
                     if kind == .change {
-                        let patches = try WorkspaceFiles.diff(path, at: location)
+                        let patches = try WorkspaceFiles.diff(path, originalPath: originalPath, at: location)
                         return .text(WorkspaceFileContents(text: patches[.all] ?? "", version: "", patches: patches))
                     }
                     if isPDF { return .pdf(try WorkspacePDF.read(path, at: location)) }
@@ -662,6 +824,7 @@ final class WorkspaceDocumentStore: ObservableObject {
                 documents[index].overwriteVersion = nil
                 documents[index].isBinary = false
                 documents[index].oversizedFile = nil
+                documents[index].diffPlaceholder = nil
             }
             switch result {
             case .success(.pdf(let content)):
@@ -686,15 +849,21 @@ final class WorkspaceDocumentStore: ObservableObject {
                    previous != content.version {
                     // Typed during the read: the edits start from the previous version, so a save
                     // asks before overwriting the newer file.
-                    documents[index].diskState = .changed(version: content.version)
+                    markChanged(index, version: content.version)
                 } else {
+                    var replaced: String?
                     if documents[index].text == document.text, documents[index].text != content.text,
                        !(resuming && document.isDirty) {
+                        replaced = documents[index].savedText
                         documents[index].text = content.text
                         documents[index].diskReload = UUID()
                     }
                     documents[index].savedText = content.text
                     documents[index].version = content.version
+                    // What the person last saw is the text this read replaced: the baseline of "Changed on disk".
+                    if let replaced {
+                        recordReload(id, backupID: document.backupID, previous: replaced, isFirstRead: document.version == nil)
+                    }
                 }
                 documents[index].diffPatches = content.patches
                 documents[index].error = nil
@@ -715,6 +884,14 @@ final class WorkspaceDocumentStore: ObservableObject {
                 documents[index].isBinary = true
                 documents[index].oversizedFile = nil
                 documents[index].report(WorkspaceFileError.binary.localizedDescription, from: .load)
+            case .failure(WorkspaceFileError.outputTooLarge) where kind == .change || kind == .commit:
+                // The diff is over the read limit: the tab opens on the review's placeholder, not an error.
+                documents[index].isBinary = false
+                documents[index].oversizedFile = nil
+                documents[index].diffPlaceholder = DiffFilePlaceholder.tooLarge(
+                    DiffFilePlaceholder.sizeText(bytes: WorkspaceFiles.maximumDiffBytes))
+                documents[index].version = ""
+                documents[index].report(nil, from: .load)
             case .failure(let failure):
                 documents[index].isBinary = false
                 documents[index].oversizedFile = (failure as? WorkspaceFileError) == .fileTooLarge
@@ -734,22 +911,27 @@ final class WorkspaceDocumentStore: ObservableObject {
     /// Saves a file with unsaved edits, or recreates one deleted on disk. A file changed on disk
     /// since it was read is not overwritten: the document asks first (`asksToOverwrite`), and
     /// `overwrite` saves over it.
-    func save(_ id: String, onSaved: @escaping () -> Void = {}) {
+    /// Returns whether a write started: false when the save was refused (one is in flight, the machine cannot be reached, the
+    /// tab is not editable or has nothing to save) or stopped to ask about a file that changed on disk. `onSaved` runs only
+    /// after a write that succeeded.
+    @discardableResult
+    func save(_ id: String, onSaved: @escaping () -> Void = {}) -> Bool {
         save(id, overwriting: false, onSaved: onSaved)
     }
 
     /// `overwriting` writes the buffer even without edits, as Overwrite does for a tab whose
     /// deleted file came back with other contents.
-    private func save(_ id: String, overwriting: Bool, onSaved: @escaping () -> Void) {
+    @discardableResult
+    private func save(_ id: String, overwriting: Bool, onSaved: @escaping () -> Void) -> Bool {
         guard let index = documents.firstIndex(where: { $0.id == id }),
               permitsBackgroundAccess(documents[index].location),
               documents[index].isEditable, !documents[index].isUntitled, !documents[index].isSaving,
               let version = documents[index].version,
-              documents[index].isDirty || documents[index].isDeletedOnDisk || overwriting else { return }
+              documents[index].isDirty || documents[index].isDeletedOnDisk || overwriting else { return false }
         if case .changed(let current) = documents[index].diskState {
             documents[index].asksToOverwrite = true
             documents[index].overwriteVersion = current
-            return
+            return false
         }
         let document = documents[index]
         let recreate = document.isDeletedOnDisk
@@ -787,10 +969,13 @@ final class WorkspaceDocumentStore: ObservableObject {
             case .success(let nextVersion):
                 documents[currentIndex].version = nextVersion
                 documents[currentIndex].savedText = document.text
+                // Saving is the person's own write: whatever changed on disk before it has been dealt with.
+                documents[currentIndex].unseen = nil
                 documents[currentIndex].error = nil
                 documents[currentIndex].diskState = .current
                 documents[currentIndex].asksToOverwrite = false
                 documents[currentIndex].overwriteVersion = nil
+                bringCleanTwinsAlong(of: currentIndex)
                 schedulePersistence(immediately: true)
                 onSaved()
             case .failure(let error):
@@ -804,7 +989,7 @@ final class WorkspaceDocumentStore: ObservableObject {
                     documents[currentIndex].report(failure.message, from: .save)
                 case .present(let current) where current != version || recreate:
                     if recreate { keepAsUnsaved(currentIndex) }
-                    documents[currentIndex].diskState = .changed(version: current)
+                    markChanged(currentIndex, version: current)
                     // Overwrite answered about another version: asking the same question again
                     // would read as a missed click, so say why nothing was saved, as `overwrite` does.
                     documents[currentIndex].asksToOverwrite = !overwriting
@@ -817,6 +1002,36 @@ final class WorkspaceDocumentStore: ObservableObject {
                     documents[currentIndex].report(failure.message, from: .save)
                 }
             }
+        }
+        return true
+    }
+
+    /// The other tabs of the file just saved at `index`, at the same location (a file opened from a Review and from elsewhere is
+    /// two tabs, #489), take what was saved when they have no edits of their own: the write is the person's, so it is no
+    /// "changed on disk" for them. One with edits is left to the disk check, which marks it changed and offers Keep Mine.
+    private func bringCleanTwinsAlong(of index: Int) {
+        let saved = documents[index]
+        for twin in documents.indices where twin != index {
+            let other = documents[twin]
+            guard other.kind == .file, !other.isUntitled, other.isEditable, other.path == saved.path,
+                  other.location.identity == saved.location.identity, !other.isDirty, !other.isLoading, !other.isSaving,
+                  other.version != nil, !loadsInFlight.contains(other.loadRequest) else { continue }
+            // A reload that started before the save is not cut short: it lands on its own and finds the file as it is.
+            documents[twin].text = saved.savedText
+            documents[twin].savedText = saved.savedText
+            let length = (saved.savedText as NSString).length
+            documents[twin].cursorPositions = other.cursorPositions.map { position in
+                guard position.range.location != NSNotFound else { return position }
+                let start = min(max(position.range.location, 0), length)
+                return .init(range: NSRange(location: start, length: min(max(position.range.length, 0), length - start)))
+            }
+            documents[twin].version = saved.version
+            documents[twin].unseen = nil
+            documents[twin].error = nil
+            documents[twin].diskState = .current
+            documents[twin].asksToOverwrite = false
+            documents[twin].overwriteVersion = nil
+            documents[twin].diskReload = UUID()
         }
     }
 
@@ -832,8 +1047,18 @@ final class WorkspaceDocumentStore: ObservableObject {
         let created: Bool
     }
 
-    /// Keeps the edits of a document whose file changed on disk: its next save overwrites that
-    /// file. Without edits to keep, it reloads the file instead.
+    /// The file on disk is `version`, which the tab did not read: marks it, and records when that was seen unless
+    /// it is the version already marked (#451).
+    private func markChanged(_ index: Int, version: String) {
+        guard documents[index].diskState != .changed(version: version) else { return }
+        documents[index].diskState = .changed(version: version)
+        documents[index].diskChangedAt = clock()
+    }
+
+    /// Keeps the edits of a document whose file changed on disk. The tab stays marked as changed, so its next
+    /// save asks before it overwrites that file (`asksToOverwrite`), and the banner is hidden only while the disk
+    /// is the version kept over; a further change brings it back. Without edits to keep, it reloads the file
+    /// instead.
     func keepEdits(_ id: String) {
         guard let index = documents.firstIndex(where: { $0.id == id }),
               case .changed(let current) = documents[index].diskState else { return }
@@ -844,8 +1069,8 @@ final class WorkspaceDocumentStore: ObservableObject {
             load(id)
             return
         }
-        documents[index].version = current
-        documents[index].diskState = .current
+        let now = clock()
+        documents[index].kept = EditorKeptEdits(overVersion: current, keptAt: now, changedAt: documents[index].diskChangedAt ?? now)
     }
 
     /// Saves a document over the newer file on disk, as asked by `asksToOverwrite`. Only the
@@ -874,6 +1099,28 @@ final class WorkspaceDocumentStore: ObservableObject {
         guard let index = documents.firstIndex(where: { $0.id == id }), documents[index].asksToOverwrite else { return }
         documents[index].asksToOverwrite = false
         documents[index].overwriteVersion = nil
+    }
+
+    /// The tabs with unsaved changes, as machine and absolute path: what the review compares with its files.
+    var unsavedFiles: [(machine: String?, absolute: String)] {
+        documents.filter { $0.kind == .file && $0.isDirty }.map { ($0.location.machine?.id, $0.location.absolutePath($0.path)) }
+    }
+
+    /// After a review's discard wrote files: a clean tab of one reloads at once, but only if its saved text is exactly
+    /// what the discard replaced (`replaced`, from the plan read), so a tab that already shows something else is not
+    /// overwritten by a stale guess. Tabs are matched by canonical path, whichever root they were opened through.
+    func reloadAfterDiscard(_ files: [ReviewChangedFile], in worktree: WorkspaceFileLocation,
+                            resolve: @escaping (String) -> String = ReviewTabPaths.localResolver) {
+        for file in files {
+            guard let replaced = file.replaced else { continue }
+            for document in documents where document.kind == .file && !document.isUntitled && !document.isDirty && document.version != nil {
+                let resolver: (String) -> String = document.location.isLocal ? resolve : ReviewTabPaths.standardized
+                guard ReviewTabPaths.isSameFile(tab: (document.location.machine?.id, document.location.absolutePath(document.path)),
+                                                root: worktree.root, machine: worktree.machine?.id, path: file.path, resolve: resolver),
+                      Data(document.savedText.utf8) == replaced else { continue }
+                _ = load(document.id)
+            }
+        }
     }
 
     /// Reads the file again, discarding unsaved edits. Also Try Again after a failed read.
@@ -1067,7 +1314,7 @@ final class WorkspaceDocumentStore: ObservableObject {
                 // The buffer of a deleted file is the only copy of that text: the other file
                 // that came back is no reason to drop it.
                 if documents[index].isDeletedOnDisk { keepAsUnsaved(index) }
-                if !marked { documents[index].diskState = .changed(version: current) }
+                if !marked { markChanged(index, version: current) }
                 // Also once edits are undone. A reload that failed is not retried until the file
                 // changes again.
                 if !documents[index].isDirty && !(marked && documents[index].error != nil),

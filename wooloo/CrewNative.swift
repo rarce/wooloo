@@ -7,6 +7,8 @@ struct CrewNativeRuns: Sendable {
         let appSpace, preview, revision: String?
         /// The fingerprint of the Claude options the person confirmed, if they did.
         var acceptedOptions: String?
+        /// The fingerprint of what the person accepted about roles that run on another machine (`CrewReply.consentsFingerprint`).
+        var acceptedRemote: String?
         /// The roles the person chose to start a new conversation for, over resuming their recorded one.
         var freshRoles: Set<String> = []
         /// The `hc` executable and its session, which each role's terminal is given.
@@ -16,8 +18,13 @@ struct CrewNativeRuns: Sendable {
     }
 
     var plan: @Sendable (_ root: String, _ space: String, _ appSpace: String?, _ freshRoles: Set<String>,
-                         _ connection: CoreConnection) throws -> CrewReply
+                         _ session: String, _ connection: CoreConnection) throws -> CrewReply
     var start: @Sendable (Start, _ connection: CoreConnection, _ cancellation: ProcessCancellation?) throws -> CrewReply
+    /// Restarts `roles` of the crew to apply a Claude update (#504).
+    var restart: @Sendable (_ roles: [String], Start, _ connection: CoreConnection, _ cancellation: ProcessCancellation?) throws
+        -> CrewLauncher.Restart.Report = { _, _, _, _ in
+        throw CrewLauncher.Failure("Restarting roles is not available here.")
+    }
     /// What is known of `claude` for a plan, judged against the flags the crew's lines use. It never waits for
     /// the login check, and tests replace it.
     var availability: @Sendable (_ required: Set<String>) -> CrewClaudeAvailability.Report = {
@@ -25,14 +32,19 @@ struct CrewNativeRuns: Sendable {
     }
 
     static let live = CrewNativeRuns(
-        plan: { root, space, appSpace, freshRoles, connection in
-            try CrewPlanner.planReply(root: root, space: space, appSpace: appSpace, freshRoles: freshRoles, on: connection)
+        plan: { root, space, appSpace, freshRoles, session, connection in
+            try CrewPlanner.planReply(root: root, space: space, appSpace: appSpace, freshRoles: freshRoles, session: session, on: connection)
         },
         start: { run, connection, cancellation in
             try CrewLauncher.start(root: run.root, space: run.space, appSpace: run.appSpace, preview: run.preview,
-                                   revision: run.revision, acceptedOptions: run.acceptedOptions, freshRoles: run.freshRoles, on: connection,
-                                   hc: run.hc, session: run.session, crewCLI: run.crewCLI, runtimeRoot: run.runtimeRoot,
+                                   revision: run.revision, acceptedOptions: run.acceptedOptions, acceptedRemote: run.acceptedRemote,
+                                   freshRoles: run.freshRoles, on: connection, hc: run.hc, session: run.session, crewCLI: run.crewCLI, runtimeRoot: run.runtimeRoot,
                                    cancellation: cancellation)
+        },
+        restart: { roles, run, connection, cancellation in
+            try CrewLauncher.restart(roles: roles, root: run.root, space: run.space, appSpace: run.appSpace, on: connection,
+                                     hc: run.hc, session: run.session, crewCLI: run.crewCLI, runtimeRoot: run.runtimeRoot,
+                                     cancellation: cancellation)
         })
 }
 
@@ -119,10 +131,28 @@ enum CrewNative {
 }
 
 extension CoreSessionBackend {
+    /// Restarts `roles` of the crew of `directory` in the Space `space`: each exits and resumes its conversation.
+    func restartCrewRoles(_ roles: [String], root directory: String, space: String, crewCLI: URL = CrewRuntime.bundledCLI,
+                          runtimeRoot: URL = HerdrRuntimePaths.supportRoot, cancellation: ProcessCancellation?,
+                          runs: CrewNativeRuns = .live) async throws -> CrewLauncher.Restart.Report {
+        try checkLocalCrewTarget()
+        let session = target.arguments[2]
+        // Unlimited: a restart waits for the project's lock and for each role to exit.
+        return try await BlockingWork.run(limited: false) {
+            let connection = try self.connectedCrewSession()
+            let manifest = try CrewNative.inspect(directory)
+            guard manifest.supported else { throw WorkspaceFileError.message("Crew requires Claude roles and JSON memory.") }
+            let run = CrewNativeRuns.Start(root: manifest.root, space: space, appSpace: self.appSpaceID(of: space), preview: nil,
+                                           revision: nil, hc: self.target.executable, session: session,
+                                           crewCLI: crewCLI, runtimeRoot: runtimeRoot)
+            return try runs.restart(roles, run, connection, cancellation)
+        }
+    }
+
     /// `crew` without the helper, once the connection is known to be local.
     func nativeCrew(_ operation: CrewOperation, root directory: String, space: String, draft: CrewDraft?,
-                    revision: String?, preview: String?, acceptedOptions: String? = nil, freshRoles: Set<String> = [],
-                    crewCLI: URL, runtimeRoot: URL,
+                    revision: String?, preview: String?, acceptedOptions: String? = nil, acceptedRemote: String? = nil,
+                    freshRoles: Set<String> = [], crewCLI: URL, runtimeRoot: URL,
                     cancellation: ProcessCancellation?, runs: CrewNativeRuns) async throws -> CrewReply {
         let session = target.arguments[2]
         switch operation {
@@ -143,16 +173,18 @@ extension CoreSessionBackend {
             guard let draft else { throw WorkspaceFileError.message("Missing role definitions") }
             let saved = try await CrewManifestStore.save(
                 draft, in: directory, revision: revision, session: session,
-                terminals: { try connection.call("terminal.list", [:], as: CoreListResult.self).terminals },
-                board: CrewNative.boardCheck)
-            return .native(root: saved.root, manifest: saved.manifest, exists: true, revision: saved.revision,
-                           sibling: saved.sibling)
+                terminals: { try connection.call("terminal.list", [:], as: CoreTerminalRows<CoreTerminal>.self).terminals },
+                remote: { .asking(connection) }, board: CrewNative.boardCheck)
+            var reply = CrewReply.native(root: saved.root, manifest: saved.manifest, exists: true, revision: saved.revision,
+                                         sibling: saved.sibling)
+            reply.warnings = saved.warnings
+            return reply
         case .plan:
             let connection = try connectedCrewSession()
             let appSpace = appSpaceID(of: space)
             return try await BlockingWork.run {
                 let root = try CrewManifest.mainRootBlocking(of: directory)
-                var reply = try runs.plan(root, space, appSpace, freshRoles, connection)
+                var reply = try runs.plan(root, space, appSpace, freshRoles, session, connection)
                 // Whether this Mac already holds a confirmation of exactly these options.
                 if var claude = reply.claude {
                     claude.accepted = CrewClaudeAcceptance.files(in: CrewClaudeAcceptance.directory(in: runtimeRoot))
@@ -178,11 +210,12 @@ extension CoreSessionBackend {
                 // the crew is claimed for the Space.
                 let (loaded, _) = try CrewPlanner.load(root: manifest.root)
                 try CrewClaudeAcceptance.files(in: CrewClaudeAcceptance.directory(in: runtimeRoot)).readOnly.authorize(
-                    try CrewClaudeOptions.load(root: manifest.root, manifest: loaded), crew: manifest.crew,
+                    try CrewClaudeOptions.load(root: manifest.root, manifest: loaded, autoMode: CrewClaudeAvailability.autoMode()), crew: manifest.crew,
                     root: manifest.root, confirmed: acceptedOptions, preview: preview)
                 let run = CrewNativeRuns.Start(
                     root: manifest.root, space: space, appSpace: self.appSpaceID(of: space), preview: preview,
-                    revision: revision, acceptedOptions: acceptedOptions, freshRoles: freshRoles, hc: self.target.executable, session: session,
+                    revision: revision, acceptedOptions: acceptedOptions, acceptedRemote: acceptedRemote, freshRoles: freshRoles,
+                    hc: self.target.executable, session: session,
                     crewCLI: crewCLI, runtimeRoot: runtimeRoot)
                 return try self.startClaimedCrew(manifest.crew, in: space, cancellation: cancellation) {
                     try runs.start(run, connection, cancellation)

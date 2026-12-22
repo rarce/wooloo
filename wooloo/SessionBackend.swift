@@ -41,6 +41,19 @@ enum SessionCreation: Hashable, Sendable {
     case tab(spaceID: String, cwd: String?)
 }
 
+/// A default starting folder that was gone, and the one used in its place.
+struct FolderFallback: Hashable, Sendable {
+    let missing: String
+    /// Nil when the home folder was meant but is not known.
+    let used: String?
+}
+
+/// What `SessionBackend.open` made: its ID, and the folder fallback when there was one.
+struct SessionOpened: Hashable, Sendable {
+    let id: String
+    var fallback: FolderFallback? = nil
+}
+
 /// Where a pane moves.
 enum PaneDestination: Hashable, Sendable {
     /// Into a new tab of its Space.
@@ -59,6 +72,8 @@ protocol SessionBackend: Sendable {
     func perform(_ command: SessionCommand) throws
     /// Opens `item` and returns its ID: a Space's for Spaces and worktrees, a tab's for tabs.
     func create(_ item: SessionCreation) throws -> String
+    /// `create`, also saying when a default folder was gone and another one was used.
+    func open(_ item: SessionCreation) throws -> SessionOpened
     /// Moves a Space beside another, against the server's latest order; does nothing when it
     /// would stay where it is.
     func moveSpace(_ spaceID: String, beside anchorID: String, after: Bool,
@@ -83,6 +98,11 @@ protocol SessionBackend: Sendable {
     func paneText(_ paneID: String) throws -> String
     /// Typed text or named keys sent without the live surface, which carries all other input.
     func sendInput(to paneID: String, text: String?, keys: [String]) throws
+}
+
+extension SessionBackend {
+    /// A backend that leaves the folder to the server has no fallback to report.
+    func open(_ item: SessionCreation) throws -> SessionOpened { SessionOpened(id: try create(item)) }
 }
 
 /// Follows a session's state while connected.

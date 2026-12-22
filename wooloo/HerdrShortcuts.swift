@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import SwiftUI
 
 struct HerdrShortcutDefinition: Identifiable {
     let key: String
@@ -33,6 +34,8 @@ struct HerdrShortcutDefinition: Identifiable {
 /// What a shortcut or menu item asks wooloo to do, from Herdr's action names plus wooloo's own.
 enum HerdrCommand: Equatable {
     case help, settings, reloadConfig, switchSession, previousContext
+    /// The in-app help for the editor's changes on disk, Keep Mine, viewed marks and keys (#482).
+    case editorHelp
     /// The first-run setup again, to choose or repair this Mac's Herdr.
     case setUpHerdr
     /// The Remote Access settings, which publish this Mac's SSH through a Cloudflare Tunnel.
@@ -68,6 +71,8 @@ enum HerdrCommand: Equatable {
     case editor(EditorCommand)
     /// A file command of the focused explorer tree, from the command palette.
     case explorer(ExplorerFileCommand)
+    /// A command of the review view, from its menu or the command palette.
+    case review(ReviewCommand)
     case copyPaneDirectory, revealPaneDirectory
     /// Find in the selected terminal's screen and scrollback (herdr-core connections).
     case findInTerminal
@@ -93,6 +98,7 @@ enum HerdrCommand: Equatable {
     init?(action: String) {
         switch action {
         case "help": self = .help
+        case "editor_help": self = .editorHelp
         case "settings": self = .settings
         case "reload_config": self = .reloadConfig
         case "switch_session": self = .switchSession
@@ -147,6 +153,10 @@ enum HerdrCommand: Equatable {
                 self = .explorer(command)
                 return
             }
+            if let command = ReviewCommand(action: action) {
+                self = .review(command)
+                return
+            }
             guard action.hasPrefix("switch_tab_"), let number = Int(action.dropFirst("switch_tab_".count)),
                   number >= 1 else { return nil }
             self = .switchTab(number)
@@ -160,6 +170,12 @@ enum HerdrCommand: Equatable {
         let count = tabs.count
         return tabs[((index + delta) % count + count) % count]
     }
+}
+
+/// What tests may read of the private `HerdrKeyChord`, without opening the type up.
+enum HerdrShortcutsTesting {
+    /// How many ⌃ chords without ⌘ the editor takes in a terminal's place (`HerdrKeyChord.editorOwned`).
+    static var editorOwnedChordCount: Int { HerdrKeyChord.editorOwned.count }
 }
 
 private struct HerdrKeyChord: Hashable {
@@ -203,6 +219,22 @@ private struct HerdrKeyChord: Hashable {
     private static let herdrSpecials: Set<String> = ["enter", "esc", "tab", "backspace", "left", "right", "up", "down"]
 
     var hasCommandModifier: Bool { modifiers & ~4 != 0 }
+
+    /// The ⌃ chords without ⌘ that a menu item takes only while the editor has the keyboard (`EditorCommand.editorDecides`
+    /// with such a shortcut: Go Back and Go Forward in Editor, #453), from the commands themselves. A focused terminal keeps
+    /// every other ⌃ chord to AppKit (⌃Tab of window tabs) and takes these itself, and these are no conflict for a direct
+    /// binding, because the terminal and the editor never have the keyboard together.
+    static let editorOwned: Set<HerdrKeyChord> = Set(EditorCommand.allCases.compactMap { command -> HerdrKeyChord? in
+        guard command.editorDecides, let shortcut = command.shortcut,
+              shortcut.modifiers.contains(.control), !shortcut.modifiers.contains(.command) else { return nil }
+        let modifiers = 1 | (shortcut.modifiers.contains(.option) ? 2 : 0) | (shortcut.modifiers.contains(.shift) ? 4 : 0)
+        return HerdrKeyChord(key: String(shortcut.key.character).lowercased(), modifiers: modifiers).canonical
+    })
+
+    /// Whether `event` is one of those chords.
+    static func isEditorOwned(_ event: NSEvent) -> Bool {
+        candidates(for: event).contains { editorOwned.contains($0.canonical) }
+    }
 
     private static let functionKeyName = "^f([1-9]|1[0-9]|2[0-4])$"
     var isFunctionKey: Bool { key.range(of: Self.functionKeyName, options: .regularExpression) != nil }
@@ -302,7 +334,9 @@ struct HerdrMenuShortcuts {
 
     /// Items without ⌘, ⌃ or ⌥ are skipped, except function keys: wooloo binds other such keys
     /// only after the prefix. AppKit can also drop the Globe flag from an item, as with
-    /// Dictation, leaving a bare letter.
+    /// Dictation, leaving a bare letter. The editor's own ⌃ items (`HerdrKeyChord.editorOwned`: Go Back and Go Forward in Editor) are skipped
+    /// too: they apply only with the editor focused and the focused terminal takes their keys first, so a direct binding on
+    /// the same keys does not collide with them. Other ⌃ items (⌃Tab) still do (#453).
     @MainActor
     private mutating func add(_ menu: NSMenu) {
         for item in menu.items {
@@ -310,7 +344,8 @@ struct HerdrMenuShortcuts {
                 add(submenu)
             } else if !item.isHidden || item.allowsKeyEquivalentWhenHidden,
                       let chord = HerdrKeyChord(menuKey: item.keyEquivalent, mask: item.keyEquivalentModifierMask)?.canonical,
-                      chord.hasCommandModifier || chord.isFunctionKey, titles[chord] == nil {
+                      chord.hasCommandModifier || chord.isFunctionKey, !HerdrKeyChord.editorOwned.contains(chord),
+                      titles[chord] == nil {
                 titles[chord] = item.title
             }
         }
@@ -323,6 +358,10 @@ struct HerdrMenuShortcuts {
 }
 
 struct HerdrShortcutMap {
+    /// Whether `event` is a ⌃ chord that only the editor's own commands take (Go Back and Go Forward in Editor, #453): a focused
+    /// terminal takes it itself. `HerdrKeyChord` is private to this file, so the terminal and the tests ask here.
+    static func isEditorOwned(_ event: NSEvent) -> Bool { HerdrKeyChord.isEditorOwned(event) }
+
     enum Match {
         case pass
         case prefix

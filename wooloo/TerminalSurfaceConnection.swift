@@ -26,6 +26,10 @@ protocol TerminalSurfaceConnection: AnyObject, Sendable {
     func sendInput(_ event: HerdrInputEvent, to paneID: String) -> Bool
     func sendPopupInput(_ event: HerdrInputEvent, terminalID: String) -> Bool
     func closePopup() -> Bool
+    /// Pastes `text` into a pane only if it can be written in this call, as typing would be, and
+    /// otherwise queues nothing: unlike `sendInput`, which holds input for later. `bracketedOnly`
+    /// refuses a presentation that knows the program did not ask for a bracketed paste.
+    func pasteNow(_ text: String, to paneID: String, bracketedOnly: Bool) -> TerminalPasteOutcome
     /// Finds text in a pane's terminal, scrollback included, and shows the next match, older or
     /// newer; nil when nothing matches or the presentation cannot search (the TUI's). It can
     /// search a long scrollback, so it blocks its thread. `request` numbers finds in the order
@@ -34,6 +38,18 @@ protocol TerminalSurfaceConnection: AnyObject, Sendable {
     func find(_ query: String, in paneID: String, older: Bool, request: UInt64) -> TerminalFindResult?
     /// Ends a search and removes its highlight.
     func endFind()
+    /// Runs the search again after its pane was attached again; nil, doing nothing, unless the
+    /// window's search is still that query on that pane.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
+    func restartFind(_ query: String, in paneID: String, request: UInt64) -> TerminalFindResult?
+    /// Where the search in `paneID` stands, read without touching the terminal; nil when it has none.
+    func findStatus(in paneID: String) -> TerminalFindStatus?
+    /// How many lines the emulator of `paneID` holds (screen and scrollback): what a search there reaches.
+    func searchedLines(in paneID: String) -> Int?
+    /// A new find opened on `paneID`: tries once per attachment a deeper attach beside the displayed one (#483).
+    func widenHistory(in paneID: String)
+    /// The find bar closed: a deeper attach still being painted is dropped.
+    func cancelWidening()
     /// Reads the text of a pane's selection in absolute scrollback coordinates (start inclusive,
     /// end column exclusive), or nil when the presentation has no client scrollback or the
     /// selection's generation no longer matches.
@@ -42,10 +58,38 @@ protocol TerminalSurfaceConnection: AnyObject, Sendable {
                       toRow endRow: Int, column endColumn: Int) -> String?
 }
 
+/// What `pasteNow` did. Only `sent` wrote anything.
+enum TerminalPasteOutcome: Equatable, Sendable {
+    /// Handed to the connection in that call.
+    case sent
+    /// It could not be written now, so nothing was written or queued.
+    case notReady
+    /// The program has not asked for bracketed paste and the caller wanted one.
+    case notBracketed
+}
+
 /// Where a terminal search stands: the shown match's place among all of them, 1 the newest.
 struct TerminalFindResult: Equatable, Sendable {
     let index: Int
     let total: Int
+}
+
+/// How far a search has got: what the find bar's label is made of.
+struct TerminalFindStatus: Equatable, Sendable {
+    let total: Int
+    /// The selected match, 1 the newest; nil when none is selected yet.
+    let index: Int?
+    let complete: Bool
+
+    /// The bar's text for a search that has this status, and "" before there is one.
+    static func label(_ status: TerminalFindStatus?, searched: Bool) -> String {
+        // No search: nothing yet, or the pane closed. Neither is "No results".
+        guard let status else { return "" }
+        if !status.complete { return status.total > 0 ? "\(status.total)+" : "Searching…" }
+        guard status.total > 0 else { return "No results" }
+        guard let index = status.index else { return "\(status.total) results" }
+        return "\(index) of \(status.total)"
+    }
 }
 
 extension TerminalSurfaceConnection {
@@ -58,6 +102,12 @@ extension TerminalSurfaceConnection {
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
     func find(_ query: String, in paneID: String, older: Bool, request: UInt64) -> TerminalFindResult? { nil }
     func endFind() {}
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
+    func restartFind(_ query: String, in paneID: String, request: UInt64) -> TerminalFindResult? { nil }
+    func findStatus(in paneID: String) -> TerminalFindStatus? { nil }
+    func searchedLines(in paneID: String) -> Int? { nil }
+    func widenHistory(in paneID: String) {}
+    func cancelWidening() {}
     func selectedText(in paneID: String, generation: UInt64,
                       fromRow startRow: Int, column startColumn: Int,
                       toRow endRow: Int, column endColumn: Int) -> String? { nil }
@@ -122,4 +172,7 @@ final class TUITerminalPresentation: TerminalPresentation, @unchecked Sendable {
         stream.sendPopupInput(event, terminalID: terminalID)
     }
     func closePopup() -> Bool { stream.closePopup() }
+    func pasteNow(_ text: String, to paneID: String, bracketedOnly: Bool) -> TerminalPasteOutcome {
+        stream.pasteNow(text, to: paneID, bracketedOnly: bracketedOnly)
+    }
 }

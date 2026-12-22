@@ -53,6 +53,29 @@ final class CrewClaudeAcceptanceTests: XCTestCase {
         XCTAssertNoThrow(try registry.clear(crew), "Forgetting nothing is fine")
     }
 
+    /// A restart relaunches what was started: no preview, and sensitive options only as accepted.
+    func testARestartNeedsNoPreviewButSensitiveOptionsMustBeTheAcceptedOnes() throws {
+        XCTAssertNoThrow(try registry.authorizeRestart(.none, crew: crew), "no options")
+        // #502: a crew that sets no mode has wooloo's Auto, which is sensitive, so only a mode that relaxes nothing is "plain".
+        let plain = try options("[claude]\npermission_mode = \"plan\"\ndisallowed_tools = [\"Bash\"]")
+        XCTAssertFalse(plain.hasSensitive)
+        XCTAssertNoThrow(try registry.authorizeRestart(plain, crew: crew), "options that set nothing sensitive restart as they are")
+        let unset = try options("")
+        XCTAssertTrue(unset.hasSensitive)
+        XCTAssertThrowsError(try registry.authorizeRestart(unset, crew: crew), "the default Auto is confirmed once, before a restart too")
+        try registry.record(crew, "/repo", try XCTUnwrap(unset.fingerprint))
+        XCTAssertNoThrow(try registry.authorizeRestart(unset, crew: crew), "a crew that confirmed it at its start")
+        try registry.clear(crew)
+        let risky = try options(sensitive)
+        XCTAssertThrowsError(try registry.authorizeRestart(risky, crew: crew)) {
+            XCTAssertTrue($0.localizedDescription.contains("Press Bring Up and confirm them"), $0.localizedDescription)
+        }
+        try registry.record(crew, "/repo", try XCTUnwrap(risky.fingerprint))
+        XCTAssertNoThrow(try registry.authorizeRestart(risky, crew: crew))
+        XCTAssertThrowsError(try registry.authorizeRestart(try options(other), crew: crew), "another options than the accepted")
+        XCTAssertEqual(registry.accepted(crew), risky.fingerprint, "a restart forgets and records nothing")
+    }
+
     func testTheRecordIsPrivateAndSaysWhatWasAcceptedWhen() throws {
         let moment = Date(timeIntervalSince1970: 1_800_000_000)
         try CrewClaudeAcceptance.files(in: directory, now: { moment }).record(crew, "/repo", "f1")
@@ -113,10 +136,30 @@ final class CrewClaudeAcceptanceTests: XCTestCase {
         try registry.authorize(options, crew: crew, root: "/repo", confirmed: confirmed, preview: preview)
     }
 
-    func testACrewWithoutOptionsStartsAsItAlwaysDidAndForgetsWhatWasAccepted() throws {
+    func testACrewWithNoClaudeRoleHasNoOptionsAndForgetsWhatWasAccepted() throws {
         try registry.record(crew, "/repo", "f1")
         try authorize(.none, preview: nil)
         XCTAssertNil(registry.accepted(crew))
+    }
+
+    /// #502: a crew that sets no mode starts in wooloo's Auto, and Auto is confirmed like any option that relaxes asking.
+    func testACrewThatSetsNoModeIsAskedOnceAboutWoolooDefault() throws {
+        let unset = try options("")
+        let fingerprint = try XCTUnwrap(unset.fingerprint)
+        XCTAssertTrue(unset.hasSensitive)
+        XCTAssertThrowsError(try authorize(unset)) { error in
+            XCTAssertTrue("\(error)".hasPrefix("The Claude options of this crew need your confirmation before it starts."), "\(error)")
+        }
+        XCTAssertThrowsError(try authorize(unset, preview: nil))
+        try authorize(unset, confirmed: fingerprint)
+        XCTAssertEqual(registry.accepted(crew), fingerprint)
+        try authorize(unset)
+        // Asking for Auto by name is the same start: already accepted.
+        try authorize(try options("[claude]\npermission_mode = \"auto\""))
+        // Going back to Claude's default forgets it, so returning to wooloo's asks again.
+        try authorize(try options("[claude]\npermission_mode = \"default\""))
+        XCTAssertNil(registry.accepted(crew))
+        XCTAssertThrowsError(try authorize(unset))
     }
 
     func testOptionsThatRelaxNothingStartWithoutAskingButNeedAPlan() throws {

@@ -204,7 +204,7 @@ final class WorkspaceSessionPersistenceTests: XCTestCase {
     }
 
     /// Edits restored after a relaunch over a file an agent changed meanwhile are kept and marked;
-    /// Cancel keeps both versions, and Keep Mine then saves them.
+    /// Cancel keeps both versions, and Keep Mine then a save and its confirmation write the edits.
     func testRestoredEditsOverAFileChangedWhileClosedAreKeptAndMarked() async throws {
         let first = await store()
         await open("a.txt", in: first)
@@ -229,6 +229,10 @@ final class WorkspaceSessionPersistenceTests: XCTestCase {
 
         restarted.keepEdits(id)
         restarted.save(id)
+        await settle(restarted)
+        XCTAssertTrue(restarted.documents[0].asksToOverwrite, "Keep Mine keeps the tab changed on disk, so a save asks")
+        XCTAssertEqual(try sandbox.read("a.txt", in: "repo"), "external\n")
+        restarted.overwrite(id)
         await settle(restarted)
         XCTAssertEqual(try sandbox.read("a.txt", in: "repo"), "mine\n")
         XCTAssertFalse(restarted.documents[0].isDirty)
@@ -612,6 +616,74 @@ final class WorkspaceSessionPersistenceTests: XCTestCase {
         try await flush.value
         let restored = try await WorkspaceSessionPersistence(root: root).restore(space)
         XCTAssertEqual(restored.session.documents.map(\.text), ["edited during disk wait"])
+    }
+
+    // MARK: Documents of a kind this version does not know
+
+    private func document(_ path: String) -> WorkspaceDocument {
+        WorkspaceDocument(space: space, location: location, path: path, kind: .file)
+    }
+
+    /// Rewrites the kind of one saved document, as a later version that added a kind would have saved it.
+    private func renameKind(ofDocumentAt index: Int, to kind: String) throws {
+        let url = sessionURL()
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var documents = try XCTUnwrap(json["documents"] as? [[String: Any]])
+        documents[index]["kind"] = kind
+        json["documents"] = documents
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+    }
+
+    /// A newer version's document kinds are left out, not a reason to move the whole session aside.
+    func testASessionWithAnUnknownDocumentKindKeepsTheOthersAndTheActiveTab() async throws {
+        let (first, future, last) = (document("a.txt"), document("b.txt"), document("c.txt"))
+        try await disk.save(WorkspaceSessionSnapshot(space: space, activeDocument: last.backupID,
+                                                    documents: [first, future, last].map { WorkspaceDocumentSnapshot($0) }))
+        try renameKind(ofDocumentAt: 1, to: "kindFromTheFuture")
+        let restored = try await disk.restore(space)
+        XCTAssertEqual(restored.session.documents.map(\.path), ["a.txt", "c.txt"])
+        XCTAssertEqual(restored.session.activeDocument, last.backupID, "The active tab is kept by id, not by position")
+        XCTAssertTrue(restored.warnings.isEmpty, "\(restored.warnings)")
+        let siblings = try FileManager.default.contentsOfDirectory(at: sessionURL().deletingLastPathComponent(), includingPropertiesForKeys: nil)
+        XCTAssertFalse(siblings.contains { $0.lastPathComponent.hasPrefix("session-recovery-") }, "The session is not treated as corrupt")
+    }
+
+    func testSkippingTheActiveDocumentLeavesNoActiveTab() async throws {
+        let (skipped, kept) = (document("a.txt"), document("b.txt"))
+        try await disk.save(WorkspaceSessionSnapshot(space: space, activeDocument: skipped.backupID,
+                                                    documents: [skipped, kept].map { WorkspaceDocumentSnapshot($0) }))
+        try renameKind(ofDocumentAt: 0, to: "kindFromTheFuture")
+        let restored = try await disk.restore(space)
+        XCTAssertEqual(restored.session.documents.map(\.path), ["b.txt"])
+        XCTAssertFalse(restored.session.documents.contains { $0.backupID == restored.session.activeDocument })
+    }
+
+    func testAKnownKindWithADamagedDocumentStillFailsTheSession() async throws {
+        try await disk.save(WorkspaceSessionSnapshot(space: space, documents: [WorkspaceDocumentSnapshot(document("a.txt"))]))
+        let url = sessionURL()
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var documents = try XCTUnwrap(json["documents"] as? [[String: Any]])
+        documents[0].removeValue(forKey: "path")
+        json["documents"] = documents
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        let restored = try await disk.restore(space)
+        XCTAssertFalse(restored.warnings.isEmpty, "A damaged document is still reported and its file preserved")
+        XCTAssertTrue(restored.session.documents.isEmpty)
+    }
+
+    func testTheReviewKindRoundTripsAndHasAnIcon() throws {
+        let review = WorkspaceDocument(space: space, location: location, path: "", kind: .review)
+        let data = try JSONEncoder().encode(WorkspaceDocumentSnapshot(review))
+        XCTAssertEqual(try JSONDecoder().decode(WorkspaceDocumentSnapshot.self, from: data).kind, .review)
+        XCTAssertEqual(WorkspaceDocumentKind.review.icon, "checklist")
+        // The tab Review Changes opens restores: its path is the worktree, "." (#397, Mac pass).
+        let opened = WorkspaceDocument(space: space, location: location, path: ".", kind: .review)
+        let restored = try WorkspaceDocumentSnapshot(opened).document()
+        XCTAssertEqual(restored.kind, .review)
+        XCTAssertEqual(restored.path, ".")
+        var escaping = WorkspaceDocumentSnapshot(opened)
+        escaping.path = "../elsewhere"
+        XCTAssertThrowsError(try escaping.document(), "Only the worktree itself")
     }
 }
 

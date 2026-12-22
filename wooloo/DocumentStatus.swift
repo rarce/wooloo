@@ -117,26 +117,62 @@ struct DocumentBanner<Actions: View>: View {
     @Environment(\.woolooTheme) private var theme
     let message: String
     var onClose: (() -> Void)?
+    /// An icon-only Help button on the message's own line, in each layout and not among `actions`: it adds no row. It takes
+    /// its ~28 pt inside the layout it belongs to, so at most the "beside" layout gives way to "below" slightly wider; had
+    /// it sat outside `ViewThatFits`, every layout would be measured 28 pt narrower and a banner could fall from one row
+    /// of buttons to three (#482).
+    var onHelp: (() -> Void)?
+    /// The glyph before the message: the warning triangle, or what a strip of the editor's own kind uses.
+    var symbol = "exclamationmark.triangle.fill"
+    /// The close button's help and VoiceOver label, for a banner whose close means something more particular.
+    var closeHelp = "Close this message"
+    var closeLabel = "Close Message"
+    /// Whether VoiceOver is told when it appears; off where something else announces what it says.
+    var announces = true
     @ViewBuilder var actions: Actions
+
+    @ViewBuilder private var helpButton: some View {
+        if let onHelp {
+            Button(action: onHelp) {
+                Image(systemName: "questionmark.circle")
+                    .font(.system(size: typography.tiny))
+                    .frame(width: typography.metric(20), height: typography.metric(20))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(EditorHelp.title)
+            .accessibilityLabel("Help")
+        }
+    }
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            Image(systemName: symbol)
                 .foregroundStyle(theme.warning)
                 .accessibilityHidden(true)
             // Buttons beside the message, below it, or stacked, as the panel's width allows.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    text.frame(minWidth: typography.metric(220), idealWidth: typography.metric(220),
-                               maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .top, spacing: 8) {
+                        text.frame(minWidth: typography.metric(220), idealWidth: typography.metric(220),
+                                   maxWidth: .infinity, alignment: .leading)
+                        helpButton
+                    }
                     HStack(spacing: 8) { actions }.fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    text.frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .top, spacing: 8) {
+                        // An ideal width the row can offer, so the message wraps over the buttons in one row.
+                        text.frame(minWidth: 0, idealWidth: typography.metric(220), maxWidth: .infinity, alignment: .leading)
+                        helpButton
+                    }
                     HStack(spacing: 8) { actions }.fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    text.frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .top, spacing: 8) {
+                        text.frame(maxWidth: .infinity, alignment: .leading)
+                        helpButton
+                    }
                     actions
                 }
             }
@@ -148,16 +184,16 @@ struct DocumentBanner<Actions: View>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Close this message")
-                .accessibilityLabel("Close Message")
+                .help(closeHelp)
+                .accessibilityLabel(closeLabel)
             }
         }
         .font(.system(size: typography.body))
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(theme.warning.opacity(0.12))
-        .onAppear { AccessibilityNotification.Announcement(message).post() }
-        .onChange(of: message) { _, message in AccessibilityNotification.Announcement(message).post() }
+        .onAppear { if announces { AccessibilityNotification.Announcement(message).post() } }
+        .onChange(of: message) { _, message in if announces { AccessibilityNotification.Announcement(message).post() } }
     }
 
     private var text: some View {
@@ -165,5 +201,31 @@ struct DocumentBanner<Actions: View>: View {
             .lineLimit(4)
             .fixedSize(horizontal: false, vertical: true)
             .help(message)
+    }
+}
+
+/// The banner's main button (#480 N7): the theme's accent as a fill, whatever the window's state. The system's
+/// `.borderedProminent` turns gray in a window that is not key, which is how the banner reads in the snapshots and
+/// beside a terminal that has the keyboard.
+struct DocumentProminentButtonStyle: ButtonStyle {
+    @Environment(\.woolooTheme) private var theme
+    @Environment(\.woolooTypography) private var typography
+    @Environment(\.isEnabled) private var isEnabled
+
+    /// Black or white, whichever reads better on the accent.
+    static func foreground(on accent: NSColor) -> NSColor {
+        let black = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1), white = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+        return WoolooTheme.contrastRatio(accent, black) >= WoolooTheme.contrastRatio(accent, white) ? black : white
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        let accent = NSColor(theme.accent)
+        configuration.label
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .foregroundStyle(Color(nsColor: Self.foreground(on: accent)))
+            .background(theme.accent.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: 6))
+            .opacity(isEnabled ? 1 : 0.4)
+            .contentShape(RoundedRectangle(cornerRadius: 6))
     }
 }

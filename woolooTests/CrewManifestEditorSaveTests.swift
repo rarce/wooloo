@@ -42,11 +42,12 @@ final class CrewManifestEditorSaveTests: XCTestCase {
     @discardableResult
     private func save(_ roles: [CrewDraft.Role], writer: String = "fx-lead", revision expected: String?? = nil,
                       directory: String? = nil, terminals: () throws -> [CoreTerminal] = { [] },
+                      remote: () -> CrewManifestTransition.Remote = { .unasked },
                       board: CrewManifestTransition.BoardCheck = { _, _ in nil }, state: URL? = nil,
                       lockWait: TimeInterval = 10) throws -> CrewManifestStore.Saved {
         try CrewManifestStore.saveBlocking(
             CrewManifestEditorTests.draft(roles, writer: writer), in: directory ?? repo,
-            revision: expected ?? revision, session: "crew-fixtures", terminals: terminals, board: board,
+            revision: expected ?? revision, session: "crew-fixtures", terminals: terminals, remote: remote, board: board,
             stateDirectory: state ?? sessions, lockWait: lockWait)
     }
 
@@ -273,6 +274,296 @@ final class CrewManifestEditorSaveTests: XCTestCase {
         let folder = sessions.appendingPathComponent(session)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try json.write(to: folder.appendingPathComponent("terminals.json"), atomically: true, encoding: .utf8)
+    }
+
+    // MARK: Roles on machines (#440, phase 4, T1 and T2)
+
+    /// The fake core and a connection to it; `fx-dev` is placed on build-box, a connected machine, by `declare`.
+    private func machine(_ configure: (FakeCore) -> Void = { _ in }) throws -> (core: FakeCore, connection: CoreConnection) {
+        let core = FakeCore()
+        core.machines = [["name": "build-box", "state": "connected", "version": "0.1.23", "id": "core-box"]]
+        configure(core)
+        let connection = CoreConnection(transport: core.connect())
+        try connection.open()
+        return (core, connection)
+    }
+
+    private func declare(_ role: String = "fx-dev", on machine: String = "build-box", session: String? = nil, core: String? = nil) throws {
+        try write(CrewHosts().placing(role: role, on: machine, root: "/home/ci/wooloo", session: session, core: core))
+    }
+
+    private func write(_ hosts: CrewHosts) throws {
+        try hosts.encode().write(toFile: repo + "/.git/" + CrewHosts.file, atomically: true, encoding: .utf8)
+    }
+
+    /// `fx-dev` with another prompt, saved over `connection` as the app does.
+    @discardableResult
+    private func edit(_ roles: [CrewDraft.Role]? = nil, over connection: CoreConnection) throws -> CrewManifestStore.Saved {
+        try save(roles ?? [lead, changedDev], terminals: { try connection.call("terminal.list", [:], as: CoreTerminalRows<CoreTerminal>.self).terminals },
+                 remote: { .asking(connection) })
+    }
+
+    /// The role's terminal on build-box, with the labels that a launch gives it.
+    private func onTheBox(_ role: String = "fx-dev", labels: [String: String] = [:]) -> CoreTerminal {
+        let own = ["crew.project": CrewManifestTransition.crewID(root: repo), "crew.tab": role]
+        return CoreTerminal(address: "build-box/t2", labels: own.merging(labels) { $1 })
+    }
+
+    private var restore: String { get throws { try String(contentsOf: Self.fixtures.appendingPathComponent("manifests/base.toml"), encoding: .utf8) } }
+
+    func testARoleThatRunsOnAMachineKeepsWhatItWasTold() throws {
+        let (core, connection) = try machine()
+        defer { connection.close() }
+        let what = "before changing its instructions, peers or board writer."
+        let ours = [CrewStarHealth.serverLabel: core.coreID, CrewStarHealth.sessionLabel: "crew-fixtures"]
+        // The labels of the terminal, the session its placement names, and what is said.
+        let cases: [([String: String], String?, String)] = [
+            (ours, nil, "Close the terminal for fx-dev on build-box in session crew-fixtures \(what)"),
+            ([:], "a", "Close the terminal for fx-dev on build-box in session a \(what)"),
+            ([:], nil, "Close the terminal for fx-dev on build-box \(what)"),
+            ([CrewStarHealth.serverLabel: "another", CrewStarHealth.sessionLabel: "crew-fixtures"], "crew-fixtures",
+             "Another herdr-core started fx-dev on build-box (its session is called crew-fixtures; it may be on another Mac). Stop it on build-box \(what)"),
+            ([CrewStarHealth.serverLabel: core.coreID, CrewStarHealth.sessionLabel: "a b\n"], nil, "Close the terminal for fx-dev on build-box \(what)"),
+            ([CrewStarHealth.serverLabel: "another", CrewStarHealth.sessionLabel: "a b\n"], nil,
+             "Another herdr-core started fx-dev on build-box (it may be on another Mac). Stop it on build-box \(what)"),
+        ]
+        for (labels, session, text) in cases {
+            try declare(session: session)
+            core.update { $0.terminals = [self.onTheBox(labels: labels)]; $0.calls = [] }
+            assertFails(text) { try edit(over: connection) }
+            assertFails(text) { try edit([lead], over: connection) }
+            assertFails(text) { try edit([lead, dev, .init(original: nil, name: "fx-qa", prompt: "Test.")], over: connection) }
+            XCTAssertEqual(core.callsTo("machine.exec").count, 0, "the list says it: the machine is not asked")
+        }
+        // Another role's prompt, or the order, is nothing that it was told.
+        var changedLead = lead
+        changedLead.prompt = "Lead."
+        try edit([changedLead, dev], over: connection)
+        XCTAssertEqual(core.callsTo("machine.list").count + core.callsTo("machine.exec").count, 0)
+        // A finished one, and one of another crew.
+        try restore.write(toFile: manifestPath, atomically: true, encoding: .utf8)
+        core.update { fake in
+            fake.terminals = [CoreTerminal(address: "build-box/t2", labels: self.onTheBox().labels, state: "finished"),
+                              self.onTheBox(labels: ["crew.project": "crew-0000000000000000"])]
+            fake.terminalsAnswer = ["build-box": (0, #"{"terminals":[]}"#, "")]
+        }
+        XCTAssertEqual(try edit(over: connection).warnings, [])
+    }
+
+    /// The label is the machine's word: it cannot keep out the edits of a role that this Mac did not place there, nor hide the one it did.
+    func testATerminalUnderAnotherNameWarnsAndDoesNotRefuse() throws {
+        let (core, connection) = try machine { $0.machines += [["name": "other-box", "state": "connected", "id": "core-2"]] }
+        defer { connection.close() }
+        var changedLead = lead
+        changedLead.prompt = "Lead."
+        let added = CrewDraft.Role(original: nil, name: "fx-qa", prompt: "Test.")
+        func says(_ machine: String, _ other: String?, _ role: String) -> String {
+            "\(machine) has a terminal \(other.map { "that says it is \($0)" } ?? "of this crew that is none of its roles"). If \(role) runs there, it keeps its old instructions."
+        }
+        func edited(_ roles: [CrewDraft.Role], placing hosts: CrewHosts?, _ terminals: [CoreTerminal]) throws -> [String] {
+            try restore.write(toFile: manifestPath, atomically: true, encoding: .utf8)
+            if let hosts { try write(hosts) } else { try? FileManager.default.removeItem(atPath: repo + "/.git/" + CrewHosts.file) }
+            core.update { $0.terminals = terminals; $0.calls = [] }
+            return try edit(roles, over: connection).warnings
+        }
+        let box = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/srv/a", session: "crew-fixtures", core: "core-box")
+        let posing = [onTheBox("fx-lead")]
+        XCTAssertEqual(try edited([changedLead, dev], placing: box, posing), [says("build-box", "fx-lead", "fx-lead")])
+        XCTAssertEqual(core.callsTo("machine.exec").count, 0, "fx-dev was told nothing new")
+        XCTAssertEqual(try edited([lead, changedDev], placing: box, posing), [says("build-box", "fx-lead", "fx-dev")])
+        XCTAssertEqual(try edited([lead, dev, added], placing: box, posing),
+                       [says("build-box", "fx-lead", "fx-dev"), says("build-box", "fx-lead", "fx-lead")])
+        // A name that is no role's is not repeated.
+        XCTAssertEqual(try edited([lead, changedDev], placing: box, [onTheBox("anything it likes")]), [says("build-box", nil, "fx-dev")])
+        // Also when the machine released a role that another session started.
+        let released = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/srv/a", session: "a", core: "core-box")
+        XCTAssertEqual(try edited([lead, changedDev], placing: released, posing), [says("build-box", "fx-lead", "fx-dev")])
+        // Taken off the machine where it runs: with no hosts file, and placed on another machine that does not have it.
+        XCTAssertEqual(try edited([lead, changedDev], placing: nil, [onTheBox()]), [says("build-box", "fx-dev", "fx-dev")])
+        XCTAssertEqual(core.calls.map(\.method), ["terminal.list"])
+        let moved = try CrewHosts().placing(role: "fx-dev", on: "other-box", root: "/srv/a", session: "crew-fixtures")
+        XCTAssertEqual(try edited([lead, changedDev], placing: moved, [onTheBox()]), [says("build-box", "fx-dev", "fx-dev")])
+        XCTAssertEqual(try edited([changedLead, dev], placing: moved, [onTheBox()]), [], "fx-dev was told nothing new")
+    }
+
+    func testARowOfAMachineThatCannotBeReadStopsNoSave() throws {
+        let (core, connection) = try machine { fake in
+            fake.terminals = [self.onTheBox(), CoreTerminal(address: "t9")]
+            fake.facts["build-box/t2"] = ["labels": 5]
+            fake.terminalsAnswer = ["build-box": (0, #"{"terminals":[]}"#, "")]
+        }
+        defer { connection.close() }
+        XCTAssertEqual(try edit(over: connection).warnings, [])
+        try declare(session: "crew-fixtures")
+        try restore.write(toFile: manifestPath, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try edit(over: connection).warnings, [])
+        try restore.write(toFile: manifestPath, atomically: true, encoding: .utf8)
+        core.update { $0.facts["t9"] = ["labels": 5] }
+        XCTAssertThrowsError(try edit(over: connection), "a row of this Mac may be a role that runs") { XCTAssertTrue($0 is DecodingError, "\($0)") }
+        XCTAssertEqual(content, try restore)
+    }
+
+    private final class AskedAt: @unchecked Sendable {
+        private let lock = NSLock()
+        private var held: [TimeInterval] = []
+        func add() { lock.withLock { held.append(ProcessInfo.processInfo.systemUptime) } }
+        var times: [TimeInterval] { lock.withLock { held } }
+    }
+
+    /// The project's lock is held while they are asked.
+    func testMachinesThatHangAreWaitedForTogetherAndNoLongerThanTheLimit() throws {
+        XCTAssertEqual(CrewManifestTransition.Remote.limit, 10)
+        let (core, connection) = try machine { fake in
+            fake.machines += [["name": "third-box", "state": "connected", "id": "core-3"]]
+            fake.holdReplyIf = { $0.method == "machine.exec" && $0.params["on"] as? String == "build-box" }
+        }
+        defer { connection.close() }
+        let hosts = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/srv/a").placing(role: "fx-lead", on: "third-box", root: "/srv/a")
+        try write(hosts)
+        let added = CrewDraft.Role(original: nil, name: "fx-qa", prompt: "Test.")
+        func timed(_ hangs: @escaping (FakeCore.Call) -> Bool) throws -> (warnings: [String], seconds: TimeInterval) {
+            try restore.write(toFile: manifestPath, atomically: true, encoding: .utf8)
+            core.update { $0.holdReplyIf = hangs }
+            var seconds: TimeInterval = 0
+            let asked = AskedAt()
+            core.update { $0.onCall = { method, _ in if method == "machine.exec" { asked.add() } } }
+            defer {
+                core.update { $0.onCall = nil }
+                XCTAssertEqual(asked.times.count, 2)
+                XCTAssertLessThan((asked.times.last ?? 9) - (asked.times.first ?? 0), 0.5, "one waits for the other")
+            }
+            let saved = try save([lead, dev, added], remote: {
+                let remote = CrewManifestTransition.Remote.asking(connection, limit: 1)
+                return .init(core: remote.core) { placed, crew, listed in
+                    let start = ProcessInfo.processInfo.systemUptime
+                    defer { seconds = ProcessInfo.processInfo.systemUptime - start }
+                    return remote.presence(placed, crew, listed)
+                }
+            })
+            return (saved.warnings, seconds)
+        }
+        func unchecked(_ machine: String, _ role: String) -> String {
+            "\(machine) could not be checked: if \(role) runs there, it keeps its old instructions until it is brought up again"
+        }
+        let one = try timed { $0.method == "machine.exec" && $0.params["on"] as? String == "third-box" }
+        XCTAssertEqual(one.warnings, [unchecked("third-box", "fx-lead")], "the other one, of a later role, answered")
+        let both = try timed { $0.method == "machine.exec" }
+        XCTAssertEqual(both.warnings, [unchecked("third-box", "fx-lead"), unchecked("build-box", "fx-dev")], "in the manifest's order")
+        for seconds in [one.seconds, both.seconds] {
+            XCTAssertGreaterThan(seconds, 0.9)
+            XCTAssertLessThan(seconds, 1.8)
+        }
+        XCTAssertEqual(core.callsTo("machine.exec").compactMap { $0.params["timeout"] as? Double }.filter { $0 > 1 }, [])
+        core.update { $0.holdReplyIf = nil }
+    }
+
+    func testARoleThatNoTerminalShowsIsJudgedByItsMachine() throws {
+        enum Machine: CaseIterable { case absent, unlisted, silent, down, another }
+        let checked = "The crew places fx-dev on build-box, which cannot be checked"
+        let unlisted = "build-box has a terminal of this crew that this core did not list. Close it on build-box before changing the instructions, peers or board writer of fx-dev."
+        let old = "build-box could not be checked: if fx-dev runs there, it keeps its old instructions until it is brought up again"
+        let other = "fx-dev was started on another machine that was called build-box, which cannot be checked; if it no longer runs there, "
+            + "take the role off the machine and place it again"
+        let held = "fx-dev was started from session a; edit from there or stop it first"
+        // Nil: the edit goes through with nothing to say.
+        func expected(_ session: String?, _ core: String?, _ machine: Machine) -> (refused: Bool, text: String?) {
+            switch (session, machine) {
+            case (nil, .absent): return (false, nil)
+            case (nil, .unlisted): return (true, unlisted)
+            case (nil, _): return (false, old)
+            case ("a", .absent) where core != nil: return (false, nil)
+            case ("a", _): return (true, held)
+            case (_, .absent): return (false, nil)
+            case (_, .unlisted): return (true, unlisted)
+            case (_, .another): return (true, other)
+            default: return (true, checked)
+            }
+        }
+        for (session, core) in [(nil, nil), ("a", nil), ("a", "core-box"), ("crew-fixtures", nil), ("crew-fixtures", "core-box")] as [(String?, String?)] {
+            for state in Machine.allCases {
+                // Without the id that a launch notes, nothing tells another machine from this one.
+                if state == .another && core == nil { continue }
+                let (fake, connection) = try machine { fake in
+                    switch state {
+                    case .absent: break
+                    case .unlisted:
+                        fake.slowMachines = ["build-box"]
+                        fake.terminals = [self.onTheBox()]
+                    case .silent: fake.terminalsAnswer = ["build-box": (127, "", "hc: not found")]
+                    case .down: fake.machines = [["name": "build-box", "state": "unreachable"]]
+                    case .another: fake.machines = [["name": "build-box", "state": "connected", "id": "core-other"]]
+                    }
+                }
+                defer { connection.close() }
+                try restore.write(toFile: manifestPath, atomically: true, encoding: .utf8)
+                try declare(session: session, core: core)
+                let (refused, text) = expected(session, core, state)
+                let name = "session \(session ?? "none"), core \(core ?? "none"), \(state)"
+                if refused {
+                    XCTAssertThrowsError(try edit(over: connection), name) { XCTAssertEqual($0.localizedDescription, text, name) }
+                    XCTAssertEqual(content, try restore, "a refused save writes nothing")
+                } else {
+                    XCTAssertEqual(try edit(over: connection).warnings, text.map { [$0] } ?? [], name)
+                    XCTAssertTrue(content.contains("Changed."), name)
+                }
+                XCTAssertLessThanOrEqual(fake.callsTo("machine.list").count, 1, name)
+                if state == .down || state == .another || session == "a" && core == nil { XCTAssertEqual(fake.callsTo("machine.exec").count, 0, name) }
+            }
+        }
+    }
+
+    func testOnlyAnEditThatChangesWhatAPlacedRoleWasToldAsksItsMachine() throws {
+        let (core, connection) = try machine { $0.machines += [["name": "third-box", "state": "connected", "id": "core-3"]] }
+        defer { connection.close() }
+        try declare(session: "crew-fixtures")
+        var changedLead = lead
+        changedLead.prompt = "Lead."
+        try edit([dev, changedLead], over: connection)
+        XCTAssertEqual(core.calls.filter { $0.method.hasPrefix("machine.") }.count, 0)
+        // An unreadable file matters to the same edits, and to no other.
+        try "{".write(toFile: repo + "/.git/" + CrewHosts.file, atomically: true, encoding: .utf8)
+        try edit([changedLead, dev], over: connection)
+        assertFails("wooloo-crew-hosts.json cannot be read, so the roles on other machines cannot be checked. "
+                    + "Fix it before changing instructions, peers or board writer.") { try edit([changedLead, changedDev], over: connection) }
+        // Each placed role that the edit touches is asked about, `machine.list` once; one that is no role of the crew is not.
+        try write(CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/srv/a").placing(role: "fx-gone", on: "third-box", root: "/srv/a"))
+        try edit([changedLead, changedDev], over: connection)
+        XCTAssertEqual(core.callsTo("machine.list").count, 1)
+        XCTAssertEqual(core.callsTo("machine.exec").compactMap { $0.params["on"] as? String }, ["build-box"])
+        try restore.write(toFile: manifestPath, atomically: true, encoding: .utf8)
+        core.update { $0.calls = [] }
+        try write(CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/srv/a").placing(role: "fx-lead", on: "third-box", root: "/srv/a"))
+        try edit([changedLead, changedDev], over: connection)
+        XCTAssertEqual(core.callsTo("machine.list").count, 1)
+        XCTAssertEqual(core.callsTo("machine.exec").compactMap { $0.params["on"] as? String }.sorted(), ["build-box", "third-box"])
+    }
+
+    func testTheFirstRefusalIsThatOfTheFirstRoleAndALocalOneComesBeforeThem() throws {
+        let (core, connection) = try machine { $0.machines += [["name": "a-box", "state": "unreachable"]] }
+        defer { connection.close() }
+        // In the manifest fx-lead comes first; by the machines' names fx-dev would.
+        try write(CrewHosts().placing(role: "fx-dev", on: "a-box", root: "/srv/a", session: "crew-fixtures")
+            .placing(role: "fx-lead", on: "build-box", root: "/srv/a", session: "a"))
+        let added = CrewDraft.Role(original: nil, name: "fx-qa", prompt: "Test.")
+        assertFails("fx-lead was started from session a") { try edit([lead, dev, added], over: connection) }
+        XCTAssertEqual(core.callsTo("machine.list").count, 0, "no answer matters after it")
+        try write(CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/srv/a", session: "a")
+            .placing(role: "fx-lead", on: "a-box", root: "/srv/a", session: "crew-fixtures"))
+        assertFails("The crew places fx-lead on a-box, which cannot be checked") { try edit([lead, dev, added], over: connection) }
+        core.update { $0.terminals = [self.terminal("fx-dev")] }
+        assertFails("Close the terminal for fx-dev in session crew-fixtures") { try edit([lead, dev, added], over: connection) }
+    }
+
+    func testACrewWithNoPlacedRoleAsksNothingMore() throws {
+        let (core, connection) = try machine { $0.terminals = [self.onTheBox()] }
+        defer { connection.close() }
+        try edit(over: connection)
+        try restore.write(toFile: manifestPath, atomically: true, encoding: .utf8)
+        var hubOnly = CrewHosts()
+        hubOnly.hub = "fx-lead"
+        try write(hubOnly)
+        try edit(over: connection)
+        XCTAssertEqual(core.calls.map(\.method).filter { $0 != "hello" }, ["terminal.list", "terminal.list"])
     }
 
     func testAnExtraInstanceInAnotherSessionCounts() throws {

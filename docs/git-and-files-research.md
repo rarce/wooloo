@@ -98,6 +98,38 @@ panel share one SSH batch and its cache. File-version caches, refresh caches, an
 remain private to their implementation files. Only helpers used across those boundaries have
 module visibility; callers continue to use the existing `WorkspaceFiles` methods.
 
+## Staging and discarding lines
+
+`HunkSelection.apply` (Foundation only) is the one function behind stage, unstage and discard of hunks
+and lines: it takes the file's bytes, the patch's hunks and the chosen changed lines, and walks the
+hunks with positions in the base, comparing every line it consumes with the patch's own bytes. A
+difference means the file moved since the patch: nothing is written. `WorkspaceFiles+GitStaging.swift`
+runs it against the right base:
+
+- **Stage and unstage** write the index directly (`hash-object -w --stdin --no-filters`, then
+  `update-index --cacheinfo`), never the work tree, in one script per call. The patch must be the
+  Unstaged one (index to work tree) for stage and the Staged one (HEAD to index) for unstage; its
+  `index <old>..<new>` line (`--full-index` is pinned) must name the blobs `stagingBase` read.
+- **Discard** reads the work tree file's clean form, applies the reverse selection in the app, and
+  writes `cat-file --filters` output (smudge, `eol`, `ident`) into a temporary file next to the
+  destination with the destination's permissions, then checks the file's raw hash again right before
+  the `mv`. A whole-file discard is not a line action (Trash and undo belong to the review view).
+- **The index is written under its own lock.** `update-index` has no compare-and-swap, so stage and
+  unstage take `index.lock` themselves (exclusive create), check the entry and the work tree file, copy
+  the index into the lock, let `update-index` change the copy through `GIT_INDEX_FILE` and rename it
+  over the index: no other Git writer can change the entry between the check and the write, and a
+  lock held by someone else is retried with every check repeated, so an entry another process staged
+  while this one waited stops the action. A first version checked and then let `update-index` take the
+  lock, and a loaded CI machine showed the gap of one process start in which another writer's entry
+  was overwritten. The copy keeps the index's modification time (`cp -p`), so racily clean entries stay detectable, and the lock is let go before each verdict is printed and on HUP, INT, TERM and PIPE. A script killed without a chance to clean up (SIGKILL) leaves `index.lock`, like any killed Git.
+- **The work tree has no lock.** A discard's write between its final hash check and the `mv` is
+  lost; that window is one process start long.
+- **Not offered by line**: unmerged, symlink, gitlink, skip-worktree and sparse paths, Git LFS files,
+  untracked paths (stage the whole file first), binary and non-UTF-8 files, patches cut by the output
+  limit and mode-only changes. Lines of a change that also changes the mode keep the entry's old mode.
+- Every script runs from `git rev-parse --show-toplevel`, because a Space root can be a subfolder and
+  patch paths are repository-relative.
+
 ## Gradual concurrency checking
 
 The app remains in Swift 5 language mode. CI's existing test build sets
@@ -153,3 +185,27 @@ listeners, shutting down child sockets, or terminating processes outside the loc
 The listener cancellation handler retains sole ownership of its descriptor close.
 Concurrent `stop()` calls remain idempotent, and calls already on the lifecycle queue
 use the reentrant path instead of synchronously dispatching to the same queue.
+
+## Reading a diff: steps, titles and ignoring whitespace
+
+The review diff reads three ways beyond the plain patch (`diff-reading` spec, `DiffExpansion+Steps.swift`,
+`HunkHeaderFormatter.swift`, `DiffOptions.swift`).
+
+- **Context in steps.** A gap of unchanged lines opens 20 lines at a time from either end (`up` above the
+  next hunk, `down` below the previous one), a file opens whole, and any of it folds back to the default rows.
+  A gap that ends up fully shown is stored as such so it stays open if the gap later grows; the gap after
+  the last hunk, which no hunk names, survives a refresh only while the file's last hunk keeps its id.
+- **Titles.** "Lines 4–10 · func greet" names the new side, the old side for a pure deletion, and what git
+  printed after the closing `@@`, cleaned (controls to a space, format characters shown as `\u{202E}`, cut to
+  60 Characters). A hunk whose numbers cannot be right keeps git's raw header, which is also the tooltip.
+- **Ignoring whitespace (`-w`)** is off by default. What it hides is counted from two numstat runs, plain
+  and with `-w`, as the difference of additions per file: every hidden change is one old line and one new
+  line that git matched while ignoring whitespace, so additions and deletions fall by the same count, and no
+  patch has to be read. A file whose only change is its line endings (CRLF to LF) disappears from the `-w`
+  numstat and counts as whitespace-only.
+- **Why a `-w` patch is marked.** Under `-w` git prints, for a line that differs only in whitespace, the
+  new side's text as context (`  b` becomes `b`: the hunk shows ` b`). The `index` line still names the same
+  blobs, so the staging core's checks pass for stage only when such a line happens to fall in context, and
+  for unstage and discard (which read the new side) they pass always. `WorkspaceFiles.patchText(_:options:)`
+  therefore writes `wooloo-note: ignores-whitespace` into each file's header of a patch made with `-w`
+  (the rules of the not-UTF-8 mark), and the staging actions refuse a file that has it.

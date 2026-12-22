@@ -9,12 +9,16 @@ enum WorkspaceDocumentKind: String, Codable {
     case change
     /// A file's diff within a past commit.
     case commit
+    /// A Space's changes reviewed together (epic #385). Nothing opens one yet; the kind is here so an
+    /// older session file's reader can skip it instead of failing, see `WorkspaceSessionSnapshot`.
+    case review
 
     var icon: String {
         switch self {
         case .file: return "doc.text"
         case .change: return "arrow.left.arrow.right"
         case .commit: return "clock.arrow.circlepath"
+        case .review: return "checklist"
         }
     }
 }
@@ -79,6 +83,11 @@ enum WorkspaceDiskState: Equatable {
     /// The file on disk is now this version, while the tab has unsaved edits (or its reload failed).
     case changed(version: String)
     case deleted
+
+    /// The version of `.changed`, nil otherwise.
+    var changedVersion: String? {
+        if case .changed(let version) = self { version } else { nil }
+    }
 }
 
 struct WorkspaceDocument: Identifiable {
@@ -103,6 +112,12 @@ struct WorkspaceDocument: Identifiable {
     let location: WorkspaceFileLocation
     let path: String
     let kind: WorkspaceDocumentKind
+    /// The root of the Review this file was opened from, for a file of the repository outside that Review's folder (#489): the
+    /// tab's location is then the repository's top level, not the Review's root, and `EditorWorktree` answers with this root,
+    /// so the file's viewed mark, notes and Open in Review are the Review's. It never changes while the tab is open:
+    /// it is part of `id`, so the same file opened from another Review is another tab. Given when the tab is created
+    /// (`WorkspaceDocumentStore.open`, the session's snapshot).
+    private(set) var reviewRoot: String?
     /// Full hash for `.commit` documents.
     var commit: String?
     /// Pre-rename path for `.commit` documents.
@@ -135,6 +150,11 @@ struct WorkspaceDocument: Identifiable {
     var isErrorDismissed = false
     /// Set when the last read found the file over the byte limit.
     var oversizedFile: WorkspaceOversizedFile?
+    /// A `.change` or `.commit` document whose diff was over the read limit: the placeholder it shows in place of
+    /// the diff ("Too large to show (2 MB)"), as the review does.
+    var diffPlaceholder: String?
+    /// Set by the walk of ⌥⌘V: the tab goes to its first change once the gutter has read the changes, until this time.
+    var revealsFirstChangeUntil: Date?
     var reveal: WorkspaceDocumentReveal? {
         didSet { if reveal != nil, markdownMode == .preview { markdownMode = .source } }
     }
@@ -153,7 +173,18 @@ struct WorkspaceDocument: Identifiable {
     /// `path` is empty and `location` is where saving it starts.
     var untitledNumber: Int?
     /// Whether the file on disk still matches `version`; see `WorkspaceDocumentStore.checkDisk`.
-    var diskState = WorkspaceDiskState.current
+    var diskState = WorkspaceDiskState.current {
+        // Kept edits hold only over the version they were kept over: a reload, a save or another change drops them.
+        didSet {
+            if let kept, !EditorKeepMine.holds(kept, diskVersion: diskState.changedVersion) { self.kept = nil }
+        }
+    }
+    /// When the version on disk was detected, for a tab whose file changed under its edits (#451).
+    var diskChangedAt: Date?
+    /// The edits Keep Mine kept over a newer version on disk, until that stops being the disk's (#451).
+    var kept: EditorKeptEdits?
+    /// What changed on disk since the person last looked (#444); nil when nothing is unseen.
+    var unseen: UnseenChange?
     /// Set when saving would overwrite a newer file on disk, to ask first.
     var asksToOverwrite = false
     /// The version on disk that the question asked about: Overwrite replaces only that one, so a
@@ -162,6 +193,14 @@ struct WorkspaceDocument: Identifiable {
     /// Changes when the store replaces `text` with what is on disk, for a shown editor, which
     /// only reads its text binding when it is created, to take the new text.
     var diskReload: UUID?
+    /// How the file was indented when it was loaded, and whether the person chose an indentation for it since (#454). Neither
+    /// is saved: a session restores the text, and the next load detects again.
+    var detectedIndent: EditorIndentStyle?
+    /// What the person chose for this document in the indentation menu: it wins over the detection and the setting.
+    var chosenIndent: EditorIndentStyle?
+    var indentDetected = false
+    /// When Find was refused in a diff tab and told the person where to search (#454); the notice goes away after five seconds.
+    var findNoticeAt: Date?
 
     var isUntitled: Bool { untitledNumber != nil }
     var isDeletedOnDisk: Bool { diskState == .deleted }
@@ -186,7 +225,8 @@ struct WorkspaceDocument: Identifiable {
     }
     var id: String {
         if isUntitled { return "\(space ?? "")|\(location.identity)|untitled|\(backupID.uuidString)" }
-        return "\(space ?? "")|\(location.identity)|\(kind.rawValue)|\(commit ?? "")|\(path)"
+        let base = "\(space ?? "")|\(location.identity)|\(kind.rawValue)|\(commit ?? "")|\(path)"
+        return reviewRoot.map { base + "|review:" + $0 } ?? base
     }
     var isDirty: Bool { isEditable && text != savedText }
     /// The patch a diff document shows.
@@ -199,6 +239,7 @@ struct WorkspaceDocument: Identifiable {
     var displayPath: String { isUntitled ? title : path }
     var title: String {
         if let untitledNumber { return "Untitled-\(untitledNumber)" }
+        if kind == .review { return "Review: " + ((location.root as NSString).lastPathComponent) }
         let name = (path as NSString).lastPathComponent
         return commit.map { "\(name) @ \($0.prefix(7))" } ?? name
     }
@@ -225,6 +266,10 @@ struct WorkspaceDocument: Identifiable {
         if samePath.contains(where: { $0.location != location }) {
             details.append("\(location.machineLabel) · \(location.session) · \(location.workspaceLabel) · \(location.root)")
         }
+        if samePath.contains(where: { $0.reviewRoot != reviewRoot }) {
+            // A tab with no root belongs to the Review of its own location's root, which is the top level for a Review's file.
+            details.append("Review of \(((reviewRoot ?? location.root) as NSString).lastPathComponent)")
+        }
         return details.isEmpty ? title : "\(title) — \(details.joined(separator: " · "))"
     }
 
@@ -234,28 +279,16 @@ struct WorkspaceDocumentView: View {
     @Environment(\.woolooTypography) private var typography
     @Environment(\.woolooTheme) private var theme
     @Binding var document: WorkspaceDocument
-    let onSave: () -> Void
-    var onReload: () -> Void = {}
-    /// The file changed on disk under unsaved edits: keep them, so the next save overwrites it.
-    var onKeepEdits: () -> Void = {}
-    var onCompareDisk: () -> Void = {}
-    var onOpenFile: (String) -> Void = { _ in }
-    var onOpenInDefaultApp: (String) -> Void = { NSWorkspace.shared.open(URL(fileURLWithPath: $0)) }
-    var defaultAppName: (String) -> String? = WorkspaceDocumentView.defaultApplicationName(for:)
-    /// Records where the editor is scrolled. The document store looks the document up by id:
-    /// `document`, a binding to its index, can outlive that index when a tab before it closes.
-    var onScroll: (CGPoint, EditorScrollAnchor?) -> Void = { _, _ in }
-    /// Replaces a range of the document's text while its `textRevision` is still the one given,
-    /// by id like `onScroll`, and returns the new revision; nil when the text changed since. Undo
-    /// of a cell edit made in a notebook preview goes through it, so it never overwrites other
-    /// changes.
-    var onReplaceText: (Int, NSRange, String) -> Int? = { _, _, _ in nil }
+    var actions = EditorHostActions()
     /// Where the document's Markdown or notebook preview is scrolled, kept by the document store.
     var previewScroll: PreviewScrollMemory?
     /// Receives the command palette's editor commands while this document is shown.
     var commandTarget: EditorCommandTarget?
     /// Receives Go to File's symbol search (⇧⌘O) while this document is focused.
     var symbolTarget: EditorSymbolTarget?
+    /// Receives Review's Add Note… (⌥⌘N, the menu, the palette) while this document is focused, so it notes the
+    /// editor's selection (#448).
+    var reviewTarget: ReviewCommandTarget?
     /// Whether this document's panel has focus. With split panels several documents show at
     /// once; only the focused one takes the editor commands and ⌘S, ⌘F and ⌘G.
     var isFocused = true
@@ -269,8 +302,43 @@ struct WorkspaceDocumentView: View {
     @State private var sessionCoordinator = EditorSessionCoordinator()
     @State private var revealCoordinator = EditorRevealCoordinator()
     @State private var lineChangeCoordinator = EditorLineChangeCoordinator()
+    /// What ⌥⌘V is waiting for (#481 N11).
+    @State private var nextFile = EditorNextFileWait()
+    /// Counts the deadlines of a first-change wish that have passed.
+    @State private var firstChangeDeadlineTick = 0
+    /// The find notice that ran out of time or was ended with Esc (#492): the task that waits only says which, and the
+    /// `onChange` clears it with the binding as it is then.
+    @State private var endedFindNotice: Date?
+    /// The window the find notice is in, for the key monitor that must hear only that one (#492).
+    @State private var noticeWindow = EditorWindowBox()
     @State private var blameCoordinator = EditorGitBlameCoordinator()
     @State private var multiCursorCoordinator = EditorMultiCursorCoordinator()
+    @State private var noteMenuCoordinator = EditorNotesMenuCoordinator()
+    @State private var noteMarksCoordinator = EditorNoteMarksCoordinator()
+    /// Tints the lines a reload changed (#444), and paces what VoiceOver is told of it.
+    @State private var unseenTint = EditorUnseenTintCoordinator()
+    /// The rings of the hunks not seen yet in the gutter, and when a caret may start to count as seeing them (#481 N10).
+    @State private var unseenRingsCoordinator = EditorUnseenRingsCoordinator()
+    @State private var unseenGate = EditorUnseenSeenGate()
+    @State private var changeAnnouncer = EditorChangeAnnouncer()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Whether the editor's text view has the keyboard: what makes a key (⌥⌘N) the editor's (#448; #445 reuses it).
+    @State private var keyboard = EditorKeyboardFocus()
+    /// The peek at a change and the click on the gutter's strip that opens it (#446).
+    @State private var peekCoordinator = EditorHunkPeekCoordinator()
+    /// A revert made the buffer dirty and it has not been saved or brought back since: the status says how to save (#446).
+    @State private var revertedUnsaved = false
+    /// The notes popover of the status bar is open (#481 N12); Send Notes to Agent… opens it.
+    @State private var showsNotesPopover = false
+    /// The changes of a file shown as its preview, where no source editor reads them (#452).
+    @State private var previewHunks: [EditorHunk] = []
+    @State private var previewChanges: [GutterView.LineChange] = []
+    @State private var previewTracking = EditorGitTracking.unknown
+    /// Bumped when the file's changes are published, so the "…" menu and the status bar read the entries of Review again.
+    @State private var changesVersion = 0
+    @StateObject private var notes = EditorNoteModel()
+    /// The viewed state of the file, with the marks Review shares (#450).
+    @StateObject private var viewed = EditorViewedModel()
     /// Bumped when the repository may have changed, to reload the editor’s Git information.
     @State private var gitBasesVersion = 0
     @State private var gitDirectoryWatcher: GitDirectoryWatcher?
@@ -284,6 +352,7 @@ struct WorkspaceDocumentView: View {
     /// Set by Replace so the next match is selected once the edited text comes back.
     @State private var revealsAfterEdit = false
     @AppStorage(DiffDisplayMode.storageKey) private var diffMode = DiffDisplayMode.unified
+    @State private var diffEffectiveMode: DiffDisplayMode?
     @AppStorage(NotebookDiffMode.storageKey) private var notebookDiffMode = NotebookDiffMode.cells
     @Environment(\.undoManager) private var undoManager
     @State private var notebookEditError: String?
@@ -296,7 +365,56 @@ struct WorkspaceDocumentView: View {
     @State private var goToLineInput = ""
     @FocusState private var goToLineHasFocus: Bool
     @State private var confirmsDiscard = false
+    /// The status bar's own question of the same kind (Keep Mine's Reload…), kept here so a re-laid-out bar keeps it.
+    @State private var asksToDiscardKeptEdits = false
     private var indentWidth: Int { min(max(storedIndentWidth, 1), 8) }
+    /// This document's indentation: what the person chose for it, else what was detected in the file, else the setting (#454).
+    private var documentStyle: EditorIndentStyle? { document.chosenIndent ?? document.detectedIndent }
+    private var effectiveUsesTabs: Bool { documentStyle?.usesTabs ?? indentUsesTabs }
+    private var effectiveIndentWidth: Int { documentStyle?.width.map { min(max($0, 1), 8) } ?? indentWidth }
+
+    /// A choice in the indentation menu belongs to this document and changes no setting.
+    private var indentUsesTabsBinding: Binding<Bool> {
+        Binding(get: { effectiveUsesTabs }, set: { chooseIndent(usesTabs: $0, width: effectiveIndentWidth) })
+    }
+
+    private var indentWidthBinding: Binding<Int> {
+        Binding(get: { effectiveIndentWidth }, set: { chooseIndent(usesTabs: effectiveUsesTabs, width: $0) })
+    }
+
+    private func chooseIndent(usesTabs: Bool, width: Int) {
+        document.chosenIndent = EditorIndentStyle(usesTabs: usesTabs, width: width)
+    }
+
+    /// "Use as Default for Other Files": the setting that the documents with neither a detection nor a choice follow.
+    private func makeIndentDefault() {
+        indentUsesTabs = effectiveUsesTabs
+        storedIndentWidth = effectiveIndentWidth
+    }
+
+    /// Reads the file's indentation when it is first shown loaded, and again when it is reloaded from disk, never while the
+    /// person types or after they chose one.
+    private func detectIndentation(reloaded: Bool = false) {
+        guard document.kind == .file, !document.isLoading, document.version != nil, document.chosenIndent == nil,
+              reloaded || !document.indentDetected else { return }
+        document.detectedIndent = EditorIndentDetection.detect(document.text)
+        document.indentDetected = true
+    }
+
+    /// The comment syntax of the language shown; nil when it has none.
+    private var commentMarks: EditorLineComment.Marks? {
+        let language = syntax.language
+        if !language.lineCommentString.isEmpty { return .line(language.lineCommentString) }
+        if !language.rangeCommentStrings.0.isEmpty, !language.rangeCommentStrings.1.isEmpty {
+            return .range(language.rangeCommentStrings.0, language.rangeCommentStrings.1)
+        }
+        return nil
+    }
+
+    private func updateCommentMarks() {
+        multiCursorCoordinator.lineCommentMarks = commentMarks
+        commandTarget?.invalidate()
+    }
     /// Editable and with text to work on.
     private var showsTextControls: Bool { document.isEditable && !document.failedToOpen }
     private var showsSource: Bool {
@@ -328,7 +446,9 @@ struct WorkspaceDocumentView: View {
         document.supportsPreview && document.markdownMode == .preview ? .preview : .source
     }
 
-    var body: some View {
+    /// The editor's column, with no hooks: they are grouped below, so that no one modifier chain grows long enough
+    /// that the compiler cannot type-check it (#449: #442, #445, #448 and #449 together did not).
+    private var documentColumn: some View {
         VStack(spacing: 0) {
             documentToolbar
             Divider()
@@ -336,8 +456,31 @@ struct WorkspaceDocumentView: View {
                 diskBanner(notice)
                 Divider()
             }
+            // The warnings that were status bar items (#479): a strip carries its full text and actions at any width.
+            if document.kind == .file && !document.isLoading {
+                if EditorKeepMine.shows(kept: document.kept, isDirty: document.isDirty), let kept = document.kept {
+                    EditorKeptEditsStrip(title: document.title, changedAt: kept.changedAt, compare: actions.onCompareDisk,
+                                         reload: actions.onReload, confirmsDiscard: $asksToDiscardKeptEdits,
+                                         help: { actions.onOpenHelp(.keepMine) })
+                    Divider()
+                }
+                if let unseen = document.unseen {
+                    EditorChangedOnDiskStrip(unseen: unseen, viewChanges: actions.onViewChanges, dismiss: actions.onDismissChange,
+                                             help: { actions.onOpenHelp(.changedOnDisk) })
+                    Divider()
+                }
+            }
             if let message = document.errorBannerMessage {
                 errorBanner(message)
+                Divider()
+            }
+            // The window's, drawn by the editor that has the focus: the tab the walk opens is focused, so what it says as it
+            // leaves a tab shows there, and not over another pane or window.
+            if let status = actions.walkStatus {
+                EditorWalkStatusBar(status: status, isFocused: isFocused, size: typography.secondary, background: theme.barBackground)
+            }
+            if document.findNoticeAt != nil, document.kind != .file {
+                findNotice
                 Divider()
             }
             if showsTextControls && find.isVisible {
@@ -371,7 +514,7 @@ struct WorkspaceDocumentView: View {
                         }
                     }
                 }
-            } else if showsNotebookCells {
+            } else if showsNotebookCells && document.diffPlaceholder == nil {
                 NotebookDiffView(text: document.patch, source: document.diffSource,
                                  onFallback: { notebookCellsUnavailable = $0 ? document.diffSource : nil }) { jsonDiff }
             } else {
@@ -385,6 +528,50 @@ struct WorkspaceDocumentView: View {
         .background {
             if isFocused && document.kind == .file && !document.isImage && !document.isBinary { findShortcuts }
         }
+    }
+
+    var body: some View {
+        // One group of hooks per feature, each a function of its own applied once here. A feature that adds modifiers
+        // (the unseen change, the viewed mark, the kept edits) adds its own group, and does not extend one chain: a
+        // long chain of `.onChange`/`.task`/`.sheet` is what the compiler cannot type-check in reasonable time.
+        polishHooks(reviewEntryHooks(peekHooks(viewedHooks(notesHooks(findHooks(documentColumn))))))
+        .onAppear { connectNoteMenu(); connectNoteMarks(); connectViewed(); if isFocused { registerTargets() } }
+        .onDisappear { unregisterTargets() }
+        .onChange(of: isFocused) { _, focused in
+            if focused { registerTargets() } else { unregisterTargets() }
+        }
+    }
+
+    /// Changes when Find's match count settles on something to say; empty while the bar is closed or has no query.
+    private var findAnnouncementKey: String {
+        let isSearching = find.isVisible && !find.options.query.isEmpty
+        return isSearching ? find.matchStatus : ""
+    }
+
+    /// The editor's polish (#454): the comment syntax and the detected indentation follow the file and its language, the
+    /// blame's text size follows the typography, a Find notice goes with the focus, and Find's match count is announced.
+    private func polishHooks<Content: View>(_ content: Content) -> some View {
+        content
+        .onAppear { updateCommentMarks(); detectIndentation(); blameCoordinator.fontSize = typography.caption }
+        .onChange(of: document.isLoading) { _, _ in detectIndentation() }
+        // A question about edits that are no longer kept must not reopen by itself when they are kept again.
+        .onChange(of: document.kept == nil) { _, gone in if gone { asksToDiscardKeptEdits = false } }
+        .onChange(of: document.diskReload) { _, _ in detectIndentation(reloaded: true) }
+        .onChange(of: syntax.id) { _, _ in updateCommentMarks() }
+        .onChange(of: typography.caption) { _, size in blameCoordinator.fontSize = size; blameCoordinator.refresh() }
+        .onChange(of: isFocused) { _, focused in if !focused { document.findNoticeAt = nil } }
+        // The count is announced once it settles, not at every keystroke (#454).
+        .task(id: findAnnouncementKey) {
+            guard let text = EditorFindAnnouncement.text(forStatus: find.isVisible ? find.matchStatus : "") else { return }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            EditorAnnouncement.post(text)
+        }
+    }
+
+    /// What follows the document's text, the structure and the find bar.
+    private func findHooks<Content: View>(_ content: Content) -> some View {
+        content
         .onAppear { updateStructure() }
         .onChange(of: document.text) { _, _ in updateStructure() }
         .onChange(of: syntax.id) { _, _ in updateStructure() }
@@ -410,15 +597,100 @@ struct WorkspaceDocumentView: View {
             find.selection = { coordinator.newestSelection }
         }
         .onChange(of: find.revealRequest) { _, _ in revealFindMatch() }
-        .onAppear { if isFocused { registerTargets() } }
-        .onDisappear { unregisterTargets() }
-        .onChange(of: isFocused) { _, focused in
-            if focused { registerTargets() } else { unregisterTargets() }
+    }
+
+    /// The entries to Review and the Markdown preview's hint (#452): the repository's changes are read again here and not in
+    /// `gitHooks`, because the preview has no source editor and counts its changes too.
+    private func reviewEntryHooks<Content: View>(_ content: Content) -> some View {
+        content
+        .onReceive(NotificationCenter.default.publisher(for: WorkspaceFiles.repositoryDidChange)
+            .merge(with: NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
+            .receive(on: DispatchQueue.main)) { notification in
+                if notification.name != WorkspaceFiles.repositoryDidChange || notification.object == nil
+                    || notification.object as? String == document.location.identity {
+                    gitBasesVersion += 1
+                }
+            }
+        // Watches the repository's index and HEAD for the source editor and the Markdown preview alike: a file opened
+        // directly in Preview has no source editor to own the watcher, and its hint must hear a commit made in a terminal.
+        .task(id: document.location.identity) { await watchGitDirectory() }
+        .task(id: "\(gitLoadID)|\(document.textRevision)|\(countsPreviewChanges)") { await loadPreviewHunks() }
+        .onChange(of: document.markdownMode) { _, _ in commandTarget?.invalidate() }
+    }
+
+    /// The change peek's: the revert's hint goes with the unsaved state it explained (saved, reloaded or undone back) (#446).
+    private func peekHooks<Content: View>(_ content: Content) -> some View {
+        content
+        .onChange(of: document.isDirty) { _, dirty in if !dirty { revertedUnsaved = false } }
+    }
+
+    /// Where the file is, the margin's marks, the composer and the problem alert of the notes (#448, #449).
+    private func notesHooks<Content: View>(_ content: Content) -> some View {
+        content
+        // Where the file is, for the availability of Add Note… and the count of waiting notes.
+        .task(id: "\(document.location.identity)|\(document.path)|\(document.kind == .file && !document.isUntitled)") {
+            notes.reset()
+            guard document.kind == .file, !document.isUntitled else { return }
+            await notes.resolve(path: document.path, using: actions)
         }
+        .onChange(of: noteSource) { _, _ in if isFocused { reviewTarget?.invalidate(); commandTarget?.invalidate() } }
+        // The margin's marks: what they are computed from, and what they are.
+        .onChange(of: notes.resolved) { _, _ in updateNoteMarks() }
+        .onChange(of: noteContext) { _, _ in updateNoteMarks() }
+        .onChange(of: document.savedText) { _, _ in updateNoteMarks() }
+        .onChange(of: document.isDirty) { _, _ in updateNoteMarks() }
+        .onChange(of: notes.marks) { _, marks in noteMarksCoordinator.marks = marks }
+        .sheet(item: $notes.draft) { draft in
+            ReviewNoteComposer(draft: draft, place: notes.place(of: draft), error: notes.composerError,
+                               addTitle: notes.mode.confirmTitle, onAdd: { notes.confirm(text: $0) },
+                               onCancel: { notes.cancel() })
+        }
+        .alert("Can't Add a Note", isPresented: noteProblemShown) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(notes.problem ?? "") }
+    }
+
+    /// Which file the viewed mark is of, and what it is read from (#450).
+    private func viewedHooks<Content: View>(_ content: Content) -> some View {
+        content
+        .onChange(of: notes.resolved) { _, _ in updateViewed() }
+        // The viewed key is of the file on disk: a new version of it, or a change of what the buffer holds, asks again.
+        .onChange(of: document.version) { _, _ in updateViewed() }
+        .onChange(of: document.isDirty) { _, _ in updateViewed(); if isFocused { reviewTarget?.invalidate() } }
+        // The command's availability is read as a snapshot: it follows the item (a key arriving, a mark, a dirty buffer).
+        .onChange(of: viewed.item) { _, _ in if isFocused { reviewTarget?.invalidate() } }
+        // A commit, a stage or an unstage moves the HEAD blob and what Review lists. `gitBasesVersion` is the document view's
+        // counter that the watcher, `repositoryDidChange` and activation bump (in `reviewEntryHooks`, so also in the Markdown
+        // preview, which has no source editor); when it moves, so does this.
+        .onChange(of: gitBasesVersion) { _, _ in updateViewed() }
+        // What ⌥⌘V's wait for the next file depends on (#481 N11): the caret, the file, the text and the tab. Any of them
+        // moving drops the open that is waiting; a second press then starts a new walk.
+        .onChange(of: cursorPositions.first?.range) { _, _ in nextFile.invalidate() }
+        .onChange(of: document.path) { _, _ in nextFile.invalidate() }
+        .onChange(of: document.textRevision) { _, _ in nextFile.invalidate() }
+        .onChange(of: document.revealsFirstChangeUntil) { _, _ in goToFirstChangeIfAsked() }
+        // The deadline ends the wait for the changes even if no change arrives: the tab does not keep it for a later one.
+        // The binding goes by id; what is not safe after the sleep is a value copied before it. The task copies none: it only
+        // bumps a counter, and the change of the counter runs the check with the document as it is then.
+        .task(id: document.revealsFirstChangeUntil) {
+            guard let until = document.revealsFirstChangeUntil else { return }
+            do { try await Task.sleep(for: .seconds(max(until.timeIntervalSinceNow, 0) + 0.05)) } catch { return }
+            firstChangeDeadlineTick &+= 1
+        }
+        .onChange(of: firstChangeDeadlineTick) { _, _ in goToFirstChangeIfAsked() }
+        .onDisappear { nextFile.invalidate() }
+    }
+
+    private var noteProblemShown: Binding<Bool> {
+        Binding(get: { notes.problem != nil }, set: { if !$0 { notes.dismissProblem() } })
     }
 
     private func registerTargets() {
-        commandTarget?.register(commandToken) { run($0) }
+        commandTarget?.register(commandToken, available: { editorCommandApplies($0) }) { run($0) }
+        // The review commands the editor serves while it has the keyboard, in one registration: a target holds one
+        // owner, one availability and one handler, so a feature adds a row to `reviewCommands`, not a second register.
+        reviewTarget?.restoreFocus = nil
+        if let reviewTarget { reviewCommands.register(on: reviewTarget, owner: commandToken) }
         // Read when Go to File opens, so the symbols and lines are those of the text then.
         let (structure, document) = (structure, $document)
         symbolTarget?.register(commandToken, symbols: {
@@ -430,6 +702,206 @@ struct WorkspaceDocumentView: View {
     private func unregisterTargets() {
         commandTarget?.unregister(commandToken)
         symbolTarget?.unregister(commandToken)
+        reviewTarget?.unregister(commandToken)
+    }
+
+    /// The table behind the editor's one registration on the review target. Only while the editor's text view has
+    /// the keyboard (`keyboard.hasKeyboard`), so a key never reaches two commands (the explorer has its own ⌥⌘N).
+    private var reviewCommands: EditorReviewCommands {
+        let walks = { EditorChangeWalk.appliesToKeys(hasKeyboard: keyboard.hasKeyboard, changes: lineChangeCoordinator.changes.count) }
+        return EditorReviewCommands(rows: [
+            .addNote: .init(isAvailable: { noteAvailability.appliesToKeys(hasKeyboard: keyboard.hasKeyboard) },
+                            perform: { beginNote() }, title: { noteAvailability.commandTitle }),
+            // Send Notes to Agent… (#481 N12): the same send as the tray's, from the notes item's popover.
+            .sendNotes: .init(isAvailable: { canSendNotes }, perform: { showsNotesPopover = canSendNotes }),
+            // Next and Previous Change (#445): the file has changes to walk.
+            .nextChange: .init(isAvailable: walks, perform: { walkChanges(forward: true) }),
+            .previousChange: .init(isAvailable: walks, perform: { walkChanges(forward: false) }),
+            // Only the editor that has the keyboard serves it, which also settles split panes. As in Review it marks the file
+            // (never unmarks) and goes on to the next one that is not viewed (#450, #481 N11).
+            .markViewedAndNextFile: .init(
+                isAvailable: { EditorViewedItem.commandApplies(viewed.item, hasKeyboard: keyboard.hasKeyboard) },
+                perform: { markViewedAndGoToNext() })])
+    }
+
+    // MARK: Notes for the agent (#448)
+
+    /// What Add Note… needs to know of this editor.
+    private var noteSource: EditorNoteSource { noteSource(of: document) }
+
+    /// The same of a document as it was handed over, which is not read through this view's binding: it is a
+    /// copy taken before the await, and the tab may be gone or have changed by the time a save ends.
+    private func noteSource(of document: WorkspaceDocument) -> EditorNoteSource {
+        EditorNoteSource(isTextFile: document.kind == .file, showsSource: showsSource,
+                         isUntitled: document.isUntitled, isDirty: document.isDirty,
+                         isEmpty: (document.isDirty ? document.text : document.savedText).isEmpty,
+                         placement: notes.placement)
+    }
+
+    private var noteAvailability: EditorNoteAvailability { EditorNoteAvailability.of(noteSource) }
+
+    /// The count's button: Review on this file's worktree with its tray; nil until the worktree is known.
+    private var openNotes: (() -> Void)? {
+        guard let open = actions.onOpenNotes, let root = notes.resolved?.root else { return nil }
+        return { open(root) }
+    }
+
+    /// Review's session of the file's worktree for the popover's send; nil until the worktree is known or where no review opens.
+    private var noteSession: (() -> ReviewSession?)? {
+        guard let provide = actions.reviewSession, let root = notes.resolved?.root else { return nil }
+        return { provide(root) }
+    }
+
+    /// Send Notes to Agent…: the popover of the notes item, when the file's worktree has notes waiting.
+    private var canSendNotes: Bool {
+        keyboard.hasKeyboard && noteSession != nil && (notes.inbox(context: noteContext)?.notes.isEmpty == false)
+    }
+
+    private var noteContext: String? { noteContext(of: document) }
+
+    private func noteContext(of document: WorkspaceDocument) -> String? {
+        document.location.machine?.contextID(session: document.location.session)
+    }
+
+    /// ⌥⌘N, the menu, the palette and the context menu: a note on the selected lines of the file as it is on disk.
+    /// `selection` is where the context menu was opened, read from the text view; the keys and the palette use the cursor.
+    private func beginNote(selection chosen: NSRange? = nil) {
+        guard noteAvailability.isAvailable, let selection = chosen ?? cursorPositions.first?.range else { return }
+        guard noteAvailability.savesFirst else { return makeNote(selection: selection, of: document) }
+        saveThenNote(selection: selection)
+    }
+
+    /// Save and Add Note… (#481 N13): saves with the editor's own save, says so, and makes the note on the same lines only
+    /// if that wrote exactly this buffer; a save that asks first or fails opens no composer.
+    private func saveThenNote(selection: NSRange) {
+        let before = document.text
+        // The closure gets the document as the save left it, looked up by its id: the binding goes by id too, but `before`
+        // and the view's own values are copies from before the save, so nothing else of the tab is read after it.
+        let started = actions.onSaveThen { saved in
+            EditorAnnouncement.post("Saved")
+            guard EditorNoteSave.proceeds(before: before, savedText: saved.savedText, isDirty: saved.isDirty) else {
+                return notes.report(EditorNoteSave.textChanged)
+            }
+            makeNote(selection: selection, of: saved)
+        }
+        // A save that was refused, or stopped to ask about a newer file on disk, writes nothing and runs no closure.
+        if !started { notes.report(EditorNoteSave.notSaved) }
+    }
+
+    private func makeNote(selection: NSRange, of document: WorkspaceDocument) {
+        let request = EditorNoteModel.Request(path: document.path, savedText: document.savedText, selection: selection,
+                                              version: document.version, source: noteSource(of: document),
+                                              context: noteContext(of: document), label: document.location.workspaceLabel)
+        let (model, host) = (notes, actions)
+        Task { @MainActor in await model.begin(request, using: host) }
+    }
+
+    // MARK: Viewed (#450)
+
+    /// ⌥⌘V (#481 N11): marks this file viewed, then opens the next file of the worktree that is not viewed, from the
+    /// worktree's one Review session. With no Review tab of the worktree on screen the list is read once first, off the
+    /// main thread. A second press during that wait is ignored, and the open is dropped if the person moved the caret, the
+    /// file or the tab meanwhile (`EditorNextFileWait`); the mark stays. Nothing here reads `document` after the wait.
+    private func markViewedAndGoToNext() {
+        guard let resolved = notes.resolved, let session = actions.reviewSession?(resolved.root),
+              let open = actions.onOpenNextFile else {
+            // No review opens from here: the key still marks.
+            viewed.mark()
+            return
+        }
+        guard let epoch = nextFile.begin() else { return }
+        viewed.mark()
+        let (root, path) = (resolved.root, resolved.path)
+        let shown = actions.reviewIsShown?(root) ?? false
+        let (wait, status) = (nextFile, actions.walkStatus)
+        // What the walk says goes to the status line and to VoiceOver, never to the notes' model: its problem is a modal
+        // alert titled "Can't Add a Note".
+        let walk = EditorNextFileWalk(read: { await session.readForEditor() }, state: { session.state },
+                                      isViewed: { session.isViewed($0) }, readFailed: { session.error != nil },
+                                      repositoryKnown: { session.repository != nil },
+                                      announce: { EditorAnnouncement.post($0) },
+                                      say: { if let status { status.show($0) } else { EditorAnnouncement.post($0) } },
+                                      open: { open(root, $0) })
+        Task { @MainActor in
+            await walk.run(after: path, readFirst: !shown, stillCurrent: { wait.finish(epoch) })
+        }
+    }
+
+    /// A tab opened by ⌥⌘V goes to its first change once the gutter has read the changes, within the tab's deadline.
+    private func goToFirstChangeIfAsked() {
+        let decision = EditorFirstChange.decide(until: document.revealsFirstChangeUntil, now: Date(),
+                                                hasChanges: showsSource && !lineChangeCoordinator.changes.isEmpty)
+        switch decision {
+        case .none, .wait: return
+        case .drop: document.revealsFirstChangeUntil = nil
+        case .go:
+            document.revealsFirstChangeUntil = nil
+            let lineCount = document.metadata.lineStarts.count
+            guard let stop = EditorChangeStop.stops(from: lineChangeCoordinator.changes, lineCount: lineCount).first,
+                  let range = document.metadata.contentRange(ofLine: stop.landing(lineCount: lineCount) + 1,
+                                                             in: document.text as NSString) else { return }
+            document.reveal = WorkspaceDocumentReveal(line: stop.landing(lineCount: lineCount) + 1, range: nil,
+                                                      absoluteRange: NSRange(location: range.location, length: 0))
+            document.focusRequest = UUID()
+        }
+    }
+
+    private func connectViewed() {
+        // Viewed, here or in Review, is the person having seen what changed on disk.
+        viewed.onBecameViewed = { [onDismiss = actions.onDismissChange] in onDismiss() }
+        updateViewed()
+    }
+
+    private func updateViewed() {
+        guard document.kind == .file, !document.isUntitled else { return viewed.forget() }
+        viewed.update(location: document.location, resolved: notes.resolved, version: document.version, isDirty: document.isDirty,
+                      repository: gitBasesVersion)
+    }
+
+    /// The margin's marks: the buffer's text comes from the change bars' diff, and a press shows the notes.
+    private func connectNoteMarks() {
+        lineChangeCoordinator.onText = { [notes] text in notes.setBuffer(text) }
+        noteMarksCoordinator.onPress = { mark, view in showNoteMark(mark, from: view) }
+        noteMarksCoordinator.marks = notes.marks
+        updateNoteMarks()
+    }
+
+    private func updateNoteMarks() {
+        notes.setInbox(notes.inbox(context: noteContext))
+        notes.setDocument(path: notes.resolved?.path, saved: document.savedText, dirty: document.isDirty)
+    }
+
+    /// The notes on a marked line, with the way to the tray.
+    private func showNoteMark(_ mark: EditorNoteMark, from view: NSView) {
+        guard let inbox = notes.inbox(context: noteContext) else { return }
+        let summary = EditorNoteMarks.summary(of: inbox.notes.filter { mark.noteIDs.contains($0.id) })
+        let open = openNotes
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = NSHostingController(rootView: EditorNoteMarkPopover(
+            texts: summary.texts, more: summary.more, openInTray: { [weak popover] in
+                popover?.close()
+                open?()
+            }))
+        popover.show(relativeTo: view.bounds, of: view, preferredEdge: .maxX)
+    }
+
+    /// The editor's right-click item reads the command as it is when the menu opens.
+    private func connectNoteMenu() {
+        noteMenuCoordinator.availability = { noteAvailability }
+        // The menu and the palette read what applies as a snapshot: tell them when the keyboard moves.
+        keyboard.onChange = { _ in reviewTarget?.invalidate(); commandTarget?.invalidate() }
+        // And when the file's changes appear or go (#445).
+        // `onChange` has one owner, this one: another feature that reacts to the text uses its own hook (`onText`).
+        lineChangeCoordinator.onChange = {
+            reviewTarget?.invalidate(); commandTarget?.invalidate(); changesVersion += 1
+            goToFirstChangeIfAsked()
+        }
+        noteMenuCoordinator.perform = { beginNote(selection: $0) }
+        noteMenuCoordinator.entries = { reviewMenuEntries }
+        peekCoordinator.changes = { lineChangeCoordinator.changes }
+        peekCoordinator.onClick = { peek(change: $0, takesFocus: false) }
+        peekCoordinator.onClose = { document.focusRequest = UUID() }
     }
 
     /// An editor command from the command palette.
@@ -447,7 +919,7 @@ struct WorkspaceDocumentView: View {
         }
         switch command {
         case .save:
-            if document.canSave && !document.isSaving { onSave() }
+            if document.canSave && !document.isSaving { actions.onSave() }
         case .find: openFind(replace: false)
         case .findAndReplace: openFind(replace: true)
         case .findNext: find.isVisible ? find.move(1) : openFind(replace: false)
@@ -459,6 +931,24 @@ struct WorkspaceDocumentView: View {
             multiCursorCoordinator.perform(command)
         case .undoSelection, .redoSelection:
             stepSelectionHistory(command)
+        case .showChange:
+            showChange()
+        case .revertChange:
+            revertChange()
+        case .reviewFile:
+            reviewFile()
+        case .reviewChange:
+            reviewChange()
+        case .goBack:
+            actions.onGoBack()
+        case .goForward:
+            actions.onGoForward()
+        case .toggleOutline:
+            if showsOutlineButton { showsOutline.toggle() }
+        case .toggleBlame:
+            showsInlineGitBlame.toggle()
+        case .toggleLineComment, .indentLines, .outdentLines:
+            multiCursorCoordinator.perform(command)
         }
     }
 
@@ -488,12 +978,12 @@ struct WorkspaceDocumentView: View {
     }
 
     /// Validates that a local document's path resolves to a regular file inside its Space.
-    static func validatedLocalFilePath(for document: WorkspaceDocument) -> String? {
+    nonisolated static func validatedLocalFilePath(for document: WorkspaceDocument) -> String? {
         guard document.location.isLocal, !document.isUntitled else { return nil }
         return try? WorkspaceFiles.localFileURL(document.path, root: document.location.root).path
     }
 
-    static func defaultApplicationName(for path: String) -> String? {
+    nonisolated static func defaultApplicationName(for path: String) -> String? {
         let url = URL(fileURLWithPath: path)
         guard let appURL = NSWorkspace.shared.urlForApplication(toOpen: url) else { return nil }
         let name = FileManager.default.displayName(atPath: appURL.path)
@@ -502,11 +992,11 @@ struct WorkspaceDocumentView: View {
 
     private func openInDefaultApp() {
         guard let validatedPath = Self.validatedLocalFilePath(for: document) else { return }
-        onOpenInDefaultApp(validatedPath)
+        actions.onOpenInDefaultApp(validatedPath)
     }
 
     private var binaryFileView: some View {
-        let defaultApp = Self.validatedLocalFilePath(for: document).flatMap(defaultAppName)
+        let defaultApp = Self.validatedLocalFilePath(for: document).flatMap(actions.defaultAppName)
         return VStack(spacing: 12) {
             Image(systemName: document.icon)
                 .font(.system(size: typography.metric(28), weight: .light))
@@ -535,6 +1025,14 @@ struct WorkspaceDocumentView: View {
                     .font(.system(size: typography.body))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                // The way out of a file that only exists over SSH: its path, to use in a terminal there (#454).
+                Button("Copy Path", systemImage: "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(document.location.absolutePath(document.path), forType: .string)
+                }
+                .buttonStyle(.bordered)
+                .padding(.top, 4)
+                .accessibilityIdentifier("binary-copy-path")
             }
         }
         .padding(24)
@@ -557,15 +1055,15 @@ struct WorkspaceDocumentView: View {
     }
 
     private var loadFailureView: some View {
-        let defaultApp = Self.validatedLocalFilePath(for: document).flatMap(defaultAppName)
+        let defaultApp = Self.validatedLocalFilePath(for: document).flatMap(actions.defaultAppName)
         // Another application is the way out of a file too large; anything else is worth retrying.
         let opensFiles = document.kind == .file && document.location.isLocal
         let opensElsewhere = opensFiles && document.oversizedFile != nil && defaultApp != nil
-        let actions = Group {
+        let buttons = Group {
             if opensFiles {
                 localFileButtons(defaultApp: defaultApp, prominent: opensElsewhere, identifier: "failed")
             }
-            let retry = Button("Try Again", systemImage: "arrow.clockwise", action: onReload)
+            let retry = Button("Try Again", systemImage: "arrow.clockwise", action: actions.onReload)
                 .accessibilityIdentifier("failed-try-again")
             if opensElsewhere { retry.buttonStyle(.bordered) } else { retry.buttonStyle(.borderedProminent) }
         }
@@ -586,8 +1084,8 @@ struct WorkspaceDocumentView: View {
                     .textSelection(.enabled)
             }
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { actions }.fixedSize()
-                VStack(spacing: 8) { actions }
+                HStack(spacing: 8) { buttons }.fixedSize()
+                VStack(spacing: 8) { buttons }
             }
             .padding(.top, 4)
         }
@@ -638,7 +1136,7 @@ struct WorkspaceDocumentView: View {
                     Label("Tools", systemImage: "slider.horizontal.3")
                 }
                 .fixedSize()
-                documentMenu
+                EditorDocumentMenu(context: chrome)
             }
         }
         .font(.system(size: typography.secondary))
@@ -676,7 +1174,7 @@ struct WorkspaceDocumentView: View {
                     .accessibilityLabel("Find in Document")
                     .help("Find in document (⌘F)")
             }
-            documentMenu
+            EditorDocumentMenu(context: chrome)
         }
     }
 
@@ -700,6 +1198,7 @@ struct WorkspaceDocumentView: View {
                 .toggleStyle(.button)
                 .help("Show the preview as a white document page instead of in the theme's colors")
                 .accessibilityLabel("Document Page Style")
+                .accessibilityValue(previewStyle == .document ? "On" : "Off")
             }
         }
         if document.diffPatches.count > 1 {
@@ -731,53 +1230,19 @@ struct WorkspaceDocumentView: View {
             .labelsHidden()
             .frame(width: compact ? nil : 160)
             .help("Show changes in one column or old and new side by side")
+            DiffNarrowHint(preferred: diffMode, effective: diffEffectiveMode)
         }
         if document.isReadOnly {
-            Button("Reload", action: onReload)
+            Button("Reload", action: actions.onReload)
                 .disabled(document.isLoading)
                 .help("Reload the preview from its local or SSH Space")
         }
     }
 
     private var saveButton: some View {
-        Button(document.isUntitled ? "Save As…" : "Save") { onSave() }
+        Button(document.isUntitled ? "Save As…" : "Save") { actions.onSave() }
             .keyboardShortcut(isFocused ? KeyboardShortcut("s", modifiers: .command) : nil)
             .disabled(document.isLoading || document.isSaving || !document.canSave)
-    }
-
-    private var documentMenu: some View {
-        Menu {
-            Text("\(document.location.machineLabel) · \(document.location.workspaceLabel)")
-            if !document.isUntitled {
-                Text(document.location.absolutePath(document.path))
-                Button("Copy Path") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(document.location.absolutePath(document.path), forType: .string)
-                }
-                if document.location.isLocal {
-                    Button("Reveal in Finder") { AppActions.reveal(document.location.absolutePath(document.path)) }
-                    if let defaultApp = Self.validatedLocalFilePath(for: document).flatMap(defaultAppName) {
-                        Button("Open in \(defaultApp)") { openInDefaultApp() }
-                    }
-                }
-            }
-            if let commit = document.commit { Text("Commit \(commit)") }
-            if showsSource { Toggle("Inline Git Blame", isOn: $showsInlineGitBlame) }
-            if document.isEditable && !structure.symbols.isEmpty {
-                Divider()
-                ForEach(structure.symbols) { symbol in
-                    Button(symbol.name) { navigateToSymbol(symbol) }
-                }
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .accessibilityLabel("Document Actions")
-        .help(document.isUntitled ? "\(document.title) · not saved yet"
-              : "\(document.location.machineLabel) · \(document.location.workspaceLabel) · \(document.location.absolutePath(document.path))")
     }
 
     private var showsOutlineButton: Bool { document.isEditable && !document.isLoading }
@@ -909,6 +1374,7 @@ struct WorkspaceDocumentView: View {
     private func navigateToSymbol(_ symbol: SourceSymbol) {
         let range = symbol.selectionRange
         guard NSMaxRange(range) <= document.metadata.utf16Length else { return }
+        actions.onJump()
         if document.markdownMode == .preview { document.markdownMode = .source }
         // Existing reveal handling updates the primary selection and focuses the source editor.
         document.reveal = WorkspaceDocumentReveal(line: document.metadata.position(at: range.location).line,
@@ -916,25 +1382,33 @@ struct WorkspaceDocumentView: View {
         document.focusRequest = UUID()
     }
 
+    /// What the status bar and the "…" menu (`EditorStatusBar`, `EditorDocumentMenu`) read and call.
+    private var chrome: EditorChromeContext {
+        EditorChromeContext(
+            document: $document, cursorPositions: cursorPositions, showsSource: showsSource,
+            showsTextControls: showsTextControls, documentStatus: documentStatus, detectedSyntax: detectedSyntax,
+            highlightsSyntax: highlightsSyntax, structure: structure, lineChanges: lineChangeCoordinator,
+            wrapsLines: $wrapsLines,
+            indentUsesTabs: indentUsesTabsBinding, storedIndentWidth: indentWidthBinding,
+            indentWidth: effectiveIndentWidth,
+            showsInlineGitBlame: $showsInlineGitBlame, syntaxAssociationsJSON: $syntaxAssociationsJSON,
+            openGoToLine: { openGoToLine() }, navigateToSymbol: { navigateToSymbol($0) },
+            walkChanges: { walkChanges(forward: $0) },
+            openInDefaultApp: { openInDefaultApp() }, defaultAppName: actions.defaultAppName,
+            notes: notes.inbox(context: noteContext),
+            openNotes: openNotes, notesHint: notes.notesHint, noteSession: noteSession,
+            showsNotesPopover: $showsNotesPopover,
+            viewed: viewed,
+            review: reviewEntries, reviewFile: { reviewFile() }, reviewChange: { reviewChange() },
+            markdownPreviewChanges: previewChangeCount, showMarkdownSplit: { document.markdownMode = .split },
+            makeIndentDefault: { makeIndentDefault() })
+    }
+
     private var statusBar: some View {
-        HStack(spacing: 8) {
-            Text(documentStatus).lineLimit(1).help(documentStatus)
-            if document.isSaving { ProgressView().controlSize(.mini) }
-            Spacer(minLength: 4)
-            ViewThatFits(in: .horizontal) {
-                statusContents(compact: false)
-                statusContents(compact: true)
-                ScrollView(.horizontal, showsIndicators: false) { statusContents(compact: true) }
-            }
-        }
-        .font(.system(size: typography.secondary))
-        .foregroundStyle(.secondary)
-        .buttonStyle(.plain)
-        .padding(.horizontal, 11)
-        .frame(height: 25)
+        EditorStatusBar(context: chrome)
         .popover(isPresented: $showsGoToLine) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Go to Line").font(.headline)
+                Text("Go to Line").font(.system(size: typography.heading, weight: .semibold))
                 TextField("Line number", text: $goToLineInput)
                     .textFieldStyle(.roundedBorder)
                     .focused($goToLineHasFocus)
@@ -954,89 +1428,15 @@ struct WorkspaceDocumentView: View {
     }
 
     private var documentStatus: String {
-        if document.kind != .file { return document.kind == .commit ? "Commit diff" : "Git diff" }
+        if document.kind != .file { return document.kind == .commit ? "Commit diff" : document.kind == .review ? "Review" : "Git diff" }
         if document.failedToOpen { return "Not opened" }
         if document.isImage { return "\(document.image?.contents.format ?? "Image") · Read only" }
         if document.isPDF { return "PDF · Read only" }
         if document.isBinary { return "Binary · Read only" }
         if document.isLoading { return "Loading…" }
-        return document.saveStatus
-    }
-
-    private func statusContents(compact: Bool) -> some View {
-        HStack(spacing: 12) {
-            if showsSource {
-                let position = document.metadata.position(at: cursorPositions.first?.range.location ?? 0)
-                let selected = EditorDocumentMetadata.selectedCharacters(in: document.text, ranges: cursorPositions.map(\.range))
-                Button(action: openGoToLine) {
-                    Text(compact ? "\(position.line):\(position.column)" : "Ln \(position.line), Col \(position.column)")
-                }
-                .help("Go to Line (⌘L)")
-                .accessibilityIdentifier("editor-cursor-position")
-                if !compact, selected > 0 { Text("\(selected) selected") }
-                if !compact, cursorPositions.count > 1 { Text("\(cursorPositions.count) cursors") }
-            }
-            if !compact, showsTextControls {
-                // Facts about the file, not controls: one label, a step smaller than the controls.
-                Text("UTF-8 · \(document.metadata.lineEndings)")
-                    .font(.system(size: typography.caption))
-                    .help("Files are read and saved as UTF-8. Detected line endings; content is preserved")
-            }
-            if !compact, !document.isReadOnly, !document.failedToOpen { syntaxPicker }
-            if compact, showsTextControls {
-                Menu {
-                    Text("UTF-8 · \(document.metadata.lineEndings)")
-                    if showsSource {
-                        Text("\(EditorDocumentMetadata.selectedCharacters(in: document.text, ranges: cursorPositions.map(\.range))) selected · \(cursorPositions.count) cursors")
-                        Toggle("Wrap Lines", isOn: $wrapsLines)
-                        indentationControls
-                    }
-                } label: { Image(systemName: "ellipsis.circle") }
-                .menuStyle(.borderlessButton).fixedSize()
-                .help("Encoding, line endings and editing options")
-                .accessibilityLabel("Editor Options")
-            } else if showsSource {
-                indentationMenu
-                Button { wrapsLines.toggle() } label: {
-                    Image(systemName: "arrow.turn.down.left")
-                        .foregroundStyle(wrapsLines ? theme.accent : .secondary)
-                }
-                .help(wrapsLines ? "Wrap Lines: On" : "Wrap Lines: Off")
-                .accessibilityLabel("Wrap Lines")
-                .accessibilityValue(wrapsLines ? "On" : "Off")
-            }
-            if compact, !document.isReadOnly, !document.failedToOpen { syntaxPicker }
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private var syntaxPicker: some View {
-        EditorSyntaxPicker(detected: detectedSyntax, path: document.path, highlights: highlightsSyntax,
-                           selection: Binding(get: { document.syntaxOverride }, set: {
-                               document.syntaxOverride = $0
-                               document.isPreview = false
-                           }), associationsJSON: $syntaxAssociationsJSON)
-    }
-
-    private var indentationMenu: some View {
-        // Plain like the syntax picker beside it: a setting, not a state, so no accent.
-        Menu { indentationControls } label: {
-            HStack(spacing: 4) {
-                Text("\(indentUsesTabs ? "Tabs" : "Spaces"): \(indentWidth)")
-                Image(systemName: "chevron.down").font(.system(size: typography.tiny, weight: .semibold))
-            }
-        }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .help("Indentation for all editors; existing text is preserved")
-    }
-
-    private var indentationControls: some View {
-        Group {
-            Toggle("Indent Using Tabs", isOn: $indentUsesTabs)
-            Picker("Indent Width", selection: $storedIndentWidth) {
-                ForEach(1...8, id: \.self) { Text(String($0)).tag($0) }
-            }
-        }
+        // A failed save, a conflict with the disk and a deleted file keep their words over the revert's hint (#446).
+        let hasConflict = (document.error != nil && !document.isErrorDismissed) || document.asksToOverwrite || document.diskState != .current
+        return EditorHunkPeek.status(document.saveStatus, afterRevert: revertedUnsaved && document.isDirty, isPrioritised: hasConflict)
     }
 
     /// The Go to Line popover, with the cursor's line there to type over.
@@ -1045,9 +1445,228 @@ struct WorkspaceDocumentView: View {
         showsGoToLine = true
     }
 
+    /// Next and Previous Change, and the status bar's item (#445): the cursor goes to the first line of the next or previous
+    /// uncommitted change of the gutter, wrapping around, and the move is announced.
+    func walkChanges(forward: Bool) {
+        guard showsSource else { return }
+        let lineCount = document.metadata.lineStarts.count
+        let stops = EditorChangeStop.stops(from: lineChangeCoordinator.changes, lineCount: lineCount)
+        let line = document.metadata.position(at: cursorPositions.first?.range.location ?? 0).line - 1
+        guard let index = (forward ? EditorChangeWalk.next : EditorChangeWalk.previous)(line, stops, lineCount) else { return }
+        let stop = stops[index]
+        // A deletion at the end of the text lands on the last line.
+        let target = stop.landing(lineCount: lineCount) + 1
+        guard let range = document.metadata.contentRange(ofLine: target, in: document.text as NSString) else { return }
+        actions.onWalk(target)
+        document.reveal = WorkspaceDocumentReveal(line: target, range: nil,
+                                                  absoluteRange: NSRange(location: range.location, length: 0))
+        document.focusRequest = UUID()
+        EditorAnnouncement.post(EditorChangeWalk.announcement(index: index, of: stops.count, stop: stop, lineCount: lineCount))
+    }
+
+    // MARK: Review from the editor (#452)
+
+    /// Opens Review at a line of this file in a scope: the worktree helper's root and path for this file, so it works for a
+    /// file on an SSH machine and for a Space that is a subfolder of its repository. nil while the worktree is not known
+    /// and where no review opens.
+    private var reviewHere: ((Int, ReviewScope) -> Void)? {
+        guard let open = actions.onReviewChange, let worktree = notes.resolved else { return nil }
+        return { open(worktree, $0, $1) }
+    }
+
+    /// The changes of the file for Review: the source editor's, or the preview's count where there is no source editor.
+    private var reviewHunks: [EditorHunk] { showsSource ? lineChangeCoordinator.hunks : previewHunks }
+
+    /// What the two entries do now; nil where no review can open from this window (the entries are then absent).
+    private var reviewEntries: EditorReviewEntries? {
+        _ = changesVersion
+        guard actions.onReviewChange != nil, document.kind == .file, !document.isUntitled else { return nil }
+        // `placement` stays unknown until the worktree lookup has finished, so "Not in a Git repository" is only said once true.
+        let resolution: EditorReviewEntry.Resolution = switch notes.placement {
+        case .unknown: .pending
+        case .worktree: .resolved
+        case .outsideGit: .none
+        }
+        let states = EditorReviewEntry.availability(isFile: true, resolution: resolution,
+                                                    tracking: showsSource ? lineChangeCoordinator.tracking : previewTracking,
+                                                    changes: reviewHunks.count, isDirty: document.isDirty, showsSource: showsSource)
+        return EditorReviewEntries(file: states.file, change: states.change)
+    }
+
+    /// How many changes the Markdown preview's hint says, counted as the changes item counts them (places, not hunks), so
+    /// the number is the one that shows when the person switches to Split.
+    private var previewChangeCount: Int {
+        EditorChangeStop.stops(from: previewChanges, lineCount: document.metadata.lineStarts.count).count
+    }
+
+    /// The editor's context menu entries to Review, read when the menu opens.
+    private var reviewMenuEntries: [EditorMenuEntry] {
+        guard let review = reviewEntries else { return [] }
+        return [EditorMenuEntry(title: "Review File", state: review.file, perform: { reviewFile() }),
+                EditorMenuEntry(title: "Review Change at Cursor", state: review.change, perform: { reviewChange() })]
+    }
+
+    /// Whether a command that the editor decides applies now (the palette asks through the registered target).
+    private func editorCommandApplies(_ command: EditorCommand) -> Bool {
+        switch command {
+        // The keys (⌥⌘P, ⌃⌘⌫, #481) are the editor's only while its text view has the keyboard, like Go Back above.
+        case .showChange: return keyboard.hasKeyboard && !lineChangeCoordinator.changes.isEmpty
+        case .revertChange: return keyboard.hasKeyboard && canRevertChange
+        case .reviewFile: return reviewEntries?.file.isAvailable == true
+        case .reviewChange: return reviewEntries?.change.isAvailable == true
+        // Only while the text view has the keyboard: with a terminal focused ⌃− is its C-_, and a menu item that does not
+        // apply does not take the key (#453).
+        case .goBack: return keyboard.hasKeyboard && actions.canGoBack()
+        case .goForward: return keyboard.hasKeyboard && actions.canGoForward()
+        // The text commands apply while the text view has the keyboard; Comment also needs a language with comments.
+        case .toggleLineComment: return keyboard.hasKeyboard && showsSource && commentMarks != nil
+        case .indentLines, .outdentLines: return keyboard.hasKeyboard && showsSource
+        default: return true
+        }
+    }
+
+    private func reviewFile() {
+        guard reviewEntries?.file.isAvailable == true, let open = reviewHere else { return }
+        let target = EditorReviewEntry.file(hunks: reviewHunks)
+        open(target.line, target.scope)
+    }
+
+    private func reviewChange() {
+        guard reviewEntries?.change.isAvailable == true, let open = reviewHere else { return }
+        let line = document.metadata.position(at: cursorPositions.first?.range.location ?? 0).line - 1
+        guard let target = EditorReviewEntry.change(atCursor: line, hunks: reviewHunks) else { return }
+        open(target.line, target.scope)
+    }
+
+    /// A file shown as a preview whose changes the status bar and Review File need.
+    /// Review File needs the changes of any previewed file (a notebook too), so they are read for it; but nothing is read
+    /// unless a review can open from here, since neither the hint nor the entry would be shown.
+    private var countsPreviewChanges: Bool {
+        guard document.kind == .file, !document.isUntitled, document.markdownMode == .preview, !document.isLoading,
+              document.version != nil else { return false }
+        return MarkdownDisplayMode.supports(document.path) || (document.supportsPreview && actions.onReviewChange != nil)
+    }
+
+    /// Reads the file's Git bases and diffs the text against them off the main thread, as the source editor does.
+    private func loadPreviewHunks() async {
+        guard countsPreviewChanges else {
+            if !previewHunks.isEmpty { previewHunks = [] }
+            if !previewChanges.isEmpty { previewChanges = [] }
+            if previewTracking != .unknown { previewTracking = .unknown }
+            return
+        }
+        let (path, location, text) = (document.path, document.location, document.text)
+        guard let bases = await WorkspaceFiles.blocking(at: location, priority: .utility, {
+            Optional(WorkspaceFiles.gitBases(path, at: location))
+        }), !Task.isCancelled else { return }
+        let found = await withCheckedContinuation { (continuation: CheckedContinuation<(changes: [GutterView.LineChange], hunks: [EditorHunk]), Never>) in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: EditorLineChanges.analyse(text: text, head: bases.head, index: bases.index))
+            }
+        }
+        guard !Task.isCancelled else { return }
+        (previewChanges, previewHunks) = (found.changes, found.hunks)
+        previewTracking = bases.index == nil ? .untracked : .tracked
+    }
+
+    // MARK: The peek at a change (#446)
+
+    /// The peek at the change the cursor is in, else the next one, else the first: the palette's Show Change.
+    private func showChange() {
+        guard showsSource, !lineChangeCoordinator.changes.isEmpty else { return }
+        let line = document.metadata.position(at: cursorPositions.first?.range.location ?? 0).line - 1
+        lineChangeCoordinator.currentHunks { hunks, text in
+            let hunk = EditorHunkPeek.hunk(atCursor: line, in: hunks)
+                ?? hunks.first { $0.newLine > line } ?? hunks.first
+            guard let hunk else { return }
+            openPeek(on: hunk, in: hunks, text: text, takesFocus: true)
+        }
+    }
+
+    /// A click on a gutter bar or a ruler marker: the peek of the hunk for that change, in the buffer as it is now.
+    private func peek(change: GutterView.LineChange, takesFocus: Bool) {
+        guard showsSource else { return }
+        lineChangeCoordinator.currentHunks { hunks, text in
+            guard let hunk = EditorHunk.hunk(touching: change.line, count: change.kind == .deleted ? 0 : change.count, in: hunks)
+            else { return }
+            openPeek(on: hunk, in: hunks, text: text, takesFocus: takesFocus)
+        }
+    }
+
+    /// Builds the peek's content for `hunk` of `text` and shows it. The generation is checked again at Revert, since an edit
+    /// closes the peek but the check is what keeps a late callback from writing into a changed buffer.
+    private func openPeek(on hunk: EditorHunk, in hunks: [EditorHunk], text: String, takesFocus: Bool) {
+        guard let bases = lineChangeCoordinator.bases else { return }
+        let base = (hunk.isStaged ? bases.head : bases.index) ?? ""
+        let old = EditorHunkPeek.oldLines(of: hunk, base: base)
+        let new = EditorLineChanges.lines(of: text).map(String.init)
+        let newLines = hunk.newCount > 0 ? Array(new[min(hunk.newLine, new.count)..<min(hunk.newLine + hunk.newCount, new.count)]) : []
+        let generation = lineChangeCoordinator.generation
+        let availability = noteAvailability
+        let canRevert = !hunk.isStaged && document.isEditable
+        peekCoordinator.theme = theme
+        peekCoordinator.typography = typography
+        peekCoordinator.show(
+            EditorHunkPeekContent(
+                title: EditorHunkPeek.title(of: hunk), kind: EditorHunkPeek.kind(of: hunk), baseName: EditorHunkPeek.baseName(of: hunk),
+                oldLines: old.map(EditorHunkPeek.visible),
+                isWhitespaceOnly: EditorHunkPeek.isWhitespaceOnly(old: old, new: newLines),
+                canRevert: canRevert, offersNote: !hunk.isStaged, noteTitle: availability.commandTitle,
+                noteEnabled: availability.isAvailable, noteReason: availability.reason, canReview: reviewHere != nil,
+                revert: { revert(hunk, base: base, text: text, generation: generation) },
+                addNote: { addNote(for: hunk) },
+                openInReview: { reviewHere?(hunk.newLine + 1, hunk.isStaged ? .staged : .unstaged) },
+                close: {}),
+            at: hunk, takesFocus: takesFocus)
+    }
+
+    /// The 0-based line the caret is on.
+    private var caretLine: Int { document.metadata.position(at: cursorPositions.first?.range.location ?? 0).line - 1 }
+
+    /// Whether the caret is in an unstaged change of an editable source: what Revert Change reverts, and nothing else.
+    private var canRevertChange: Bool {
+        showsSource && document.isEditable && EditorHunkPeek.revertible(atCursor: caretLine, in: lineChangeCoordinator.hunks) != nil
+    }
+
+    /// Revert Change (⌃⌘⌫, #481): the peek's Revert on the change the caret is in, with no peek. The hunks are the ones
+    /// of the buffer as it is now, and the revert is refused, as the peek's is, if the text moved meanwhile.
+    private func revertChange() {
+        guard showsSource, document.isEditable, let bases = lineChangeCoordinator.bases else { return }
+        let line = caretLine
+        lineChangeCoordinator.currentHunks { hunks, text in
+            guard let hunk = EditorHunkPeek.revertible(atCursor: line, in: hunks) else { return }
+            revert(hunk, base: bases.index ?? "", text: text, generation: lineChangeCoordinator.generation)
+        }
+    }
+
+    /// Puts the hunk's old lines back as a buffer edit: ⌘Z undoes it and nothing is written to disk.
+    private func revert(_ hunk: EditorHunk, base: String, text: String, generation: Int) {
+        peekCoordinator.close(restoringFocus: true)
+        // The text view's own string, which is what the edit is applied to (the document's copy may lag it).
+        guard lineChangeCoordinator.generation == generation, revealCoordinator.text == text,
+              let edit = EditorHunkPeek.revertEdit(text: text, base: base, hunk: hunk) else {
+            // Refused: the buffer is not the one the peek showed. Say so rather than do nothing.
+            NSSound.beep()
+            EditorAnnouncement.post("The text changed; open the change again")
+            return
+        }
+        guard revealCoordinator.replace([(edit.range, edit.replacement)]) else { return }
+        revertedUnsaved = true
+    }
+
+    private func addNote(for hunk: EditorHunk) {
+        peekCoordinator.close()
+        guard let range = document.metadata.contentRange(ofLine: min(hunk.newLine, max(document.metadata.lineStarts.count - 1, 0)) + 1,
+                                                         in: document.text as NSString) else { return }
+        let last = hunk.newCount > 1 ? document.metadata.contentRange(ofLine: hunk.newLine + hunk.newCount, in: document.text as NSString) : nil
+        let end = last.map { $0.location + $0.length } ?? range.location + range.length
+        beginNote(selection: NSRange(location: range.location, length: end - range.location))
+    }
+
     private func goToLine() {
         guard let line = Int(goToLineInput),
               let target = document.metadata.contentRange(ofLine: line, in: document.text as NSString) else { return }
+        actions.onJump()
         document.reveal = WorkspaceDocumentReveal(line: line, range: nil,
                                                  absoluteRange: NSRange(location: target.location, length: 0))
         document.focusRequest = UUID()
@@ -1057,7 +1676,8 @@ struct WorkspaceDocumentView: View {
     private var editor: some View {
         HStack(spacing: 0) {
             sourceEditor
-            EditorGitOverview(coordinator: lineChangeCoordinator)
+            EditorGitOverview(coordinator: lineChangeCoordinator, onReview: reviewHere,
+                              onPeek: { change, takesFocus in peek(change: change, takesFocus: takesFocus) })
                 .frame(width: 10)
         }
     }
@@ -1065,59 +1685,110 @@ struct WorkspaceDocumentView: View {
     /// Highlighting is off while a line is longer than `EditorSyntaxLimit.maximumLineLength`.
     private var highlightsSyntax: Bool { !EditorSyntaxLimit.hasLongLine(document.text) }
 
-    private var sourceEditor: some View {
+    /// The editor itself, with the view's own hooks: the other features' hooks are groups of their own below.
+    private var editorCore: some View {
         let plainText = !highlightsSyntax
         return CodeEditSourceEditor(
             $document.text,
             language: syntax.language,
             theme: editorTheme,
             font: typography.codeFont,
-            tabWidth: indentWidth,
-            indentOption: indentUsesTabs ? .tab : .spaces(count: indentWidth),
+            tabWidth: effectiveIndentWidth,
+            indentOption: effectiveUsesTabs ? .tab : .spaces(count: effectiveIndentWidth),
             lineHeight: 1.15,
             wrapLines: wrapsLines,
             cursorPositions: $document.cursorPositions,
             highlightProviders: plainText ? [] : syntax.isConfiguration ? [ConfigurationHighlightProvider()] : [TreeSitterClient()],
             highlightingID: plainText ? "plain" : syntax.isConfiguration ? "configuration" : nil,
+            bracketPairHighlight: EditorBracketHighlight.value(selectionCount: cursorPositions.count, accent: NSColor(theme.accent)),
             coordinators: [revealCoordinator, lineChangeCoordinator, blameCoordinator, multiCursorCoordinator,
-                           sessionCoordinator, structure]
+                           sessionCoordinator, structure, noteMenuCoordinator, noteMarksCoordinator, unseenTint, unseenRingsCoordinator, keyboard,
+                           peekCoordinator]
         )
         .onAppear {
             sessionCoordinator.restore(document.reveal == nil ? document.scrollPosition : nil,
-                                       anchor: document.scrollAnchor, onScroll: onScroll)
+                                       anchor: document.scrollAnchor, onScroll: actions.onScroll)
         }
         .onAppear { applyReveal() }
         .onChange(of: document.reveal) { _, _ in applyReveal() }
         .onAppear { applyFocusRequest() }
         .onChange(of: document.focusRequest) { _, _ in applyFocusRequest() }
         .onChange(of: document.diskReload) { _, _ in revealCoordinator.showText(document.text) }
+    }
+
+    private var sourceEditor: some View {
+        // One group of hooks per feature, as in `body`: a feature adds its own, and does not extend `editorCore`'s chain.
+        gitHooks(unseenRingHooks(unseenHooks(editorCore)))
+            .frame(minWidth: 200)
+    }
+
+    /// A reload's hunks are ready: tint them once (a tab that was not shown does it when it is), and tell VoiceOver (#444).
+    private func unseenHooks<Content: View>(_ content: Content) -> some View {
+        content
+        .onAppear { showUnseenTint(announce: false) }
+        .onChange(of: document.unseen?.tint) { _, tint in if tint != nil { showUnseenTint(announce: true) } }
+        .onChange(of: isFocused) { _, focused in if focused { showUnseenTint(announce: false) } }
+    }
+
+    /// The gutter's rings for hunks not seen yet, and the caret that sees them (#481 N10).
+    private func unseenRingHooks<Content: View>(_ content: Content) -> some View {
+        let rings = currentUnseenRings
+        let carets = cursorPositions.map(\.range)
+        return content
+        .onAppear {
+            unseenGate.shown(with: carets, at: Date())
+            applyUnseenRings(to: rings)
+        }
+        .onChange(of: rings) { _, next in applyUnseenRings(to: next) }
+        .onChange(of: carets) { _, next in markUnseenSeen(by: next) }
+        // The selection that comes with a text replacement or a new reload is the reload's, not the person's.
+        .onChange(of: document.textRevision) { _, _ in unseenGate.textReplaced(at: Date()) }
+        .onChange(of: document.unseen?.generation) { _, _ in unseenGate.textReplaced(at: Date()) }
+    }
+
+    /// The rings now: none while the buffer has unsaved edits or without a baseline.
+    private var currentUnseenRings: [EditorUnseenRing] {
+        guard showsSource, let unseen = document.unseen else { return [] }
+        return EditorUnseenMarks.rings(for: unseen.marks, seen: unseen.seen, noteLines: Set(notes.marks.map(\.line)),
+                                       lineCount: document.metadata.lineStarts.count, isDirty: document.isDirty)
+    }
+
+    private func applyUnseenRings(to rings: [EditorUnseenRing]) {
+        unseenRingsCoordinator.rings = rings
+    }
+
+    /// A selection change that puts a caret in an unseen hunk ends that hunk's ring. It does not touch the baseline.
+    private func markUnseenSeen(by ranges: [NSRange]) {
+        guard !document.isDirty, let unseen = document.unseen, !unseen.marks.isEmpty,
+              unseenGate.admits(ranges, at: Date(), marksGeneration: unseen.marksGeneration,
+                                currentGeneration: unseen.generation) else { return }
+        // A caret that is not resolved is no place: it would be line 1.
+        let lines = ranges.filter { $0.location != NSNotFound }.map { document.metadata.position(at: $0.location).line - 1 }
+        let hit = EditorUnseenMarks.hunks(at: lines, in: unseen.marks).subtracting(unseen.seen)
+        guard !hit.isEmpty else { return }
+        document.unseen?.seen.formUnion(hit)
+    }
+
+    /// Git's state for the editor: the bases of the changes, the blame and the watch of the repository.
+    private func gitHooks<Content: View>(_ content: Content) -> some View {
+        content
         .onAppear { updateLineChangeColors() }
         .onChange(of: theme.id) { _, _ in updateLineChangeColors() }
         .onChange(of: wrapsLines) { _, _ in blameCoordinator.refresh() }
         .onChange(of: typography.codeFont) { _, _ in blameCoordinator.refresh() }
         .task(id: gitLoadID) { await loadGitBases() }
         .task(id: "\(gitLoadID)|\(showsInlineGitBlame && isFocused)") { await loadGitBlame() }
-        .task(id: document.location.identity) { await watchGitDirectory() }
-        .onReceive(NotificationCenter.default.publisher(for: WorkspaceFiles.repositoryDidChange)
-            .merge(with: NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
-            .receive(on: DispatchQueue.main)) { notification in
-                if notification.name != WorkspaceFiles.repositoryDidChange || notification.object == nil
-                    || notification.object as? String == document.location.identity {
-                    gitBasesVersion += 1
-                }
-            }
-        .frame(minWidth: 200)
     }
 
     private var preview: some View {
-        previewActions.openFile = onOpenFile
+        previewActions.openFile = actions.onOpenFile
         previewActions.toggleTask = toggleTask
         previewActions.revealLine = revealSource
-        let actions = previewActions
+        let preview = previewActions
         return MarkdownPreviewView(text: document.text, path: document.path, location: document.location,
-                                   onOpenFile: { actions.openFile($0) }, highlight: previewHighlight,
-                                   focus: previewFocus, onToggleTask: { actions.toggleTask($0, $1) },
-                                   onRevealLine: { actions.revealLine($0) },
+                                   onOpenFile: { preview.openFile($0) }, highlight: previewHighlight,
+                                   focus: previewFocus, onToggleTask: { preview.toggleTask($0, $1) },
+                                   onRevealLine: { preview.revealLine($0) },
                                    scroll: previewScroll)
             .equatable()
             .focusable()
@@ -1129,7 +1800,7 @@ struct WorkspaceDocumentView: View {
     private var documentPreview: some View {
         if NotebookDocument.supports(document.path) {
             NotebookPreviewView(text: document.text, path: document.path, location: document.location,
-                                onOpenFile: onOpenFile, style: previewStyle,
+                                onOpenFile: actions.onOpenFile, style: previewStyle,
                                 scroll: previewScroll,
                                 matches: find.isVisible && findTarget == .preview ? find.previewMatches : [],
                                 currentMatch: find.current, revealRequest: find.revealRequest,
@@ -1166,6 +1837,9 @@ struct WorkspaceDocumentView: View {
 
     private var jsonDiff: some View {
         WorkspaceDiffView(text: document.patch, source: document.diffSource, mode: diffMode,
+                          placeholder: document.diffPlaceholder,
+                          onEffectiveMode: { diffEffectiveMode = $0 },
+                          onOpenInReview: document.kind == .change && document.commit == nil ? actions.onOpenInReview : nil,
                           syntaxOverride: document.syntaxOverride, associations: syntaxAssociations,
                           onDetectedSyntax: {
                               diffDetectedSyntax = $0
@@ -1189,7 +1863,7 @@ struct WorkspaceDocumentView: View {
             guard let value = try outcome.get() else { return false }
             (replacement, text) = value
         } catch {
-            notebookEditError = error.localizedDescription
+            notebookEditError = EditorNotebookMessage.text(for: error)
             return false
         }
         if document.markdownMode == .split, let shown = revealCoordinator.text {
@@ -1202,7 +1876,7 @@ struct WorkspaceDocumentView: View {
             NotebookUndo.register(undoManager, revision: document.textRevision,
                                   range: NSRange(location: replacement.range.location, length: (replacement.text as NSString).length),
                                   current: replacement.text, previous: (base as NSString).substring(with: replacement.range),
-                                  name: edit.actionName, replace: onReplaceText)
+                                  name: edit.actionName, replace: actions.onReplaceText)
         }
         return true
     }
@@ -1225,6 +1899,27 @@ struct WorkspaceDocumentView: View {
 
     // MARK: Changes on disk
 
+    /// Tints the unseen hunks of a reload that has not been shown yet, and consumes it. The hunks are lines of the
+    /// saved text, so a buffer with edits is not tinted. VoiceOver is told only for the focused tab of the key
+    /// window, at most once in 10 s.
+    private func showUnseenTint(announce: Bool) {
+        // Only the editor of the focused tab tints: another pane that shows the same tab draws nothing, and a tab
+        // that is not focused waits (the tint is consumed when it is drawn, so it comes when the tab is).
+        guard isFocused, let unseen = document.unseen, unseen.tint != nil else { return }
+        document.unseen?.tint = nil
+        if !document.isDirty {
+            unseenTint.tint(unseen.hunks, color: NSColor(theme.accent), reduceMotion: reduceMotion)
+        }
+        // This editor's own window, not any key window: the focused tab of a window at the back stays silent.
+        let hears = EditorChangeAnnouncer.hears(tabIsFocused: isFocused, appIsActive: NSApp.isActive,
+                                                windowIsKey: unseenTint.isInKeyWindow)
+        if announce, changeAnnouncer.shouldAnnounce(at: Date(), isFocused: hears), let app = NSApp {
+            NSAccessibility.post(element: app, notification: .announcementRequested, userInfo: [
+                .announcement: EditorDiskChangeNotice.announcement(changes: unseen.hunks.count),
+                .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        }
+    }
+
     /// What the banner under the header says about the file on disk, if anything.
     private var diskNotice: String? {
         switch document.diskState {
@@ -1232,6 +1927,8 @@ struct WorkspaceDocumentView: View {
         case .changed:
             // Without edits the tab reloads; it stays marked only when that reload failed.
             guard document.isDirty else { return nil }
+            // Keep Mine hides it while the disk is still the version it was chosen over; the status bar says the rest.
+            guard document.kept == nil else { return nil }
             return "This file changed on disk. Reload it and discard your edits, or keep them and overwrite the file when you save."
         case .deleted:
             return document.isEditable ? "This file was deleted on disk. Save to create it again."
@@ -1239,21 +1936,71 @@ struct WorkspaceDocumentView: View {
         }
     }
 
+    /// Find in a diff tab: where to search, for five seconds (#454).
+    private var findNotice: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+            Text(canOpenInReview ? EditorFindNotice.reviewText : EditorFindNotice.commitText)
+                .font(.system(size: typography.secondary))
+            if canOpenInReview {
+                Button("Open in Review") { document.findNoticeAt = nil; actions.onOpenInReview?(nil) }
+                    .controlSize(.small)
+            }
+            Spacer(minLength: 0)
+            Button { document.findNoticeAt = nil } label: { Image(systemName: "xmark") }
+                .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(theme.barBackground)
+        // The binding goes by id, so it is safe to use after the sleep; what is not is a copy taken before it. Neither the sleep
+        // nor the key monitor holds one: they say which notice ended, and the `onChange` below clears it with the document as
+        // it is then.
+        .background(EditorWindowProbe(box: noticeWindow))
+        // A notice does not outlive its tab on screen: leaving the tab (the view goes, and its task is cancelled with it)
+        // clears it, so coming back does not show it for another five seconds. Esc and the end of the time do it earlier.
+        .onDisappear { if document.findNoticeAt != nil { document.findNoticeAt = nil } }
+        .task(id: document.findNoticeAt) {
+            guard let shown = document.findNoticeAt else { return }
+            // Esc clears the notice wherever the keyboard is in the tab (the diff table has it, and no SwiftUI view of the
+            // notice does), so it is caught for as long as the notice is shown; the key goes on to whoever wanted it. Only
+            // this editor's window: Esc in another window of the app does not end it.
+            let window = noticeWindow
+            let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                if event.keyCode == 53, let own = window.window, event.window === own {
+                    Task { @MainActor in endedFindNotice = shown }
+                }
+                return event
+            }
+            defer { if let monitor { NSEvent.removeMonitor(monitor) } }
+            try? await Task.sleep(nanoseconds: UInt64(EditorFindNotice.duration * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            endedFindNotice = shown
+        }
+        .onChange(of: endedFindNotice) { _, ended in
+            if EditorFindNotice.ends(ended, current: document.findNoticeAt) { document.findNoticeAt = nil }
+        }
+    }
+
+    private var canOpenInReview: Bool { document.kind == .change && document.commit == nil && actions.onOpenInReview != nil }
+
     private func diskBanner(_ notice: String) -> some View {
-        DocumentBanner(message: notice) {
+        // Its help is about a file that changed under edits; a file that was deleted has none to point to.
+        var help: (() -> Void)?
+        if case .changed = document.diskState { help = { actions.onOpenHelp(EditorHelp.bannerTopic) } }
+        return DocumentBanner(message: notice, onHelp: help) {
             if case .changed = document.diskState {
-                Button("Compare", action: onCompareDisk)
-                    .buttonStyle(.borderedProminent)
+                Button(EditorHelp.Names.compare, action: actions.onCompareDisk)
+                    .buttonStyle(DocumentProminentButtonStyle())
                     .help("Compare a snapshot of your buffer with the file on disk")
-                Button("Discard Mine and Reload", role: .destructive) { confirmsDiscard = true }
+                Button(EditorHelp.Names.discardAndReload, role: .destructive) { confirmsDiscard = true }
                     .help("Read the file again, discarding your unsaved edits")
-                Button("Keep Mine", action: onKeepEdits)
+                Button(EditorHelp.Names.keepMine, action: actions.onKeepEdits)
                     .help("Keep your edits; saving overwrites the file on disk")
             }
         }
         .confirmationDialog("Discard your edits to \(document.title)?", isPresented: $confirmsDiscard,
                             titleVisibility: .visible) {
-            Button("Discard Mine and Reload", role: .destructive, action: onReload)
+            Button(EditorHelp.Names.discardAndReload, role: .destructive, action: actions.onReload)
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("The file is read again from disk, replacing your unsaved edits.")
@@ -1265,8 +2012,8 @@ struct WorkspaceDocumentView: View {
             if let action = document.errorAction {
                 Button(action.title) {
                     switch action {
-                    case .saveAgain: onSave()
-                    case .tryAgain: onReload()
+                    case .saveAgain: actions.onSave()
+                    case .tryAgain: actions.onReload()
                     }
                 }
             }
@@ -1279,6 +2026,8 @@ struct WorkspaceDocumentView: View {
         lineChangeCoordinator.setColors(added: NSColor(theme.vcs(.added)), modified: NSColor(theme.vcs(.modified)),
                                         deleted: NSColor(theme.vcs(.deleted)))
         blameCoordinator.setColor(NSColor(theme.muted))
+        sessionCoordinator.setBackground(NSColor(theme.contentBackground))
+        noteMarksCoordinator.style = EditorNoteMarkStyle(theme: theme, typography: typography)
     }
 
     private var gitLoadID: String {
@@ -1369,7 +2118,7 @@ struct WorkspaceDocumentView: View {
         let ranges = find.isVisible && findTarget == .source ? find.sourceMatches.map(\.range) : []
         revealCoordinator.setFindMatches(ranges, current: find.current,
                                          color: NSColor(theme.matchHighlight),
-                                         currentColor: NSColor(theme.activeMatchHighlight))
+                                         currentColor: theme.activeMatchFill, currentOutline: NSColor(theme.activeMatchOutline))
     }
 
     /// ⌘U or ⇧⌘U, from the editor or the find field: the selection steps through its history, and
@@ -1460,6 +2209,8 @@ final class EditorRevealCoordinator: TextViewCoordinator {
     private var currentFind: Int?
     private var findColor = NSColor.systemYellow
     private var currentFindColor = NSColor.systemOrange
+    /// The outline of the current match, which tells it from the others now that its fill is the ground's own shade.
+    private var findOutline: NSColor?
     private var findLayers: [CALayer] = []
     private var scrollObserver: NSObjectProtocol?
     private var frameObserver: NSObjectProtocol?
@@ -1538,8 +2289,9 @@ final class EditorRevealCoordinator: TextViewCoordinator {
         controller = nil
     }
 
-    func setFindMatches(_ ranges: [NSRange], current: Int?, color: NSColor, currentColor: NSColor) {
+    func setFindMatches(_ ranges: [NSRange], current: Int?, color: NSColor, currentColor: NSColor, currentOutline: NSColor? = nil) {
         findRanges = ranges
+        findOutline = currentOutline
         currentFind = current
         findColor = color
         currentFindColor = currentColor
@@ -1595,7 +2347,9 @@ final class EditorRevealCoordinator: TextViewCoordinator {
             while start < NSMaxRange(range) {
                 let newline = text.range(of: "\n", range: NSRange(location: start, length: NSMaxRange(range) - start))
                 let end = newline.location == NSNotFound ? NSMaxRange(range) : newline.location
-                if end > start { drawFindRows(from: start, to: end, color: color, in: textView) }
+                if end > start {
+                    drawFindRows(from: start, to: end, color: color, outline: index == currentFind ? findOutline : nil, in: textView)
+                }
                 start = end + 1
             }
         }
@@ -1614,7 +2368,7 @@ final class EditorRevealCoordinator: TextViewCoordinator {
 
     /// One rectangle per row of `start..<end`, which lies in one line: with line wrapping on, a
     /// match can cross into the next row.
-    private func drawFindRows(from start: Int, to end: Int, color: NSColor, in textView: TextView) {
+    private func drawFindRows(from start: Int, to end: Int, color: NSColor, outline: NSColor? = nil, in textView: TextView) {
         let layout = textView.layoutManager
         var location = start
         while location < end, let lower = layout?.rectForOffset(location),
@@ -1627,6 +2381,10 @@ final class EditorRevealCoordinator: TextViewCoordinator {
                                  height: lower.height)
             layer.cornerRadius = 2
             layer.backgroundColor = color.cgColor
+            if let outline {
+                layer.borderColor = outline.cgColor
+                layer.borderWidth = 1.5
+            }
             textView.layer?.insertSublayer(layer, at: 1)
             findLayers.append(layer)
             location = rowEnd
@@ -1682,5 +2440,42 @@ enum NotebookUndo {
                      current: previous, previous: current, name: name, replace: replace)
         }
         manager.setActionName(name)
+    }
+}
+
+extension WorkspaceDocumentStore {
+    /// The tab `id` as a binding that follows the tab, not its place (#492). An index binding into `documents` keeps the
+    /// index it had when the view was built, so a tab closed before it moves it: the view, or a task, a key monitor or a
+    /// registered command that holds the binding, then reads past the end or reads and writes another tab. Reads give the
+    /// tab as it is, found by `backupID` with `hint` (the index when the view was built) tried first, so a read is a
+    /// subscript and builds no id; when the tab is closed, `fallback`, the value known when the view was built. Writes go to
+    /// the tab, and are dropped when it is closed or has become another file (`replace` compares `id`). No state is kept beyond that.
+    func binding(for id: String, backupID: UUID, hint: Int, fallback: WorkspaceDocument) -> Binding<WorkspaceDocument> {
+        Binding(get: { [weak self] in self?.document(backupID: backupID, hint: hint) ?? fallback },
+                set: { [weak self] in self?.replace($0, id: id, hint: hint) })
+    }
+}
+
+/// The window a view is in, read by a key monitor that must hear only its own window's keys (#492). One box per editor view;
+/// the probe clears it when the notice goes (the view leaves its window).
+final class EditorWindowBox {
+    weak var window: NSWindow?
+}
+
+/// Puts the window of the view it backs into `box`, as the view moves in and out of windows.
+struct EditorWindowProbe: NSViewRepresentable {
+    let box: EditorWindowBox
+
+    func makeNSView(context: Context) -> ProbeView { ProbeView(box) }
+    func updateNSView(_ view: ProbeView, context: Context) { view.box = box }
+
+    final class ProbeView: NSView {
+        var box: EditorWindowBox
+        init(_ box: EditorWindowBox) {
+            self.box = box
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        override func viewDidMoveToWindow() { box.window = window }
     }
 }

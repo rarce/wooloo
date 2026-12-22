@@ -10,8 +10,10 @@ import AppKit
 extension TextView {
     override public func mouseDown(with event: NSEvent) {
         // Set cursor
+        // wooloo patch: a control-click is left to AppKit, which asks `menu(for:)` for the context menu.
         guard isSelectable,
               event.type == .leftMouseDown,
+              !event.isControlClick,
               let offset = layoutManager.textOffsetAtPoint(self.convert(event.locationInWindow, from: nil)) else {
             super.mouseDown(with: event)
             return

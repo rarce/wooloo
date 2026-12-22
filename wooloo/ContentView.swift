@@ -49,7 +49,8 @@ private struct DestinationContentView: View {
     @StateObject private var chrome = IntegratedWindowChrome()
     @State private var tabContentWidth: CGFloat = 0
     @State private var boardSpace: CrewSpace?
-    @State private var firstRequestClipped = false
+    /// The waiting and finished rows the list reports as not fully in view (#500); `AgentQueues` decides what that shows.
+    @State private var agentRowsNotInView: Set<String> = []
     private struct AgentNavigationNotice {
         let id = UUID()
         let message: String
@@ -70,14 +71,15 @@ private struct DestinationContentView: View {
     @FocusState private var keyboardFocusedAgent: String?
     @AccessibilityFocusState(for: .voiceOver) private var voiceOverFocusedAgent: String?
     @State private var focusAfterFilterReset = false
-    /// The agent row to move to once the Agents tab replaces the Crew tab.
+    /// The agent row to move to once the Agents tab replaces the Crew or Board tab.
     @State private var focusAfterShowingAgents: String?
-    @State private var showCrew = false
+    @State private var agentsTab: AgentsSectionTab = .agents
     @State private var previewCrew = false
     @State private var bringUpCrew = false
     @State private var initialRole: String?
     @StateObject private var crewBoard = CrewBoardModel()
     @StateObject private var crewStart = CrewStartModel()
+    @StateObject private var crewRestart = CrewRestartModel()
     @State private var crewSpace: CrewSpace?
     @State private var hoveredTabID: String?
     @StateObject private var shortcutStore = HerdrShortcutStore()
@@ -259,6 +261,7 @@ private struct DestinationContentView: View {
     private var windowBehavior: some View {
         followingPanels(windowContent)
         .onAppear { [destinations, documentStore, window] in
+            documentStore.jumpsChanged = { [weak window] in window?.editor.invalidate() }
             documentStore.permitsBackgroundAccess = { [weak destinations] location in
                 destinations?.canAccessFiles(at: location) == true
             }
@@ -290,11 +293,19 @@ private struct DestinationContentView: View {
             notifier.refreshDockBadge()
         }
         .onChange(of: previousContextShortcut) { _, _ in shortcutStore.reload() }
-        .onChange(of: herdr.findsInTerminal) { _, available in
+        .onChange(of: herdr.hasTerminalFindTarget) { _, available in
             if !available { window.showsTerminalFind = false }
         }
         .onChange(of: herdr.selectedPaneID) { _, _ in destinations.acknowledgeVisiblePane() }
-        .onChange(of: herdr.surfaceLayout) { _, _ in destinations.acknowledgeVisiblePane() }
+        .onChange(of: herdr.surfaceLayout) { _, _ in
+            destinations.acknowledgeVisiblePane()
+            window.terminalFindQueries.prune(connection: herdr.contextID,
+                                             loadedPanes: herdr.snapshot?.panes.map(\.paneID))
+        }
+        // A connection the window closed takes its remembered queries with it (#485).
+        .onChange(of: destinations.stores.map(\.contextID)) { _, _ in
+            window.terminalFindQueries.keep(connections: Set(destinations.stores.map(\.contextID)).union([herdr.contextID]))
+        }
         .onChange(of: activeDocumentID) { _, _ in destinations.acknowledgeVisiblePane() }
         .onChange(of: destinations.terminalRequestID) { _, _ in showSelectedSpace() }
         .onChange(of: herdr.surfaceLayout?.popupTerminalID) { _, terminalID in presentPopup(terminalID) }
@@ -357,15 +368,26 @@ private struct DestinationContentView: View {
         .sheet(item: $boardSpace) { space in
             Group {
                 if space.identity == selectedCrew?.identity {
-                    CrewBoardView(space: space, model: crewBoard, shared: true, focus: focusPane)
+                    CrewBoardView(space: space, model: crewBoard, shared: true, focus: focusPane,
+                                  manageCrew: { openCrew($0, nil) })
                 } else {
-                    CrewBoardView(space: space, focus: focusPane)
+                    CrewBoardView(space: space, focus: focusPane,
+                                  manageCrew: { openCrew($0, nil) })
                 }
             }
             .environment(\.woolooTheme, theme)
             .environment(\.woolooTypography, textScale)
         }
         .onChange(of: selectedCrew?.identity) { _, _ in boardSpace = nil }
+        .onChange(of: crewBoardSettlementKey) { _, _ in
+            guard crewApplies, !crewBoardLoading else { return }
+            let settled = CrewBoardTabPolicy.fallbackAfterLoad(
+                selected: agentsTab,
+                boardAvailable: crewBoardActive,
+                hasManifest: crewBoard.board?.state != .noManifest && crewBoard.board != nil
+            )
+            if agentsTab != settled { agentsTab = settled }
+        }
         .task(id: selectedCrew?.identity) {
             if let space = selectedCrew { crewBoard.start(identity: space.identity) { try await space.read(.board) } }
             else { crewBoard.stop() }
@@ -374,6 +396,11 @@ private struct DestinationContentView: View {
         .sheet(isPresented: $window.showsSessionPicker) {
             HerdrConnectionsView(destinations: destinations, documents: documentStore,
                 catalog: catalog, runtime: runtime, closeConnection: removeConnection)
+        }
+        .sheet(isPresented: $window.showsEditorHelp) {
+            EditorHelpView(topic: window.editorHelpTopic, label: EditorHelpView.keyLabel)
+                .environment(\.woolooTheme, theme)
+                .environment(\.woolooTypography, textScale)
         }
         .sheet(isPresented: $window.showsSettings) {
             if destinations.canAccessActiveDestination {
@@ -416,6 +443,15 @@ private struct DestinationContentView: View {
             Button("Discard and close", role: .destructive) {
                 if let id = window.pendingCloseDocumentID { closeDocument(id, force: true) }
                 window.pendingCloseDocumentID = nil
+            }
+        }
+        .confirmationDialog("Review Worktree", isPresented: Binding(
+            get: { window.reviewChoices != nil }, set: { if !$0 { window.reviewChoices = nil } }
+        )) {
+            ForEach(window.reviewChoices ?? []) { worktree in
+                Button([worktree.label, worktree.branch, worktree.agentStatus].compactMap { $0 }.joined(separator: " · ")) {
+                    commands.openReview(root: worktree.path)
+                }
             }
         }
         .sheet(isPresented: Binding(
@@ -485,8 +521,8 @@ private struct DestinationContentView: View {
                                      onOpenFile: { location, path, preview in
                                          openDocument(.file, path: path, at: location, preview: preview)
                                      },
-                                     onOpenDiff: { location, path, preview in
-                                         openDocument(.change, path: path, at: location, preview: preview)
+                                     onOpenDiff: { location, path, originalPath, preview in
+                                         openDocument(.change, path: path, at: location, originalPath: originalPath, preview: preview)
                                      },
                                      onNewTab: { [contextID = herdr.contextID] cwd in
                                          guard destinations.active === herdr, herdr.contextID == contextID else { return }
@@ -516,9 +552,11 @@ private struct DestinationContentView: View {
                                                       commit: commit.id, originalPath: file.originalPath)
                                      },
                                      activeFile: activeFile,
-                                     onOpenScopedDiff: { location, path, scope in
-                                         openDocument(.change, path: path, at: location, scope: scope)
+                                     onOpenScopedDiff: { location, path, originalPath, scope in
+                                         openDocument(.change, path: path, at: location, originalPath: originalPath, scope: scope)
                                      },
+                                     onOpenReview: { root, target in commands.openReview(root: root, entering: target) },
+                                     canOpenReview: commands.canOpenReview,
                                      commandTarget: window.explorer,
                                      spaces: herdr.session?.spaces ?? [])
                     .frame(width: filesSidebarWidth)
@@ -564,21 +602,39 @@ private struct DestinationContentView: View {
 
     private func sidebarColumn(height: CGFloat) -> some View {
         let agentRowsHeight = typography.metric(SidebarMeterFit.agentRowsHeight)
-        let showsNotice = agentNavigationNotice != nil || herdr.actionError != nil
+        let showsNotice = agentNavigationNotice != nil || herdr.actionError != nil || herdr.actionNotice != nil
         let collapsesMeters = SidebarMeterFit.collapses(sidebar: height, spaces: spacesHeight,
             agentsHeader: agentsHeaderHeight, agentRows: agentRowsHeight, meters: metersHeight,
             other: typography.metric(29) + (showsNotice ? noticeHeight : 0))
         return VStack(alignment: .leading, spacing: 0) {
             let groups = AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: agentsInSelectedSpaceOnly,
                                                              followHerdrView: followsHerdrAgentView))
+            let queues = agentQueues(groups)
             ScrollViewReader { proxy in
                 VStack(alignment: .leading, spacing: 0) {
-                    let firstVisiblePane = (groups.needsYou.first ?? groups.readyToReview.first ?? groups.others.first)?.paneID
-                    ScrollView { sidebarSections(groups) }
-                        // A floor for when even the summaries leave little room.
-                        .frame(minHeight: min(agentRowsHeight, height / 2))
-                        .onChange(of: showCrew) { _, shows in
-                            guard !shows, let pane = focusAfterShowingAgents else { return }
+                    let firstVisiblePane = groups.all.first?.paneID
+                    VStack(alignment: .leading, spacing: 0) {
+                        ScrollView {
+                            spacesSection
+                                .padding(.horizontal, SidebarMeterFit.padding)
+                                .padding(.top, SidebarMeterFit.padding)
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                        .frame(maxHeight: spacesHeight > 0
+                               ? min(spacesHeight + SidebarMeterFit.padding, max(typography.metric(96), height * 0.42))
+                               : nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        agentsHeaderSection(groups)
+                            .padding(.horizontal, SidebarMeterFit.padding)
+                            .padding(.top, SidebarMeterFit.sectionSpacing)
+                            .padding(.bottom, SidebarMeterFit.rowSpacing)
+                        ScrollView {
+                            agentsTabBody(groups, queues)
+                                .padding(.horizontal, SidebarMeterFit.padding)
+                                .padding(.bottom, SidebarMeterFit.padding)
+                        }
+                        .onChange(of: activeAgentsTab) { _, tab in
+                            guard tab == .agents, let pane = focusAfterShowingAgents else { return }
                             focusAfterShowingAgents = nil
                             moveFocusToAgentRow(pane, using: proxy)
                         }
@@ -589,32 +645,19 @@ private struct DestinationContentView: View {
                                 moveFocusToAgentRow(firstVisiblePane, using: proxy)
                             }
                         }
-                    // The Crew tab hides the list, so there the jump is always on offer.
-                    if showsCrew || firstRequestClipped, let first = groups.needsYou.first {
+                    }
+                    // A floor for when even the summaries leave little room.
+                    .frame(minHeight: min(agentRowsHeight, height / 2))
+                    // Crew and Board hide the agent list, so there the jump is always on offer; otherwise it is when a
+                    // waiting (or finished) row is out of view. `AgentQueues` decides; this only draws and goes.
+                    if queues.needsYou != nil || queues.ready != nil {
                         Divider()
-                        Button {
-                            if showsCrew {
-                                // The list is not drawn yet: the switch itself moves the focus.
-                                focusAfterShowingAgents = first.paneID
-                                showCrew = false
-                            } else {
-                                moveFocusToAgentRow(first.paneID, using: proxy)
-                            }
-                        } label: {
-                            // The rows' own blocked mark, so it reads as the way to them.
-                            HStack(spacing: 7) {
-                                AgentStatusDot(state: .blocked)
-                                Text("Needs you · \(groups.needsYou.count)")
-                                    .font(.system(size: typography.secondary, weight: .semibold))
-                                    .foregroundStyle(theme.text)
-                            }
-                            .sidebarRow(selected: false, height: 27)
+                        if let needsYou = queues.needsYou {
+                            queueButton(.needsYou, needsYou, proxy: proxy)
                         }
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .help("Show the first agent waiting for you. ⌥⌘J opens the next one.")
-                        .accessibilityHint("Moves focus to the first request in the agent list.")
+                        if let ready = queues.ready {
+                            queueButton(.ready, ready, proxy: proxy)
+                        }
                     }
                 }
             }
@@ -733,96 +776,121 @@ private struct DestinationContentView: View {
         }
     }
 
-    private func sidebarSections(_ groups: AgentListGroups) -> some View {
-        VStack(alignment: .leading, spacing: SidebarMeterFit.sectionSpacing) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 0) {
-                    sectionTitle("SPACES", icon: "square.stack")
-                    Spacer()
-                    // With several connections the button says where the Space goes.
-                    let addSpace = SidebarSpaceCopy.addSpace(connections: destinations.stores.count,
-                        connection: SidebarSpaceCopy.connection(machine: herdr.machine?.label, session: herdr.sessionName))
-                    Button {
-                        destinations.createSpace(on: herdr)
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: typography.secondary, weight: .semibold))
-                            .frame(width: 23, height: typography.metric(20))
-                    }
-                    .buttonStyle(.plain)
-                    .help(herdr.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : addSpace)
-                    .accessibilityLabel(addSpace)
-                    .disabled(!herdr.isConnected || herdr.layoutLocked)
+    private var spacesSection: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 0) {
+                sectionTitle("SPACES", icon: "square.stack")
+                Spacer()
+                // With several connections the button says where the Space goes.
+                let addSpace = SidebarSpaceCopy.addSpace(connections: destinations.stores.count,
+                    connection: SidebarSpaceCopy.connection(machine: herdr.machine?.label, session: herdr.sessionName))
+                Button {
+                    destinations.createSpace(on: herdr)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: typography.secondary, weight: .semibold))
+                        .frame(width: 23, height: typography.metric(20))
                 }
-                ForEach(destinations.stores, id: \.contextID) { store in
-                    HerdrDestinationSection(store: store, notifier: notifier,
-                        spaceDrag: window.spaceDrag, tabDrag: window.tabDrag,
-                        active: store === herdr, grouped: true,
-                        manage: { window.showsSessionPicker = true },
-                        remove: { Task { await removeConnection(store) } },
-                        offersCreate: destinations.stores.count > 1,
-                        crewBoard: { boardSpace = $0 },
-                        manageCrew: { manageCrew($0, on: store) },
-                        portsChanged: { spacePorts[store.contextID] = $0 },
-                        showsActionError: store !== herdr,
-                        select: { destinations.select(store, workspaceID: $0) },
-                        create: { destinations.createSpace(on: store) },
-                        rename: { renameSpace($0, on: store) },
-                        close: { closeSpace($0, on: store) },
-                        collapsed: Binding(
-                            get: { destinations.collapsedConnections.contains(store.contextID) },
-                            set: { destinations.setCollapsed(store, $0) }))
-                }
-                if let error = destinations.catalogError {
-                    SidebarNoticeView(message: error, actionTitle: "Connections…",
-                                      action: { window.showsSessionPicker = true },
-                                      dismiss: { destinations.dismissCatalogError() }, inset: 8)
-                }
+                .buttonStyle(.plain)
+                .help(herdr.layoutLocked ? CoreLayoutRefusal.unreadable.errorDescription ?? "" : addSpace)
+                .accessibilityLabel(addSpace)
+                .disabled(!herdr.isConnected || herdr.layoutLocked)
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { spacesHeight = $0 }
-
-            VStack(alignment: .leading, spacing: SidebarMeterFit.rowSpacing) {
-                VStack(alignment: .leading, spacing: SidebarMeterFit.rowSpacing) {
-                    HStack(spacing: 0) {
-                        // Where Crew applies, the Agents tab below carries the icon.
-                        sectionTitle("AGENTS", icon: crewApplies ? nil : "terminal")
-                            .layoutPriority(1)
-                        Spacer()
-                        if !showsCrew { agentFilters }
-                    }
-                    // The same switch as Files/Changes and Issues/Pull Requests, where Crew can run.
-                    if crewApplies {
-                        PanelTabStrip(tabs: PanelTab.agents(crewDecisions: crewDecisionCount), selection: Binding(
-                            get: { showCrew ? "crew" : "agents" },
-                            set: { showCrew = $0 == "crew" }
-                        ))
-                        .accessibilityElement(children: .contain)
-                        .accessibilityLabel("Agents section")
-                    }
-                    if !showsCrew, let scope = agentScopeCaption {
-                        Text(scope)
-                            .font(.system(size: typography.caption))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .padding(.horizontal, 8)
-                            .padding(.top, 3)
-                            .help(scope)
-                            .accessibilityLabel(agentScopeSpoken ?? scope)
-                    }
-                }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { agentsHeaderHeight = $0 }
-                if showsCrew {
-                    CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
-                                    editing: crewSpace != nil, boardModel: crewBoard, start: crewStart, manage: openCrew, focus: focusPane,
-                                    board: { boardSpace = selectedCrew },
-                                    agentStates: Dictionary(herdr.session?.agents.map { ($0.paneID, $0.state) } ?? [],
-                                                            uniquingKeysWith: { first, _ in first }))
-                        .id(selectedCrew?.identity)
-                } else { agentRows(groups) }
+            ForEach(destinations.stores, id: \.contextID) { store in
+                HerdrDestinationSection(store: store, notifier: notifier,
+                    spaceDrag: window.spaceDrag, tabDrag: window.tabDrag,
+                    active: store === herdr, grouped: true,
+                    manage: { window.showsSessionPicker = true },
+                    remove: { Task { await removeConnection(store) } },
+                    offersCreate: destinations.stores.count > 1,
+                    crewBoard: { boardSpace = $0 },
+                    manageCrew: { manageCrew($0, on: store) },
+                    portsChanged: { spacePorts[store.contextID] = $0 },
+                    showsActionError: store !== herdr,
+                    select: { destinations.select(store, workspaceID: $0) },
+                    create: { destinations.createSpace(on: store) },
+                    rename: { renameSpace($0, on: store) },
+                    close: { closeSpace($0, on: store) },
+                    collapsed: Binding(
+                        get: { destinations.collapsedConnections.contains(store.contextID) },
+                        set: { destinations.setCollapsed(store, $0) }))
+            }
+            if let error = destinations.catalogError {
+                SidebarNoticeView(message: error, actionTitle: "Connections…",
+                                  action: { window.showsSessionPicker = true },
+                                  dismiss: { destinations.dismissCatalogError() }, inset: 8)
             }
         }
-        .padding(SidebarMeterFit.padding)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { spacesHeight = $0 }
+    }
+
+    private func agentsHeaderSection(_ groups: AgentListGroups) -> some View {
+        VStack(alignment: .leading, spacing: SidebarMeterFit.rowSpacing) {
+            HStack(spacing: 0) {
+                // Where Crew applies, the Agents tab below carries the icon.
+                sectionTitle("AGENTS", icon: crewApplies ? nil : "terminal")
+                    .layoutPriority(1)
+                Spacer()
+                if !showsNonAgentTab { agentFilters }
+            }
+            // The same switch as Files/Changes and Issues/Pull Requests, where Crew can run.
+            if crewApplies {
+                PanelTabStrip(
+                    tabs: PanelTab.agents(crewDecisions: crewDecisionCount, showBoard: showsCrewBoardTab),
+                    selection: Binding(
+                        get: { activeAgentsTab.rawValue },
+                        set: { agentsTab = AgentsSectionTab(rawValue: $0) ?? .agents }
+                    ),
+                    prefersTitles: showsCrewBoardTab
+                )
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Agents section")
+            }
+            if !showsNonAgentTab, let scope = agentScopeCaption {
+                Text(scope)
+                    .font(.system(size: typography.caption))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 3)
+                    .help(scope)
+                    .accessibilityLabel(agentScopeSpoken ?? scope)
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { agentsHeaderHeight = $0 }
+    }
+
+    @ViewBuilder
+    private func agentsTabBody(_ groups: AgentListGroups, _ queues: AgentQueues) -> some View {
+        switch activeAgentsTab {
+        case .agents:
+            VStack(alignment: .leading, spacing: SidebarMeterFit.rowSpacing) {
+                agentRows(groups, queues)
+            }
+        case .crew:
+            CrewRosterPanel(space: selectedCrew, unavailable: crewUnavailable,
+                            editing: crewSpace != nil, showsBoardTab: showsCrewBoardTab,
+                            boardModel: crewBoard, start: crewStart, restart: crewRestart,
+                            restartRoles: { roles in if let space = selectedCrew { restartCrewRoles(space, roles: roles) } },
+                            manage: openCrew, focus: focusPane,
+                            board: {
+                                if crewBoardActive { agentsTab = .board } else { boardSpace = selectedCrew }
+                            },
+                            fullBoard: { boardSpace = selectedCrew },
+                            agentStates: Dictionary(herdr.session?.agents.map { ($0.paneID, $0.state) } ?? [],
+                                                    uniquingKeysWith: { first, _ in first }),
+                            activePaneID: herdr.selectedPaneID)
+                .id(selectedCrew?.identity)
+        case .board:
+            CrewBoardPanel(space: selectedCrew, unavailable: crewUnavailable,
+                           boardModel: crewBoard, terminals: selectedCrewLiveTerminals,
+                           focus: focusPane,
+                           openFullBoard: { boardSpace = selectedCrew },
+                           manageCrew: { openCrew($0, nil) },
+                           activePaneID: herdr.selectedPaneID)
+                .id(selectedCrew?.identity)
+        }
     }
 
     private func loadMachines() { catalog.refresh() }
@@ -1039,8 +1107,10 @@ private struct DestinationContentView: View {
                 if let error = herdr.inputError { Text(error).padding(8).background(theme.contentBackground) }
             }
             .overlay(alignment: .topTrailing) {
-                if herdr.findsInTerminal {
-                    TerminalFindBar(store: herdr, isPresented: window.showsTerminalFind, paneID: herdr.selectedPaneID,
+                if herdr.hasTerminalFindTarget {
+                    TerminalFindBar(store: herdr, isPresented: window.showsTerminalFind,
+                                    established: herdr.presentationEstablished, paneID: herdr.selectedPaneID,
+                                    queries: window.terminalFindQueries,
                                     returnFocus: window.terminalFindReturnFocus,
                                     onClose: { window.showsTerminalFind = false })
                         .padding(10)
@@ -1092,25 +1162,97 @@ private struct DestinationContentView: View {
         }
     }
 
+    @ViewBuilder
     private func documentView(at index: Int, focused: Bool) -> some View {
+        if documentStore.documents[index].kind == .review {
+            reviewView(documentStore.documents[index], focused: focused)
+        } else {
+            editorView(at: index, focused: focused)
+        }
+    }
+
+    private func reviewView(_ document: WorkspaceDocument, focused: Bool) -> some View {
+        let space = explorerLocation
+        return ReviewTab(session: commands.reviewSession(for: document.location, in: space),
+                         space: space, panes: commands.reviewPanes,
+                         focused: focused, commandTarget: window.review,
+                         noteContext: commands.reviewNoteContext(for: document.location),
+                         unsavedTabs: documentStore.unsavedFiles,
+                         // The files an action wrote are the listing's paths, from the repository's top level.
+                         onFilesChanged: { files in
+                             let repository = window.reviews.repository(for: document.location)
+                             for placed in ReviewTabPaths.placed(files, in: document.location, repository: repository) {
+                                 documentStore.reloadAfterDiscard([placed.file], in: placed.location)
+                             }
+                         },
+                         onOpenWorktree: { commands.openReview(root: $0) },
+                         onOpenFile: { commands.openReviewFile($0, in: document.location) },
+                         onOpenFileAtLine: { commands.openReviewFile($0, line: $1, in: document.location) })
+            .id(document.id)
+    }
+
+    private func editorView(at index: Int, focused: Bool) -> some View {
         let id = documentStore.documents[index].id
-        return WorkspaceDocumentView(document: $documentStore.documents[index], onSave: {
-            saveDocument(id)
-        }, onReload: {
-            documentStore.revert(id)
-        }, onKeepEdits: {
-            documentStore.keepEdits(id)
-        }, onCompareDisk: {
-            documentStore.compareWithDisk(id)
-        }, onOpenFile: { [sourceID = documentStore.documents[index].backupID] path in
+        let document = documentStore.documents[index]
+        var actions = EditorHostActions()
+        actions.onSave = { saveDocument(id) }
+        actions.onSaveThen = { then in commands.saveDocument(id, then: then) }
+        actions.onReload = { documentStore.revert(id) }
+        actions.onKeepEdits = { documentStore.keepEdits(id) }
+        actions.onCompareDisk = { documentStore.compareWithDisk(id) }
+        actions.onViewChanges = { documentStore.compareUnseen(id) }
+        actions.onDismissChange = { documentStore.clearUnseen(id) }
+        actions.onOpenFile = { [sourceID = document.backupID] path in
             commands.openRelatedDocument(.file, path: path, sourceID: sourceID)
-        }, onScroll: { position, anchor in
+        }
+        actions.onOpenHelp = { commands.showEditorHelp($0) }
+        actions.onJump = { documentStore.recordJump() }
+        actions.onWalk = { documentStore.recordWalk(landingOn: $0) }
+        actions.onGoBack = { documentStore.goBackInHistory() }
+        actions.onGoForward = { documentStore.goForwardInHistory() }
+        actions.canGoBack = { documentStore.canGoBackInHistory }
+        actions.canGoForward = { documentStore.canGoForwardInHistory }
+        actions.onScroll = { position, anchor in
             documentStore.recordScroll(id, position: position, anchor: anchor)
-        }, onReplaceText: { revision, range, text in
+        }
+        actions.onReplaceText = { revision, range, text in
             documentStore.replaceText(id, in: range, with: text, ifRevision: revision)
-        }, previewScroll: documentStore.documents[index].supportsPreview
-            ? documentStore.previewScroll(for: documentStore.documents[index].backupID) : nil,
-        commandTarget: window.editor, symbolTarget: window.symbols, isFocused: focused)
+        }
+        // Review also opens for a file on an SSH machine (#452): the worktree's root and the file's path come from the
+        // helper, and `openReview(root:)` shows the worktree's one tab.
+        actions.onReviewChange = document.kind == .file && !document.isUntitled
+            ? { worktree, line, scope in commands.openReview(from: worktree, line: line, scope: scope) } : nil
+        if document.kind == .file && !document.isUntitled {
+            let location = document.location
+            // The worktree as Review spells it and the file's path in it, so a note is in Review's inbox (#448). A file outside the
+            // Space's folder that was opened from its Review keeps that Review's root (#489).
+            actions.worktreeOfFile = EditorWorktree.worktreeOfFile(location: location, reviewRoot: document.reviewRoot)
+            actions.diskVersion = { path in
+                (try? await WorkspaceFiles.blocking(at: location) { WorkspaceFiles.diskVersions([path], at: location)[path] }) ?? nil
+            }
+            actions.onOpenNotes = { commands.openReview(root: $0, showingNotes: true) }
+            actions.reviewSession = { commands.reviewNoteSession(root: $0) }
+            actions.reviewIsShown = { root in
+                guard let space = explorerLocation else { return false }
+                let review = WorkspaceDocument(space: documentStore.space, location: commands.reviewLocation(root: root, in: space),
+                                               path: ".", kind: .review)
+                return tabIsVisible(review.id)
+            }
+            actions.walkStatus = window.walkStatus
+            actions.onOpenNextFile = { commands.openNextReviewFile($1, root: $0) }
+        }
+        actions.onOpenInReview = document.kind == .change
+            ? { [document] line in
+                commands.openReview(root: document.location.root,
+                                    entering: ReviewEntry.Target(path: document.path, stagedOnly: document.diffScope == .staged),
+                                    line: line ?? 0)
+            } : nil
+        return WorkspaceDocumentView(
+            // By id, not by index: a tab closed before this one moves its index, and what the view keeps (tasks, key monitors,
+            // registered commands) would read or write another tab (#492).
+            document: documentStore.binding(for: id, backupID: document.backupID, hint: index, fallback: document), actions: actions,
+            previewScroll: document.supportsPreview ? documentStore.previewScroll(for: document.backupID) : nil,
+            commandTarget: window.editor, symbolTarget: window.symbols, reviewTarget: window.review, isFocused: focused)
         .id(id)
     }
 
@@ -1120,7 +1262,7 @@ private struct DestinationContentView: View {
         let focused = commands.focusedPanel == content
         return HStack(spacing: 5) {
             Image(systemName: document?.icon ?? "magnifyingglass")
-                .foregroundStyle(theme.accent)
+                .foregroundStyle(focused ? theme.accent : Color.secondary)
             Text(document?.title ?? search.title).lineLimit(1)
                 .strikethrough(document?.isDeletedOnDisk == true)
                 .foregroundStyle(focused ? .primary : .secondary)
@@ -1359,7 +1501,7 @@ private struct DestinationContentView: View {
                 Section("Documents") {
                     ForEach(documents) { document in
                         Button { commands.selectTab(document.id) } label: {
-                            Label(tabMenuTitle(document.tabTitle(among: documents), id: document.id) + (document.isDirty ? " • Unsaved" : ""),
+                            Label(documentMenuTitle(document),
                                   systemImage: tabIsFocused(document.id) ? "checkmark" : document.icon)
                         }
                     }
@@ -1521,16 +1663,44 @@ private struct DestinationContentView: View {
         }
     }
 
+    /// Whether a tab that is not the one shown has a file that changed on disk since the person last looked.
+    private func changedOnDisk(_ document: WorkspaceDocument) -> Bool {
+        document.unseen != nil && !tabIsVisible(document.id)
+    }
+
+    /// The tab menu's line for a document. Built from parts, not a chain of `+` and ternaries, which the compiler
+    /// cannot type-check in reasonable time once a feature adds one more.
+    private func documentMenuTitle(_ document: WorkspaceDocument) -> String {
+        var title = tabMenuTitle(document.tabTitle(among: documents), id: document.id)
+        if document.isDirty { title += " • Unsaved" }
+        if changedOnDisk(document) { title += " • \(EditorDiskChangeNotice.tabLabel)" }
+        return title
+    }
+
+    /// What VoiceOver reads for a document's tab: its title, then what is true of it, each after a comma.
+    private func documentTabAccessibilityLabel(_ document: WorkspaceDocument) -> String {
+        var parts = ["Document: \(document.tabTitle(among: documents))"]
+        if document.isDirty { parts.append("unsaved changes") }
+        if document.isPreview { parts.append("preview") }
+        if document.isDeletedOnDisk { parts.append("deleted on disk") }
+        if changedOnDisk(document) { parts.append(EditorDiskChangeNotice.tabLabel.lowercased()) }
+        return parts.joined(separator: ", ")
+    }
+
     private func documentTab(_ document: WorkspaceDocument, index: Int) -> some View {
         HStack(spacing: 0) {
             Button { commands.selectTab(document.id) } label: {
                 HStack(spacing: 5) {
                     Image(systemName: document.icon)
-                        .foregroundStyle(theme.accent)
+                        .foregroundStyle(tabIsFocused(document.id) ? theme.accent : Color.secondary)
                     Text(document.tabTitle(among: documents)).lineLimit(1).truncationMode(.middle)
                         .italic(document.isPreview).strikethrough(document.isDeletedOnDisk)
                         .frame(maxWidth: textScale.base * 12)
                     if document.isDirty { Circle().fill(theme.warning).frame(width: 5, height: 5) }
+                    // A tab that is not shown and whose file changed on disk (#444): a ring, not the unsaved dot.
+                    if changedOnDisk(document) {
+                        Circle().strokeBorder(theme.accent, lineWidth: 1.5).frame(width: 6, height: 6)
+                    }
                 }
                 .font(.system(size: textScale.body))
                 .padding(.leading, 8)
@@ -1538,10 +1708,7 @@ private struct DestinationContentView: View {
                 .frame(height: textScale.metric(30))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Document: \(document.tabTitle(among: documents))" +
-                                (document.isDirty ? ", unsaved changes" : "") +
-                                (document.isPreview ? ", preview" : "") +
-                                (document.isDeletedOnDisk ? ", deleted on disk" : ""))
+            .accessibilityLabel(documentTabAccessibilityLabel(document))
             .accessibilityValue(tabAccessibilityState(document.id))
             .accessibilityAddTraits(tabIsFocused(document.id) ? .isSelected : [])
             .simultaneousGesture(TapGesture(count: 2).onEnded { keepDocumentOpen(document.id) })
@@ -1775,80 +1942,98 @@ private struct DestinationContentView: View {
         .help(AgentListScope.agentsFunnelHelp(spaceOnly: agentsInSelectedSpaceOnly, space: selectedWorkspace?.label))
     }
 
-    /// Heads the requests: as strong as the section titles, since it is the queue the window
-    /// exists for. It counts the rows below and, apart, the requests the filters hide, which
-    /// Next Agent Needing You (⌥⌘J) also reaches.
-    /// The inbox groups above the other agents: requests first, then finished work to review.
-    private enum AgentGroup {
-        case needsYou, readyToReview
+    /// Every agent of the connection, whatever the Space filter and the Herdr view show: the keys reach them all.
+    private var allAgentGroups: AgentListGroups {
+        AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: false, followHerdrView: false))
+    }
+
+    /// What the counters and the line above the list say (#500). The view only tells which rows are not fully in view.
+    private func agentQueues(_ groups: AgentListGroups) -> AgentQueues {
+        let all = allAgentGroups
+        let listed = Set(groups.all.map(\.paneID))
+        // Only the rows of this list count: the set also holds rows that left it (or the filter) since they reported.
+        return AgentQueues(listed: groups.all, listShown: !showsNonAgentTab,
+                           notFullyInView: agentRowsNotInView.intersection(listed),
+                           hiddenWaiting: all.needsYou.filter { !listed.contains($0.paneID) }.count,
+                           hiddenFinished: all.readyToReview.filter { !listed.contains($0.paneID) }.count)
+    }
+
+    private enum AgentQueue {
+        case needsYou, ready
 
         var state: AgentState { self == .needsYou ? .blocked : .done }
-        var title: String { self == .needsYou ? "Needs you" : "Ready to review" }
+        var title: String { self == .needsYou ? "Needs you" : "Ready" }
         var shortcut: String { self == .needsYou ? "⌥⌘J" : "⇧⌥⌘J" }
-        var command: String { self == .needsYou ? "Next Agent Needing You" : "Next Finished Agent" }
-        var spokenShortcut: String {
-            self == .needsYou ? "Option-Command-J opens the next agent waiting for you."
-                : "Shift-Option-Command-J opens the next finished agent."
+        var help: String {
+            self == .needsYou ? "Show the next agent waiting for you. ⌥⌘J opens the one after it."
+                : "Show the next finished agent. ⇧⌥⌘J opens the one after it."
         }
-        var containerLabel: String { self == .needsYou ? "Agents that need you" : "Agents ready to review" }
-        func agents(_ groups: AgentListGroups) -> [WoolooAgent] {
-            self == .needsYou ? groups.needsYou : groups.readyToReview
+        var spoken: String {
+            self == .needsYou ? "Agents that need you" : "Agents ready to review"
         }
     }
 
-    /// Heads a group as strongly as the section titles. It counts the rows below and, apart,
-    /// those the Space filter or Herdr's view hides, which the group's command also reaches.
-    private func groupHeader(_ group: AgentGroup, listed: Int, elsewhere: Int) -> some View {
-        let title = listed > 0 ? "\(group.title) · \(listed)" : group.title
-        let hidden = elsewhere > 0 ? (listed > 0 ? "+\(elsewhere) elsewhere" : "\(elsewhere) elsewhere") : nil
-        func row(shortcut: Bool) -> some View {
+    /// "Needs you · N" and "Ready · N" stand where the sections' titles were: they go to the first such row that is not
+    /// in view. "Needs you" is the stronger of the two.
+    private func queueButton(_ queue: AgentQueue, _ counter: AgentQueues.Counter, proxy: ScrollViewProxy) -> some View {
+        Button {
+            if showsNonAgentTab {
+                // The list is not drawn yet: the switch itself moves the focus.
+                focusAfterShowingAgents = counter.target
+                agentsTab = .agents
+            } else {
+                moveFocusToAgentRow(counter.target, using: proxy)
+            }
+        } label: {
+            // The rows' own mark, so it reads as the way to them.
             HStack(spacing: 7) {
-                AgentStatusDot(state: group.state)
-                Text(title)
-                    .font(.system(size: typography.secondary, weight: .semibold))
-                    .foregroundStyle(theme.text)
-                if let hidden {
-                    Text(hidden)
-                        .font(.system(size: typography.caption))
-                        .foregroundStyle(.secondary)
-                }
+                AgentStatusDot(state: queue.state)
+                Text("\(queue.title) · \(counter.count)")
+                    .font(.system(size: typography.secondary, weight: queue == .needsYou ? .semibold : .regular))
+                    .foregroundStyle(queue == .needsYou ? theme.text : theme.subtext)
                 Spacer(minLength: 0)
-                if shortcut {
-                    Text(group.shortcut)
-                        .font(.system(size: typography.caption))
-                        .foregroundStyle(.secondary)
-                        .help(group.command)
-                }
+                Text(queue.shortcut)
+                    .font(.system(size: typography.caption))
+                    .foregroundStyle(.secondary)
             }
             .lineLimit(1)
+            .sidebarRow(selected: false, height: 27)
         }
-        return ViewThatFits(in: .horizontal) {
-            row(shortcut: true)
-            row(shortcut: false)
-        }
-        .padding(.horizontal, 8)
-        .padding(.top, 5)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(["\(group.title), \(listed)", elsewhere > 0 ? "\(elsewhere) more elsewhere" : nil]
-            .compactMap { $0 }.joined(separator: ", "))
-        .accessibilityHint(group.spokenShortcut)
-        .accessibilityAddTraits(.isHeader)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .help(queue.help)
+        .accessibilityLabel("\(queue.spoken), \(counter.count)")
+        .accessibilityHint("Moves focus to the first one that is out of view. \(queue.shortcut) opens the next.")
     }
 
-    /// Agents of a group in this connection that the Space filter or Herdr's view leaves out.
-    private func hiddenCount(_ group: AgentGroup, listed groups: AgentListGroups, all: AgentListGroups) -> Int {
-        max(0, group.agents(all).count - group.agents(groups).count)
+    /// A waiting or finished row reports whether it is fully in view, for the counters.
+    @ViewBuilder private func trackedAgentRow(_ agent: WoolooAgent) -> some View {
+        if agent.state.needsYou || agent.state == .done {
+            agentRow(agent)
+                .onGeometryChange(for: Bool.self) { geometry in
+                    guard let viewport = geometry.bounds(of: .scrollView) else { return false }
+                    return AgentRequestVisibility.isClipped(rowHeight: geometry.size.height, viewport: viewport)
+                } action: { clipped in
+                    if clipped { agentRowsNotInView.insert(agent.paneID) } else { agentRowsNotInView.remove(agent.paneID) }
+                }
+                // Also when the row stops being waiting or finished, or leaves the list: it no longer reports.
+                .onDisappear { agentRowsNotInView.remove(agent.paneID) }
+        } else {
+            agentRow(agent)
+        }
     }
 
-    @ViewBuilder private func agentRows(_ groups: AgentListGroups) -> some View {
-        let all = AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: false, followHerdrView: false))
-        let waitingElsewhere = hiddenCount(.needsYou, listed: groups, all: all)
-        let finishedElsewhere = hiddenCount(.readyToReview, listed: groups, all: all)
-        if groups.needsYou.isEmpty && waitingElsewhere > 0 {
-            groupHeader(.needsYou, listed: 0, elsewhere: waitingElsewhere)
-        }
-        if groups.readyToReview.isEmpty && finishedElsewhere > 0 {
-            groupHeader(.readyToReview, listed: 0, elsewhere: finishedElsewhere)
+    @ViewBuilder private func agentRows(_ groups: AgentListGroups, _ queues: AgentQueues) -> some View {
+        let all = allAgentGroups
+        if let line = queues.hiddenLine {
+            Text(line)
+                .font(.system(size: typography.caption))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .help("Hidden by the Space filter or the Herdr view. ⌥⌘J and ⇧⌥⌘J still reach them.")
+                .accessibilityLabel("\(line). The next-agent shortcuts still reach them.")
         }
         if groups.isEmpty {
             let filtersByView = followsHerdrAgentView && herdr.agentViewState?.view?.filter != nil
@@ -1882,36 +2067,8 @@ private struct DestinationContentView: View {
                 .padding(.horizontal, 8)
             }
         }
-        if !groups.needsYou.isEmpty {
-            // What waits on a person comes first, then finished work; the rest keeps its order.
-            VStack(alignment: .leading, spacing: 3) {
-                groupHeader(.needsYou, listed: groups.needsYou.count, elsewhere: waitingElsewhere)
-                ForEach(groups.needsYou) { agent in
-                    if agent.id == groups.needsYou.first?.id {
-                        agentRow(agent)
-                            .onGeometryChange(for: Bool.self) { geometry in
-                                guard let viewport = geometry.bounds(of: .scrollView) else { return false }
-                                return AgentRequestVisibility.isClipped(rowHeight: geometry.size.height, viewport: viewport)
-                            } action: { firstRequestClipped = $0 }
-                    } else {
-                        agentRow(agent)
-                    }
-                }
-            }
-            .padding(.bottom, groups.readyToReview.isEmpty && groups.others.isEmpty ? 0 : 6)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(AgentGroup.needsYou.containerLabel)
-        }
-        if !groups.readyToReview.isEmpty {
-            VStack(alignment: .leading, spacing: 3) {
-                groupHeader(.readyToReview, listed: groups.readyToReview.count, elsewhere: finishedElsewhere)
-                ForEach(groups.readyToReview) { agentRow($0) }
-            }
-            .padding(.bottom, groups.others.isEmpty ? 0 : 6)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(AgentGroup.readyToReview.containerLabel)
-        }
-        ForEach(groups.others) { agentRow($0) }
+        // One list, in the order of the tabs: a state never moves a row.
+        ForEach(groups.all) { trackedAgentRow($0) }
     }
 
     private func agentRow(_ agent: WoolooAgent) -> some View {
@@ -1949,8 +2106,8 @@ private struct DestinationContentView: View {
                     // A blocked agent's detail is usually its question: show it at full strength.
                     Text(detail)
                         .font(.system(size: typography.secondary))
-                        .foregroundStyle(agent.state == .blocked ? theme.text : theme.subtext)
-                        .lineLimit(agent.state == .blocked ? 2 : 1)
+                        .foregroundStyle(agent.state.needsYou ? theme.text : theme.subtext)
+                        .lineLimit(agent.state.needsYou ? 2 : 1)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, 13)
                 }
@@ -2020,7 +2177,48 @@ private struct DestinationContentView: View {
 
     /// Crew runs only in Spaces of a local herdr-core session; elsewhere its tab and status stay hidden.
     private var crewApplies: Bool { herdr.isConnected && herdr.machine == nil && herdr.backendKind == .core }
-    private var showsCrew: Bool { showCrew && crewApplies }
+
+    private var selectedCrewLiveTerminals: [CoreTerminal] {
+        // Reading `herdr.session` links this computed property to Core watcher snapshots.
+        guard crewApplies, herdr.session != nil, let space = selectedCrew,
+              crewBoard.identity == space.identity, let crewID = crewBoard.crew else { return [] }
+        return space.backend.cachedLiveCrewTerminals(crew: crewID)
+    }
+
+    private var crewBoardLoading: Bool {
+        crewApplies && selectedCrew != nil
+            && (crewBoard.identity != selectedCrew?.identity
+                || (crewBoard.isRefreshing && crewBoard.board == nil && crewBoard.message == nil))
+    }
+
+    private var crewBoardActive: Bool {
+        guard crewApplies, let space = selectedCrew, crewBoard.identity == space.identity else { return false }
+        return CrewBoardTabPolicy.isActive(
+            hasLiveTerminals: !selectedCrewLiveTerminals.isEmpty,
+            isStarting: crewStart.run?.identity == space.identity,
+            boardState: crewBoard.board?.state,
+            hasBoardError: crewBoard.message != nil || crewBoard.invalidPath != nil
+        )
+    }
+
+    private var showsCrewBoardTab: Bool {
+        crewApplies && CrewBoardTabPolicy.showsBoardTab(
+            selected: agentsTab, boardAvailable: crewBoardActive, isLoadingBoard: crewBoardLoading
+        )
+    }
+
+    private var activeAgentsTab: AgentsSectionTab {
+        CrewBoardTabPolicy.effectiveTab(
+            selected: agentsTab, crewApplies: crewApplies,
+            boardAvailable: crewBoardActive, isLoadingBoard: crewBoardLoading
+        )
+    }
+
+    private var showsNonAgentTab: Bool { activeAgentsTab != .agents }
+
+    private var crewBoardSettlementKey: String {
+        "\(selectedCrew?.identity.joined(separator: "|") ?? "")|\(crewBoardLoading)|\(crewBoardActive)|\(crewBoard.board?.state.rawValue ?? "")"
+    }
 
     /// The decisions the selected Space's crew waits on its owner for, once its board is read.
     private var crewDecisionCount: Int {
@@ -2047,7 +2245,7 @@ private struct DestinationContentView: View {
     private func startCrew(_ space: CrewSpace, plan: CrewReply, acceptedOptions: String?, freshRoles: Set<String> = []) {
         guard let token = plan.preview else { return }
         window.showsSidebar = true
-        showCrew = true
+        agentsTab = .crew
         crewStart.begin(identity: space.identity, space: space.label, roles: CrewPlanWords.rolesToStart(plan.actions, roles: plan.roles.map(\.name)),
                         board: CrewPlanWords.boardToStart(plan.actions, roles: plan.roles.map(\.name)),
                         start: { cancellation in
@@ -2058,6 +2256,20 @@ private struct DestinationContentView: View {
         }, live: {
             Set(try await space.liveTerminals(crew: plan.crew).compactMap { $0.labels["crew.tab"] })
         })
+    }
+
+    /// Restarts roles' Claude to apply an update, in the background: the Crew tab shows it. Never while a start runs.
+    private func restartCrewRoles(_ space: CrewSpace, roles: [String]) {
+        guard crewStart.run == nil else { return }
+        window.showsSidebar = true
+        agentsTab = .crew
+        crewRestart.begin(identity: space.identity, space: space.label, roles: roles) { cancellation in
+            guard let live = liveCrew(space) else { throw WorkspaceFileError.message("Reconnect to this Space to continue.") }
+            let report = try await live.backend.restartCrewRoles(roles, root: live.root, space: live.id, cancellation: cancellation)
+            // The Claude that is installed may have changed since it was read: look again for the roster.
+            _ = await CrewClaudeAvailability.installedVersion(force: true)
+            return report
+        }
     }
 
     private func openCrew(_ preview: Bool, _ role: String?) {
@@ -2801,6 +3013,10 @@ private struct HerdrActionErrorPresenter: ViewModifier {
                 if error == nil { alerts = false }
                 else if sidebarShown { AccessibilityNotification.Announcement(message).post() }
                 else { alerts = true }
+            }
+            // A notice is not a failure: it waits in the sidebar, and VoiceOver hears it now.
+            .onChange(of: store.actionNotice) { _, notice in
+                if let notice { AccessibilityNotification.Announcement(notice).post() }
             }
             .alert("Herdr action failed", isPresented: $alerts) {
                 Button("OK", role: .cancel) { store.clearActionError() }

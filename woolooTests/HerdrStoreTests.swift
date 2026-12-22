@@ -201,11 +201,6 @@ final class HerdrStoreTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
-        for _ in 0..<300 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertTrue(condition(), description)
-    }
-
     private func connect() async {
         store.start()
         await waitUntil("connected") { store.isConnected }
@@ -236,6 +231,76 @@ final class HerdrStoreTests: XCTestCase {
         XCTAssertEqual(store.selectedPaneID, "w1:p2")
         store.select(paneID: "w1:p3")
         XCTAssertEqual(store.selectedPaneID, "w1:p2", "A pane of another tab cannot be selected")
+    }
+
+    /// A second Space with two tabs, the way Herdr reports one.
+    private func addSecondSpace() {
+        state.update {
+            $0.workspaces.append(["workspace_id": "w2", "label": "other", "active_tab_id": "w2:t1"])
+            $0.tabs += [["tab_id": "w2:t1", "workspace_id": "w2", "label": "1"],
+                        ["tab_id": "w2:t2", "workspace_id": "w2", "label": "2"]]
+            $0.panes += [["pane_id": "w2:p1", "workspace_id": "w2", "tab_id": "w2:t1"],
+                         ["pane_id": "w2:p2", "workspace_id": "w2", "tab_id": "w2:t2"],
+                         ["pane_id": "w2:p3", "workspace_id": "w2", "tab_id": "w2:t2"]]
+        }
+    }
+
+    /// Herdr reports its own active tab, which here never moves (as with a snapshot taken before
+    /// the focus arrived): a Space still comes back on the tab and pane it was left on.
+    func testASpaceComesBackOnItsTabAndPane() async {
+        addSecondSpace()
+        await connect()
+        store.select(tabID: "w1:t2")
+        store.select(workspaceID: "w2")
+        XCTAssertEqual(store.selectedTabID, "w2:t1", "A Space never visited shows Herdr's active tab")
+        store.select(tabID: "w2:t2")
+        store.select(paneID: "w2:p3")
+
+        store.select(workspaceID: "w1")
+        XCTAssertEqual(store.selectedTabID, "w1:t2")
+        XCTAssertEqual(store.selectedPaneID, "w1:p3")
+        store.select(workspaceID: "w2")
+        XCTAssertEqual(store.selectedTabID, "w2:t2")
+        XCTAssertEqual(store.selectedPaneID, "w2:p3", "With the pane last focused in it")
+
+        store.select(workspaceID: "w1", tabID: "w1:t1")
+        XCTAssertEqual(store.selectedTabID, "w1:t1", "A tab asked for wins, as for an agent or a notification")
+        store.select(workspaceID: "w2")
+        store.select(workspaceID: "w1")
+        XCTAssertEqual(store.selectedTabID, "w1:t1", "and is what the Space comes back to")
+    }
+
+    /// A remembered tab that was closed or moved to another Space is not shown.
+    func testASpaceFallsBackWhenItsRememberedTabIsGone() async {
+        addSecondSpace()
+        await connect()
+        store.select(tabID: "w1:t2")
+        store.select(workspaceID: "w2")
+        state.update { state in
+            state.tabs.removeAll { $0["tab_id"] as? String == "w1:t2" }
+            state.panes.removeAll { $0["tab_id"] as? String == "w1:t2" }
+        }
+        server.emit(["event": "tab.closed"])
+        await waitUntil("tab closed") { store.snapshot?.tabs.contains { $0.tabID == "w1:t2" } == false }
+        store.select(workspaceID: "w1")
+        XCTAssertEqual(store.selectedTabID, "w1:t1", "Herdr's active tab")
+
+        store.select(workspaceID: "w2")
+        state.update { state in
+            state.tabs.indices.filter { state.tabs[$0]["tab_id"] as? String == "w1:t1" }.forEach {
+                state.tabs[$0]["workspace_id"] = "w2"
+            }
+            state.panes.indices.filter { state.panes[$0]["tab_id"] as? String == "w1:t1" }.forEach {
+                state.panes[$0]["workspace_id"] = "w2"
+            }
+            state.workspaces[0]["active_tab_id"] = "w1:gone"
+            state.tabs.append(["tab_id": "w1:t4", "workspace_id": "w1", "label": "4"])
+            state.panes.append(["pane_id": "w1:p5", "workspace_id": "w1", "tab_id": "w1:t4"])
+        }
+        server.emit(["event": "tab.moved"])
+        await waitUntil("tab moved") { store.snapshot?.tabs.first { $0.tabID == "w1:t1" }?.workspaceID == "w2" }
+        store.select(workspaceID: "w1")
+        XCTAssertEqual(store.selectedTabID, "w1:t4", "Neither the moved tab nor a missing active tab: the first")
     }
 
     func testNewSpaceStartsFromTheSelectedOneAndIsSelected() async {
@@ -1395,9 +1460,7 @@ final class HerdrStoreTests: XCTestCase {
         // The endpoint appears after the snapshot, so the store's next attempt finds the selection in place.
         let endpoint = try FakeSurfaceEndpoint(path: store.clientSocketPath, afterHello: [])
         defer { endpoint.stop() }
-        for _ in 0..<500 where !Self.requests(in: endpoint).contains(where: { $0.method == "workspace.focus" }) {
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await waitUntil("workspace.focus is asked for") { Self.requests(in: endpoint).contains(where: { $0.method == "workspace.focus" }) }
         let requests = Self.requests(in: endpoint)
         let focus = try XCTUnwrap(requests.first { $0.method == "workspace.focus" })
         XCTAssertEqual(focus.params["workspace_id"] as? String, "w1")
@@ -1528,7 +1591,7 @@ final class HerdrStoreTests: XCTestCase {
         await connect()
         server.emit(["event": String(repeating: "x", count: 1_000_001)])
         await waitUntil("size error") { store.errorMessage == "Herdr event exceeded size limit" }
-        for _ in 0..<500 where !store.isConnected { try? await Task.sleep(nanoseconds: 10_000_000) }
+        await waitUntil("reconnected") { store.isConnected }
         XCTAssertTrue(store.isConnected, "reconnected")
         XCTAssertEqual(server.requests.filter { $0.method == "events.subscribe" }.count, 2)
     }

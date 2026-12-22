@@ -1349,9 +1349,7 @@ final class HerdrRemoteSettingsTests: XCTestCase {
         let model = HerdrSettingsModel(destination: HerdrSettingsDestination(machine: machine, socketPath: socketPath,
                                                                             session: machine.session))
         model.load()
-        for _ in 0..<200 where !FileManager.default.fileExists(atPath: sandbox.path("started")) {
-            try await Task.sleep(nanoseconds: 25_000_000)
-        }
+        await waitUntil("the read is under way") { FileManager.default.fileExists(atPath: sandbox.path("started")) }
         XCTAssertTrue(FileManager.default.fileExists(atPath: sandbox.path("started")), "The read is under way")
         model.cancelLoad()
         try sandbox.write(["open-gate": ""], in: ".")

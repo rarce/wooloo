@@ -77,6 +77,17 @@ final class EditorSyntaxTests: XCTestCase {
         XCTAssertEqual(spans.map(\.capture), expected.compactMap(\.capture))
     }
 
+    func testSidesOfOneFileOfManyColourOnlyThatFile() {
+        let header = { (name: String) in "diff --git a/\(name) b/\(name)\n--- a/\(name)\n+++ b/\(name)\n" }
+        let patch = header("a.conf") + "@@ -1,3 +1,3 @@\n [server]\n-port=80\n+port=8080\n" + header("b.conf") + "@@ -1,3 +1,3 @@\n [server]\n-port=80\n+port=8080\n"
+        let diff = ParsedDiff(patch).withSides(file: 1, old: "[server]\nport=80\n", new: "[server]\nport=8080\n")
+        XCTAssertTrue(diff.files[0].hunks[0].lines.allSatisfy { $0.syntax.isEmpty }, "File 0 is untouched")
+        XCTAssertTrue(diff.files[1].hunks[0].lines.contains { $0.kind == .added && $0.syntax.contains { $0.capture == .number } })
+        XCTAssertNotNil(diff.files[1].newLines)
+        XCTAssertNil(diff.files[0].newLines)
+        XCTAssertEqual(ParsedDiff(patch).withSides(file: 5, old: "", new: "").files.count, 2, "An index out of range changes nothing")
+    }
+
     func testConfigurationDiffLineNumbersFollowGitForCRLFAndUnicodeSeparators() {
         let text = "value=one\u{2028}two\r\nport=80\r\n"
         let lines = DiffHighlighter.highlight(text, syntax: .ini)
@@ -320,7 +331,7 @@ final class EditorDocumentMetadataTests: XCTestCase {
             document.reveal = WorkspaceDocumentReveal(line: target, range: NSRange(location: 0, length: 1),
                                                      absoluteRange: editorLines ? editorRange : nil)
             let binding = Binding(get: { document }, set: { document = $0 })
-            let host = NSHostingView(rootView: WorkspaceDocumentView(document: binding, onSave: {}))
+            let host = NSHostingView(rootView: WorkspaceDocumentView(document: binding))
             host.frame = NSRect(x: 0, y: 0, width: 700, height: 300)
             let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -376,7 +387,7 @@ final class EditorDocumentMetadataTests: XCTestCase {
         document.isLoading = false
         document.cursorPositions = [CursorPosition(range: NSRange(location: 0, length: 6))]
         for width in [900, 360] {
-            let view = WorkspaceDocumentView(document: .constant(document), onSave: {})
+            let view = WorkspaceDocumentView(document: .constant(document))
             let host = NSHostingView(rootView: view.environment(\.colorScheme, .dark))
             host.frame = NSRect(x: 0, y: 0, width: width, height: 400)
             let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)

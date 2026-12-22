@@ -112,6 +112,10 @@ final class ContentCommandsTests: XCTestCase {
         // Before SwiftUI's transition runs, a captured command must already reject the old root.
         liveCommands.newUntitledFile()
         XCTAssertEqual(documents.documents.count, 1)
+        // The Review buttons read the same answer: a captured command of the old Space cannot open a review either (#415).
+        XCTAssertFalse(liveCommands.canOpenReview)
+        liveCommands.openReview(root: repo.root, entering: nil)
+        XCTAssertTrue(documents.documents.filter { $0.kind == .review }.isEmpty)
         await waitUntil("hidden sidebar follows space") { search.location?.identity == otherLocation.identity && documents.space == WorkspaceContext(store: herdr).space }
         XCTAssertFalse(window.quickOpen.isPresented)
         XCTAssertTrue(documents.visibleDocuments.isEmpty)
@@ -119,6 +123,7 @@ final class ContentCommandsTests: XCTestCase {
         let currentCommands = ContentCommands(window: window, herdr: herdr, documents: documents, search: search,
                                               explorerLocation: current.location, workspaceContext: current)
         currentCommands.newUntitledFile()
+        XCTAssertTrue(currentCommands.canOpenReview)
         XCTAssertEqual(documents.visibleDocuments.first?.location.identity, otherLocation.identity)
         currentCommands.perform("quick_open")
         XCTAssertEqual(window.quickOpen.location?.identity, otherLocation.identity)
@@ -154,9 +159,7 @@ final class ContentCommandsTests: XCTestCase {
         herdr.select(workspaceID: other.workspaceID)
         scoped.openRelatedDocument(.file, path: "another.txt", sourceID: source.backupID)
         XCTAssertEqual(documents.documents.count, 2, "The live selection changed before the transition callback")
-        for _ in 0..<500 where documents.documents.contains(where: { $0.isLoading }) {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+        await waitUntil("no document is loading") { !documents.documents.contains(where: { $0.isLoading }) }
     }
 
     func testSessionPickerFromRemoteUsesTheLastLocalSession() {
@@ -296,11 +299,6 @@ final class ContentCommandsTests: XCTestCase {
         XCTAssertEqual(focusedAgents, ["w1:p2"], "Only the finished agent, not the waiting one")
     }
 
-    private func waitUntil(_ description: String, _ condition: () -> Bool) async {
-        for _ in 0..<300 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertTrue(condition(), description)
-    }
-
     private func connect() async {
         herdr.start()
         await waitUntil("connected") { herdr.isConnected && herdr.selectedTabID == "w1:t1" }
@@ -393,7 +391,7 @@ final class ContentCommandsTests: XCTestCase {
         let file = TerminalFileReference(path: "a.txt", line: 4)
         var answered = false
         XCTAssertNil(herdr.terminalFileLinks.exists(file, paneID: "w1:p1") { answered = true })
-        for _ in 0..<200 where !answered { try await Task.sleep(nanoseconds: 5_000_000) }
+        await waitUntil("the path is checked") { answered }
         XCTAssertTrue(answered)
         XCTAssertEqual(herdr.terminalFileLinks.known(file, paneID: "w1:p1"), true)
         // A different server directory must not affect the already resolved click.
@@ -637,9 +635,7 @@ final class ContentCommandsTests: XCTestCase {
     func testImageTabsDisableTextEditingAndFindCommands() async throws {
         try ImageFixtures.data().write(to: URL(fileURLWithPath: repo.absolutePath("sample.png")))
         documents.open(.file, path: "sample.png", at: repo)
-        for _ in 0..<300 where documents.documents.contains(where: \.isLoading) {
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
+        await waitUntil("no document is loading") { !documents.documents.contains(where: \.isLoading) }
         XCTAssertNotNil(documents.documents.first?.image)
         let available = commands.availability
         XCTAssertTrue(available.hasReadOnlyDocument)
@@ -764,6 +760,26 @@ final class ContentCommandsTests: XCTestCase {
         XCTAssertTrue(window.showsSettings)
         XCTAssertFalse(window.settingsShowShortcuts)
         window.showsSettings = false
+        commands.perform("editor_help")
+        XCTAssertTrue(window.showsEditorHelp, "the Help menu's editor help opens its own sheet")
+        XCTAssertEqual(window.editorHelpTopic, .changedOnDisk)
+        XCTAssertFalse(window.showsSettings)
+        window.showsEditorHelp = false
+        commands.showEditorHelp(EditorHelp.bannerTopic)
+        XCTAssertEqual(window.editorHelpTopic, .keepMine, "the banner's topic")
+        window.showsEditorHelp = false
+        window.showsSettings = true
+        commands.showEditorHelp()
+        XCTAssertFalse(window.showsEditorHelp, "no help is queued behind another sheet")
+        XCTAssertTrue(commands.availability.hasOtherSheet)
+        window.showsSettings = false
+        window.saveAsDocumentID = "a-document"
+        XCTAssertTrue(window.showsOtherSheet, "Save As is a sheet too")
+        commands.showEditorHelp()
+        XCTAssertFalse(window.showsEditorHelp, "nor behind Save As")
+        window.saveAsDocumentID = nil
+        XCTAssertFalse(window.showsOtherSheet)
+        window.showsSettings = false
         commands.perform("remote_access")
         XCTAssertTrue(window.showsSettings)
         XCTAssertTrue(window.settingsShowRemoteAccess)
@@ -851,5 +867,333 @@ final class ContentCommandsTests: XCTestCase {
         commands.perform("switch_tab_2")
         commands.perform("copy_pane_cwd")
         XCTAssertEqual(copied, ["/tmp/project"], "A pane without a directory copies nothing")
+    }
+
+    // MARK: Review
+
+    /// Open Review Changes and Review Worktree… open a review with no review view shown to take them: the
+    /// view that would register for the other commands does not exist yet.
+    func testTheOpeningReviewCommandsWorkWithNoReviewViewShown() async throws {
+        await connect()
+        XCTAssertTrue(commands.availability.canOpenReview)
+        XCTAssertFalse(window.review.isAvailable(.openReviewChanges), "No view is registered")
+        commands.perform(ReviewCommand.openReviewChanges.rawValue)
+        await waitUntil("the review opens") { documents.documents.contains { $0.kind == .review } }
+        let review = try XCTUnwrap(documents.documents.first { $0.kind == .review })
+        XCTAssertEqual(review.location.root, ReviewWorktrees.normalized(repo.root))
+        XCTAssertEqual(review.path, ".")
+        XCTAssertFalse(review.isLoading)
+
+        _ = documents.close(review.id, force: true)
+        XCTAssertTrue(documents.documents.filter { $0.kind == .review }.isEmpty)
+        commands.perform(ReviewCommand.reviewWorktree.rawValue)
+        await waitUntil("the only worktree opens at once") { documents.documents.contains { $0.kind == .review } }
+        XCTAssertNil(window.reviewChoices)
+    }
+
+    /// A second Open Review Changes shows the tab that is open.
+    func testOpeningTheSameReviewTwiceKeepsOneTab() async throws {
+        await connect()
+        commands.perform(ReviewCommand.openReviewChanges.rawValue)
+        commands.perform(ReviewCommand.openReviewChanges.rawValue)
+        await waitUntil("the review opens") { documents.documents.contains { $0.kind == .review } }
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(documents.documents.filter { $0.kind == .review }.count, 1)
+    }
+
+    // MARK: Review entry points (#415)
+
+    /// A double click or Open on a file of Changes opens the review of its worktree and reveals that file, and opens no
+    /// diff tab of its own.
+    func testOpeningAFileFromChangesOpensTheReviewAtThatFile() async throws {
+        await connect()
+        try sandbox.write(["a.txt": "uno\n", "z.txt": "new\n"], in: "repo")
+        commands.openReview(root: repo.root, entering: ReviewEntry.Target(path: "z.txt", stagedOnly: false))
+        await waitUntil("the review opens") { documents.documents.contains { $0.kind == .review } }
+        let review = try XCTUnwrap(documents.documents.first { $0.kind == .review })
+        let session = window.reviews.session(for: review.location, spaceRoot: nil)
+        session.open()
+        await waitUntil("the listing") { !session.isLoading && session.state.files.count == 2 }
+        await waitUntil("the file is revealed") { session.selectedPath == "z.txt" }
+        XCTAssertEqual(session.scope, .unstaged)
+        XCTAssertNil(session.actionMessage)
+        XCTAssertTrue(documents.documents.filter { $0.kind == .change }.isEmpty, "no diff tab")
+        session.close()
+    }
+
+    /// A file whose changes are all staged is not in the review's default scope: the review opens on Staged, with one
+    /// listing of it, and reveals the file.
+    func testAStagedOnlyFileOpensTheReviewInStagedAndRevealsIt() async throws {
+        await connect()
+        try sandbox.write(["a.txt": "uno\n"], in: "repo")
+        _ = try sandbox.sh("git add a.txt", in: "repo")
+        commands.openReview(root: repo.root, entering: ReviewEntry.Target(path: "a.txt", stagedOnly: true))
+        await waitUntil("the review opens") { documents.documents.contains { $0.kind == .review } }
+        let review = try XCTUnwrap(documents.documents.first { $0.kind == .review })
+        let session = window.reviews.session(for: review.location, spaceRoot: nil)
+        XCTAssertEqual(session.scope, .staged, "set before the first read, so that read is the one in Staged")
+        session.open()
+        await waitUntil("the listing") { !session.isLoading && session.state.files.count == 1 }
+        await waitUntil("the file is revealed") { session.selectedPath == "a.txt" }
+        XCTAssertEqual(session.scope, .staged)
+        XCTAssertNil(session.actionMessage)
+        session.close()
+    }
+
+    /// Opening with no target is Open Review Changes of that worktree.
+    func testOpeningTheReviewFromTheButtonNeedsNoFile() async throws {
+        await connect()
+        commands.openReview(root: repo.root, entering: nil)
+        await waitUntil("the review opens") { documents.documents.contains { $0.kind == .review } }
+        XCTAssertEqual(documents.documents.first { $0.kind == .review }?.location.root, ReviewWorktrees.normalized(repo.root))
+    }
+
+    // MARK: Review from the editor (#452)
+
+    /// The editor opens the worktree's one review tab, the one the Changes tab opens, at the helper's path, and a change
+    /// that is only staged enters Staged; none of them opens a second tab.
+    func testReviewFromTheEditorReusesTheWorktreesTab() async throws {
+        await connect()
+        try sandbox.write(["a.txt": "uno\n"], in: "repo")
+        commands.openReview(root: repo.root, entering: nil)
+        await waitUntil("the review opens") { documents.documents.contains { $0.kind == .review } }
+        commands.openReview(from: EditorWorktree.Resolved(root: repo.root, path: "a.txt"), line: 1, scope: .unstaged)
+        XCTAssertEqual(documents.documents.filter { $0.kind == .review }.count, 1, "the Changes tab's review is shown")
+        let review = try XCTUnwrap(documents.documents.first { $0.kind == .review })
+        let session = window.reviews.session(for: review.location, spaceRoot: nil)
+        session.open()
+        await waitUntil("the listing") { !session.isLoading && session.state.files.count == 1 }
+        await waitUntil("the file is revealed") { session.selectedPath == "a.txt" }
+        _ = try sandbox.sh("git add a.txt", in: "repo")
+        commands.openReview(from: EditorWorktree.Resolved(root: repo.root, path: "a.txt"), line: 1, scope: .staged)
+        XCTAssertEqual(documents.documents.filter { $0.kind == .review }.count, 1, "a staged change opens no second tab")
+        await waitUntil("the staged scope") { session.scope == .staged }
+        session.close()
+    }
+
+    // MARK: The notes popover's review session (#481 N12)
+
+    /// A worktree the Space lists has one session: the review tab's, and the popover sends through it with the send context
+    /// of that worktree's location, not the Space's.
+    func testTheNoteSessionOfAListedWorktreeIsTheTabsAndHasItsOwnContext() async throws {
+        await connect()
+        _ = try sandbox.sh("git worktree add -q --detach ../linked", in: "repo")
+        let linked = URL(fileURLWithPath: repo.root).deletingLastPathComponent().appendingPathComponent("linked").path
+        let space = try XCTUnwrap(commands.explorerLocation)
+        let location = WorkspaceFileLocation(machine: space.machine, session: space.session, workspaceID: space.workspaceID,
+                                             workspaceLabel: space.workspaceLabel, root: ReviewWorktrees.normalized(linked),
+                                             backend: space.backend)
+
+        let session = try XCTUnwrap(commands.reviewNoteSession(root: linked))
+        XCTAssertTrue(session === commands.reviewSession(for: location, in: space), "the tab's session, not a second one")
+        XCTAssertEqual(session.location.root, ReviewWorktrees.normalized(linked), "the listed worktree, not the Space's root")
+        XCTAssertNotEqual(session.location.root, ReviewWorktrees.normalized(repo.root))
+        XCTAssertEqual(session.noteContext?.identity, commands.reviewNoteContext(for: location).identity)
+        session.close()
+    }
+
+    /// Asking again with the context already set leaves it as it is, so what a review tab on screen set is not replaced.
+    func testTheNoteSessionKeepsAContextThatIsAlreadySet() async throws {
+        await connect()
+        let session = try XCTUnwrap(commands.reviewNoteSession(root: repo.root))
+        let identity = try XCTUnwrap(session.noteContext?.identity)
+        var copied: [String] = []
+        session.noteContext = ReviewNoteSendContext(identity: identity, read: { .init(label: "") },
+                                                    deliver: { _, _ in .clipboard(.noTarget) }, copy: { copied.append($0) })
+        _ = commands.reviewNoteSession(root: repo.root)
+        session.noteContext?.copy("kept")
+        XCTAssertEqual(copied, ["kept"])
+        session.close()
+    }
+
+    // MARK: Mark Viewed and Go to Next File (#481 N11)
+
+    /// ⌥⌘V's next file opens in an editor tab, focused, with the deadline of its first change; a plain open has none.
+    func testTheNextFileOpensWithTheDeadlineOfItsFirstChange() async throws {
+        await connect()
+        commands.openNextReviewFile("a.txt", root: repo.root)
+        let opened = try XCTUnwrap(documents.documents.first { $0.path == "a.txt" })
+        XCTAssertEqual(documents.activeID, opened.id)
+        let deadline = try XCTUnwrap(opened.revealsFirstChangeUntil)
+        XCTAssertGreaterThan(deadline, Date())
+        XCTAssertLessThanOrEqual(deadline.timeIntervalSinceNow, EditorFirstChange.window)
+
+        commands.openReviewFile("b.txt", in: try XCTUnwrap(commands.explorerLocation))
+        let plain = try XCTUnwrap(documents.documents.first { $0.path == "b.txt" })
+        XCTAssertNil(plain.revealsFirstChangeUntil, "Review's own open does not wait for a first change")
+    }
+
+    // MARK: A file outside a Space's folder (#489)
+
+    /// A Space at `<repo>/app` and a file of the repository outside it, opened from the Space's Review: the tab is at the top level
+    /// and keeps the Review's root, the editor's worktree for it is the Review's, and Open in Review shows the Review's one tab.
+    /// A file inside the folder is the Space's own tab with no root, and the same file from a Review of the top level is another tab.
+    func testAFileOutsideTheSpacesFolderOpenedFromItsReviewKeepsThatReview() async throws {
+        await connect()
+        _ = try sandbox.repository("mono", files: ["app/x.swift": "one\n", "lib/y.swift": "one\n"])
+        try sandbox.write(["lib/y.swift": "one\ntwo\n"], in: "mono")
+        repo = sandbox.location("mono/app")
+        let space = try XCTUnwrap(commands.explorerLocation)
+        let spaceReview = commands.reviewLocation(root: space.root, in: space)
+        commands.openReview(root: space.root)
+        let session = commands.reviewSession(for: spaceReview, in: space)
+        let found = await session.repositoryPaths()
+        XCTAssertEqual(found?.prefix, "app/")
+
+        commands.openReviewFile("lib/y.swift", in: spaceReview)
+        let outside = try XCTUnwrap(documents.documents.first { $0.kind == .file && $0.path == "lib/y.swift" })
+        XCTAssertEqual(outside.location.root, sandbox.path("mono"), "opened at the repository's top level")
+        XCTAssertEqual(outside.reviewRoot, ReviewWorktrees.normalized(space.root), "and it keeps the Review it came from")
+        XCTAssertEqual(documents.activeID, outside.id)
+
+        // The closure `ContentView` gives the editor for that tab.
+        let worktreeOfFile = EditorWorktree.worktreeOfFile(location: outside.location, reviewRoot: outside.reviewRoot)
+        let resolved = await worktreeOfFile(outside.path)
+        XCTAssertEqual(resolved, EditorWorktree.Resolved(root: ReviewWorktrees.normalized(space.root), path: "lib/y.swift"))
+
+        // Open in Review from that tab: the Review tab that is open, not a second one.
+        let reviewTabs = documents.documents.filter { $0.kind == .review }
+        XCTAssertEqual(reviewTabs.count, 1)
+        commands.openReview(from: try XCTUnwrap(resolved), line: 2, scope: .unstaged)
+        XCTAssertEqual(documents.documents.filter { $0.kind == .review }.map(\.id), reviewTabs.map(\.id))
+
+        // ⌥⌘V's next file is the same open: the tab with the root, and the deadline of its first change.
+        commands.openNextReviewFile("lib/y.swift", root: space.root)
+        let next = documents.documents.filter { $0.kind == .file && $0.path == "lib/y.swift" }
+        XCTAssertEqual(next.map(\.id), [outside.id], "the same tab, not another")
+        XCTAssertEqual(next.first?.reviewRoot, ReviewWorktrees.normalized(space.root))
+        XCTAssertNotNil(next.first?.revealsFirstChangeUntil)
+
+        commands.openReviewFile("app/x.swift", in: spaceReview)
+        let inside = try XCTUnwrap(documents.documents.first { $0.kind == .file && $0.path == "x.swift" })
+        XCTAssertEqual(inside.location, space, "the tab the explorer opens")
+        XCTAssertNil(inside.reviewRoot)
+
+        let topReview = commands.reviewLocation(root: sandbox.path("mono"), in: space)
+        let topSession = commands.reviewSession(for: topReview, in: space)
+        _ = await topSession.repositoryPaths()
+        commands.openReviewFile("lib/y.swift", in: topReview)
+        let twins = documents.documents.filter { $0.kind == .file && $0.path == "lib/y.swift" }
+        XCTAssertEqual(twins.count, 2, "from a Review of the top level it is that Review's tab")
+        XCTAssertEqual(Set(twins.map(\.reviewRoot)), [ReviewWorktrees.normalized(space.root), nil])
+        session.close()
+        topSession.close()
+    }
+
+    // MARK: Save and Add Note (#481 N13)
+
+    /// A tab before the saved one closes while the save is under way (a slow SSH save): the completion still gets the document
+    /// that was saved, found by its id, not whatever is now at its old index.
+    func testSaveThenGivesTheSavedDocumentEvenWhenAnEarlierTabClosesMeanwhile() async throws {
+        await connect()
+        try sandbox.write(["b.txt": "bee\n"], in: "repo")
+        documents.open(.file, path: "a.txt", at: repo)
+        documents.open(.file, path: "b.txt", at: repo)
+        await waitUntil("loaded") { documents.documents.count == 2 && documents.documents.allSatisfy { !$0.isLoading } }
+        let first = try XCTUnwrap(documents.documents.first { $0.path == "a.txt" })
+        let second = try XCTUnwrap(documents.documents.first { $0.path == "b.txt" })
+        let index = try XCTUnwrap(documents.documents.firstIndex { $0.id == second.id })
+        documents.documents[index].text = "edited bee\n"
+
+        var received: [WorkspaceDocument] = []
+        XCTAssertTrue(commands.saveDocument(second.id) { received.append($0) })
+        XCTAssertTrue(documents.close(first.id, force: true), "the tab before it goes while the save is under way")
+        await waitUntil("the save ends") { !received.isEmpty }
+
+        XCTAssertEqual(received.count, 1)
+        XCTAssertEqual(received.first?.id, second.id)
+        XCTAssertEqual(received.first?.path, "b.txt")
+        XCTAssertEqual(received.first?.savedText, "edited bee\n")
+        XCTAssertEqual(received.first?.isDirty, false)
+    }
+
+    /// A save that does not start says so, and runs nothing.
+    func testSaveThenReportsAnUntitledDocumentAsNotStarted() async throws {
+        await connect()
+        var ran = false
+        XCTAssertFalse(commands.saveDocument("no-such-tab") { _ in ran = true })
+        XCTAssertFalse(ran)
+    }
+
+    // MARK: Review keyboard (#394)
+
+    /// A keyed review command is offered only while the diff table has the keyboard, and the window builds its
+    /// commands again when that changes.
+    func testAKeyedReviewCommandAppliesOnlyWhileTheTableHasTheKeyboard() async throws {
+        await connect()
+        var hasKeyboard = false
+        let token = UUID()
+        window.review.register(token, available: { $0 == .stageAndNext && hasKeyboard }) { _ in }
+        defer { window.review.unregister(token) }
+        let before = window.reviewRevision
+        XCTAssertFalse(commands.availability.reviewActions.contains(ReviewCommand.stageAndNext.rawValue))
+        hasKeyboard = true
+        window.review.invalidate()
+        XCTAssertGreaterThan(window.reviewRevision, before, "the window is told, so it builds its menu again")
+        XCTAssertTrue(commands.availability.reviewActions.contains(ReviewCommand.stageAndNext.rawValue))
+        let item = try XCTUnwrap(WoolooCommandItem.named(ReviewCommand.stageAndNext.rawValue))
+        XCTAssertTrue(item.isAvailable(commands.availability))
+        hasKeyboard = false
+        XCTAssertFalse(item.isAvailable(commands.availability), "a terminal, an editor or a text field has the key")
+    }
+
+    /// Opening the palette moves the keyboard to its field, but the commands it lists and runs are judged by what
+    /// applied when it opened; opened from a terminal, the keyed ones are neither listed nor run.
+    func testThePaletteRunsAKeyedCommandAgainstWhatAppliedWhenItOpened() async throws {
+        await connect()
+        var hasKeyboard = true
+        var performed: [ReviewCommand] = []
+        var restored = 0
+        let token = UUID()
+        window.review.restoreFocus = { restored += 1 }
+        window.review.register(token, available: { _ in hasKeyboard }) { performed.append($0) }
+        defer { window.review.unregister(token) }
+
+        var opened = commands.availability
+        window.commandPalette.present(WoolooCommandItem.all.filter { $0.isAvailable(opened) }, bindings: [:], availability: opened)
+        hasKeyboard = false
+        window.commandPalette.query = "Stage and Go to Next"
+        XCTAssertEqual(window.commandPalette.selectedMatch?.item.action, ReviewCommand.stageAndNext.rawValue)
+        commands.runCommandPaletteSelection()
+        XCTAssertEqual(performed, [.stageAndNext])
+        XCTAssertEqual(restored, 1, "the table has the keyboard again")
+
+        // Opened from somewhere else: the review's keyboard commands are not offered.
+        opened = commands.availability
+        window.commandPalette.present(WoolooCommandItem.all.filter { $0.isAvailable(opened) }, bindings: [:], availability: opened)
+        window.commandPalette.query = "Stage and Go to Next"
+        XCTAssertNotEqual(window.commandPalette.selectedMatch?.item.action, ReviewCommand.stageAndNext.rawValue)
+        window.commandPalette.dismiss()
+    }
+
+    /// ⌘F belongs to exactly one of the editor, a terminal and the review, whichever has the keyboard.
+    func testFindIsAvailableForExactlyOneOfTheEditorTheTerminalAndTheReview() {
+        func finds(_ availability: WoolooCommandAvailability) -> [String] {
+            ["editor_find", "find_in_terminal", ReviewCommand.find.rawValue].filter {
+                WoolooCommandItem.named($0)?.isAvailable(availability) == true
+            }
+        }
+        var base = WoolooCommandAvailability()
+        base.isConnected = true
+        base.hasSpace = true
+        base.hasPane = true
+        base.hasFiles = true
+
+        var editor = base
+        editor.hasFileDocument = true
+        editor.showsSource = true
+        editor.hasFocusedDocument = true
+        XCTAssertEqual(finds(editor), ["editor_find"])
+
+        var terminal = base
+        terminal.findsInTerminal = true
+        XCTAssertEqual(finds(terminal), ["find_in_terminal"])
+
+        var review = base
+        review.hasFocusedDocument = true
+        review.reviewActions = [ReviewCommand.find.rawValue]
+        XCTAssertEqual(finds(review), [ReviewCommand.find.rawValue])
+
+        XCTAssertEqual(finds(base), [], "nothing has the keyboard")
     }
 }

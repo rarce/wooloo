@@ -1,0 +1,76 @@
+## ADDED Requirements
+
+### Requirement: The find bar shows the search's progress
+While the bar is open with a query, it SHALL read the search's own status about every 200 ms and show "Searching…" while the search is incomplete and has found nothing, "N+" while it is incomplete and has N matches, "No results" once it is complete with none, "i of N" when complete with a selected match, and "N results" when complete with no selection yet. With no status at all (nothing searched yet, the pane closed or hidden) it SHALL show nothing: "No results" comes only from a complete status with no matches. It SHALL never say "No results" while the search's total is above zero, nor between an attach and the end of its paint, while the window's search is waiting to start again (that reads "Searching…").
+#### Scenario: A long scrollback
+- **WHEN** the query matches in a scrollback that takes several steps to search
+- **THEN** the label reads "Searching…" or "N+" first and "i of N" once the search is complete.
+#### Scenario: Output prunes a match
+- **WHEN** output pushes the selected match out of the scrollback
+- **THEN** the label's total drops at the next poll without any key press.
+
+### Requirement: The search survives a new attachment and a reconnect
+A search the user has open SHALL continue when the pane's attachment is replaced: the old emulator's search is ended and the search runs again on the new attachment once its first paint is complete. When the connection returns, the bar SHALL run the search again.
+#### Scenario: Re-attach mid-search
+- **WHEN** a pane with an open search is attached again
+- **THEN** the old emulator holds no search, and the new one searches the same query after its paint.
+#### Scenario: Reconnect
+- **WHEN** `presentationEstablished` goes from false to true with the bar open and a query typed
+- **THEN** the search runs again and the label follows the new search.
+
+### Requirement: Every match in view is highlighted
+While a search is open, the terminal SHALL draw every match in the visible rows with a match colour and the selected match with a second colour, both derived from the theme. A match that ends on a wide character SHALL cover its second cell. A match partly above or below the viewport SHALL be drawn only on its visible cells. Scrolling SHALL update the highlights without any output.
+#### Scenario: A one-letter query
+- **WHEN** a query matches many cells on screen
+- **THEN** each match cell has the match colours, the selected one the selected colours, and the cells of other rows are untouched.
+#### Scenario: A wheel scroll with the bar open
+- **WHEN** the user scrolls the scrollback and no output arrives
+- **THEN** the highlighted rows change with the text.
+
+### Requirement: Each pane remembers its query
+The window SHALL remember the query last searched in each pane of each connection, identified by the connection's own id (its store's `contextID`, so that the same pane id on two connections, or a new store at a freed store's address, never shares a query), forget it when the pane leaves the connection's tree and when the window no longer has the connection, and show it, selected, when the bar opens on that pane. With the bar open, moving to a pane that has a query uses it; otherwise the text carries over. Nothing SHALL be searched while the field holds an input method's marked text, and searching SHALL write nothing to the terminal's program (no bytes, no focus report).
+
+### Requirement: The bar says how far the search reaches
+Once a search is complete the bar SHALL say "Searched the last N lines", N being the lines the emulator holds (screen and scrollback).
+
+### Requirement: A new find in a pane reaches the history Core keeps (#483)
+For a pane of a local herdr-core attached by this window as the active viewer, when the find bar opens on it (a new ⌘F, never a pane change, a reconnect or a focus change while the bar is already open) and this attachment has not yet been tried, the presentation SHALL try once to attach the pane with `findHistory` lines, which is more than the emulator can hold, so Core's own `history_mb` and the emulator's 10 MB cap are the limits and never the number asked. The try is a candidate: a second attachment of the pane, fed by the stream pass but never drawn, never typed into, never answering Core and never sending a size or focus. It replaces the displayed attachment only when its first paint is complete and it holds MORE scrollback rows than the displayed one with the SAME number of columns. Otherwise (fewer or as many rows, other columns, a paint that does not end in time, Core refusing the attach, an error, an event under it) the candidate is dropped and the displayed attachment stays, untouched. Whatever the outcome the try is spent for that attachment, and the attachment a switch makes (the candidate itself) is born spent: later searches, a new query, and closing and opening the bar make no attach, so a pane that switched is never replayed again by a reopen. A ⌘F while the bar is already open on an untried attachment (after a focus re-attach, for example) counts as opening.
+Every other attach of the pane (focus, a size, `reassertSize`, a tab that comes back, a reconnect) asks for the usual history: the pane loses the deeper reach, and a new ⌘F on that new attachment tries again. A pane on an SSH core is not tried (deferred decision: it needs the SSH measurement), and its note is unchanged. An open search SHALL continue on the replacing attachment as in "The search survives a new attachment", and "Searched the last N lines" SHALL read the new emulator's lines once its paint is complete.
+While a candidate is pending, a resize or a change of the pane's rectangle, a focus change that attaches the displayed pane again, a switch to another tab, the pane leaving the tree and the connection dropping SHALL each drop it and spend the try; closing the bar SHALL drop it too and spend the try, because a switch some seconds later would take someone who is reading or selecting to the bottom and clear their selection.
+The candidate SHALL have its own path: it touches none of the per-pane state of an install (the attachment table, retirement, kitty images and their watcher, held input, focused viewers, sent sizes, the search's restart mark) until it replaces the displayed attachment, and that switch is the only point where that state moves.
+#### Scenario: A new find
+- **WHEN** the bar opens on a local pane whose attachment has not been tried, and Core has more history than the emulator holds
+- **THEN** a candidate attaches, and when its paint ends with more rows (same columns) the pane switches to it in one step with its images and held input; the search (if a query is open) runs on it; the note reads the new, larger N.
+#### Scenario: Core has no more history
+- **WHEN** the candidate's paint ends with the same number of rows or fewer, or with other columns
+- **THEN** the candidate is dropped, the displayed attachment stays and nothing is lost.
+#### Scenario: A slow paint
+- **WHEN** the candidate's paint is late while its bytes keep arriving
+- **THEN** it keeps being fed up to a hard limit and is then dropped; the displayed attachment stays and its input is unaffected; no attach with `history: 0` is made for a candidate.
+#### Scenario: Core refuses
+- **WHEN** Core rejects the candidate's attach
+- **THEN** the tree is not invalidated or reloaded, the displayed attachment stays and the try is spent.
+#### Scenario: Events under a pending candidate
+- **WHEN** the pane is resized or moves, the window's focus changes, another tab is shown, the pane leaves the tree or the connection drops
+- **THEN** the candidate is dropped (its stream discarded) and the try is spent.
+#### Scenario: Later finds
+- **WHEN** the user closes the bar and opens it again, or types another query, in the same pane with the same attachment (including one a switch made)
+- **THEN** no attach is made.
+#### Scenario: The bar closes during a try
+- **WHEN** the bar closes while a candidate is pending
+- **THEN** the candidate is dropped and the try is spent.
+#### Scenario: ⌘F with the bar already open
+- **WHEN** the pane was attached again by a focus change with the bar open, and the user presses ⌘F
+- **THEN** that counts as opening: the new, untried attachment is tried.
+#### Scenario: Another attach
+- **WHEN** after a switch the window changes focus, is resized, returns to the tab or reconnects
+- **THEN** the pane attaches with the usual history, and a new ⌘F tries again.
+#### Scenario: Held input and an image across the switch
+- **WHEN** keys are held for the displayed attachment and it shows a kitty image at the moment of the switch
+- **THEN** the keys go out on the new channel in order, and the image is still shown.
+#### Scenario: A full-screen app in front
+- **WHEN** vim, less or another full-screen program is in front during the try
+- **THEN** the candidate's paint carries the main screen's history and the alt screen's current state and modes; held keys go out after `initialModesReady` in order, no resize is sent, and the program is sent nothing by the try. The bar searches the alt screen meanwhile (D1), and the deeper history is there when the program exits.
+#### Scenario: An SSH core
+- **WHEN** the bar opens on a pane of a core reached through SSH
+- **THEN** no attach is tried and the note keeps reading "Searched the last N lines".

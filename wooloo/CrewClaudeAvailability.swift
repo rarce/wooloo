@@ -137,6 +137,14 @@ enum CrewClaudeAvailability {
         var checkedAt: Date
         /// The flags the crew's lines use, which decide the `missingFlags` problem.
         var required: Set<String> = CrewClaudeAvailability.baseFlags
+        /// The choices `--permission-mode` lists in the help; nil when they could not be read.
+        var permissionModes: Set<String>?
+
+        /// Whether `auto` can be passed to this `claude`: unknown when the help lists no choices.
+        var autoMode: CrewClaudeOptions.AutoMode {
+            guard let permissionModes else { return .unknown }
+            return permissionModes.contains(CrewClaudeOptions.PermissionMode.auto.rawValue) ? .offered : .notOffered
+        }
 
         /// The same facts judged against another crew's flags.
         func requiring(_ flags: Set<String>) -> Report {
@@ -205,9 +213,14 @@ enum CrewClaudeAvailability {
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func requiredFlags(root: String) -> Set<String> {
         guard let (manifest, _) = try? CrewPlanner.load(root: root),
-              let options = try? CrewClaudeOptions.load(root: root, manifest: manifest) else { return baseFlags }
+              let options = try? CrewClaudeOptions.load(root: root, manifest: manifest, autoMode: autoMode()) else { return baseFlags }
         return requiredFlags(manifest: manifest, options: options)
     }
+
+    /// Whether the `claude` of this Mac offers `auto`, from what is cached (checked first if nothing is known);
+    /// the plan and the start read the same answer, so that they cannot disagree about the lines.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func autoMode() -> CrewClaudeOptions.AutoMode { Store.shared.autoMode() }
 
     // MARK: Probe
 
@@ -265,9 +278,22 @@ enum CrewClaudeAvailability {
         if case .output(let text) = run(path, ["--help"], environment: child, timeout: limits.help, limit: limits.output) {
             let flags = optionNames(in: text)
             report.helpFlags = flags.isEmpty ? nil : flags
+            report.permissionModes = permissionModes(in: text)
         }
         if login { report.login = loginState(path: path, environment: child, limits: limits) }
         return report
+    }
+
+    /// Only the version of `claude`: where it is (the folder searched as `probe` does) and `--version`, nothing else.
+    /// nil when it is not found or says nothing readable.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    static func probeVersion(environment: [String: String] = ProcessInfo.processInfo.environment,
+                             extraDirectories: [String]? = nil, limits: Limits = .standard) -> Version? {
+        let directories = searchDirectories(environment: environment, extraDirectories: extraDirectories)
+        guard let path = find(in: directories) ?? findThroughShell(environment: environment, limits: limits) else { return nil }
+        guard case .output(let text) = run(path, ["--version"], environment: childEnvironment(path: path, directories: directories),
+                                           timeout: limits.version, limit: limits.output) else { return nil }
+        return Version(parsing: text)
     }
 
     /// Only the login check, for a report that already knows where `claude` is.
@@ -353,6 +379,30 @@ enum CrewClaudeAvailability {
         return names
     }
 
+    /// The choices the help gives for `--permission-mode`, as in `(choices: "acceptEdits", "auto", ...)`, which may
+    /// wrap onto the next lines; nil when the option is not described that way. Only the option's own entry is
+    /// read: it ends where the next option's begins.
+    static func permissionModes(in help: String) -> Set<String>? {
+        let option = #"(?m)^[ \t]+(?:-[A-Za-z],[ \t]+)?"#
+        guard let start = try? NSRegularExpression(pattern: option + #"--permission-mode\b"#),
+              let found = start.firstMatch(in: help, range: NSRange(help.startIndex..., in: help)),
+              let begin = Range(found.range, in: help) else { return nil }
+        var entry = String(help[begin.upperBound...])
+        if let next = try? NSRegularExpression(pattern: option + #"--?[A-Za-z]"#),
+           let following = next.firstMatch(in: entry, range: NSRange(entry.startIndex..., in: entry)),
+           let end = Range(following.range, in: entry) {
+            entry = String(entry[..<end.lowerBound])
+        }
+        guard let marker = entry.range(of: "choices:"), let close = entry[marker.upperBound...].firstIndex(of: ")") else { return nil }
+        let list = String(entry[marker.upperBound..<close])
+        guard let quoted = try? NSRegularExpression(pattern: #""([^"]+)""#) else { return nil }
+        var modes: Set<String> = []
+        for match in quoted.matches(in: list, range: NSRange(list.startIndex..., in: list)) {
+            if let name = Range(match.range(at: 1), in: list) { modes.insert(String(list[name])) }
+        }
+        return modes.isEmpty ? nil : modes
+    }
+
     /// `loggedIn` of `claude auth status --json`, and nothing else: it is decoded into one optional
     /// Boolean, so the rest of the answer is never held. The exit status does not matter (a signed-out
     /// Claude can exit non-zero with the answer on its output).
@@ -399,8 +449,10 @@ enum CrewClaudeAvailability {
                 "/bin/sh", ["-c", #"cd / || exit 1; exec "$0" "$@" 2>/dev/null"#, executable] + arguments,
                 environment: environment, limit: limit, timeout: timeout, label: "claude-check")
             return .output(String(decoding: data, as: UTF8.self))
+        } catch WorkspaceFileError.outputTooLarge {
+            return .unavailable
         } catch WorkspaceFileError.message(let output) {
-            return output == "Command failed" || output == "Output is too large" ? .unavailable : .failed(output)
+            return output == "Command failed" ? .unavailable : .failed(output)
         } catch {
             return .unavailable
         }
@@ -430,7 +482,57 @@ enum CrewClaudeAvailability {
         private var generation = 0
         private var warming = false
 
-        init(probe: @escaping Probe) { self.probe = probe }
+        init(probe: @escaping Probe, versionProbe: @escaping @Sendable () -> Version? = { CrewClaudeAvailability.probeVersion() },
+             now: @escaping @Sendable () -> Date = { Date() }) {
+            self.probe = probe
+            self.versionProbe = versionProbe
+            self.now = now
+        }
+
+        // MARK: The installed version, with its own age
+
+        /// How long the installed version is believed before it is read again: `claude` updates itself in the background,
+        /// so the report of the app run goes stale, and `claude --version` is not for every refresh of the roster.
+        static let versionMaxAge: TimeInterval = 300
+
+        private let versionProbe: @Sendable () -> Version?
+        private let now: @Sendable () -> Date
+        private var installed: (version: Version?, at: Date)?
+        private var versionTask: Task<Version?, Never>?
+        private var versionGeneration = 0
+
+        /// What was read last, without any work.
+        var knownInstalledVersion: Version? { lock.withLock { installed?.version } }
+
+        /// The installed version: what was read within `maxAge`, else read now (`claude --version` only, off the main
+        /// thread). Callers that arrive while it is read share that read. A read that fails keeps the last version known.
+        /// `force` reads again whatever its age (after a restart, and for "Check Again").
+        func installedVersion(maxAge: TimeInterval = Store.versionMaxAge, force: Bool = false) async -> Version? {
+            enum Step { case known(Version?), wait(Task<Version?, Never>) }
+            let step: Step = lock.withLock {
+                if !force, let installed, now().timeIntervalSince(installed.at) < maxAge { return .known(installed.version) }
+                if !force, let versionTask { return .wait(versionTask) }
+                versionGeneration += 1
+                let generation = versionGeneration
+                let task = Task<Version?, Never> {
+                    let read = (try? await BlockingWork.run { self.versionProbe() }) ?? nil
+                    return self.lock.withLock {
+                        // A read forced since this one began has already replaced it.
+                        guard self.versionGeneration == generation else { return self.installed?.version }
+                        self.versionTask = nil
+                        let kept = read ?? self.installed?.version
+                        self.installed = (kept, self.now())
+                        return kept
+                    }
+                }
+                versionTask = task
+                return .wait(task)
+            }
+            switch step {
+            case .known(let version): return version
+            case .wait(let task): return await task.value
+            }
+        }
 
         /// What is known now, without any work.
         var known: Report? { lock.withLock { report } }
@@ -490,6 +592,9 @@ enum CrewClaudeAvailability {
                 report = nil
                 running = nil
                 warming = false
+                installed = nil
+                versionTask = nil
+                versionGeneration += 1
             }
             return await current(login: login, required: required)
         }
@@ -500,6 +605,20 @@ enum CrewClaudeAvailability {
                 if self.report == old { self.report = report }
                 return self.report ?? report
             }
+        }
+
+        /// What this `claude` offers of `auto`, from the cache or a probe without the login check. Only an
+        /// `offered` is believed for the whole run: a `notOffered` or `unknown` older than `staleAfter` is looked at
+        /// again, as a problem is in a preview, so that updating `claude` takes effect without relaunching wooloo.
+        @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+        func autoMode() -> CrewClaudeOptions.AutoMode {
+            var result = known ?? replace(with: probe(nil, false), ifStill: nil)
+            if result.autoMode != .offered, Date().timeIntervalSince(result.checkedAt) > Self.staleAfter {
+                var fresh = probe(nil, false)
+                if fresh.path == result.path { fresh.login = result.login }
+                result = replace(with: fresh, ifStill: result)
+            }
+            return result.autoMode
         }
 
         /// What a plan preview shows: what is cached, or a probe without the login check, which a preview
@@ -547,6 +666,11 @@ enum CrewClaudeAvailability {
 
     /// What is known now, without any work.
     static func cached(required: Set<String> = baseFlags) -> Report? { Store.shared.known?.requiring(required) }
+
+    /// The installed version, read again when it is older than `maxAge` (see `Store.installedVersion`).
+    static func installedVersion(maxAge: TimeInterval = Store.versionMaxAge, force: Bool = false) async -> Version? {
+        await Store.shared.installedVersion(maxAge: maxAge, force: force)
+    }
 
     /// "Check Again": forgets the cache and checks anew.
     static func checkAgain(login: Bool = true, required: Set<String> = baseFlags) async -> Report {

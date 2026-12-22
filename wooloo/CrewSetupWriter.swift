@@ -77,7 +77,7 @@ enum CrewSetupWriter {
         let manifest = rendering.manifest
         let options = rendering.options.map { text in
             CrewClaudeOptions.make(CrewClaudeOptions.parse(text, roleNames: Set(manifest.roles.map(\.name))).source, manifest: manifest)
-        } ?? CrewClaudeOptions.none
+        } ?? CrewClaudeOptions.make(CrewClaudeOptions.Source(), manifest: manifest)
         return CrewClaudeAvailability.requiredFlags(manifest: manifest, options: options)
     }
 

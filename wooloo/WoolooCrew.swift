@@ -15,6 +15,8 @@ struct CrewReply: Decodable, Sendable {
     struct Action: Decodable, Sendable {
         let role: String
         let action: String
+        /// Whether a role that is left alone would start with a new conversation: absent for every other reason to leave one alone.
+        var freshStartsIt: Bool?
     }
     struct Instance: Decodable, Sendable {
         let role: String
@@ -46,8 +48,20 @@ struct CrewReply: Decodable, Sendable {
     var warnings: [String]
     /// The Claude options the roles start with, when the crew sets any (native plans only).
     var claude: CrewClaudeSummary?
+    /// What the person must accept before a role runs on another machine, and the fingerprint a start presents once they did
+    /// (native plans only; nil for a crew with no role on a machine).
+    var consents: [CrewHostsConsent.Request]?
+    var consentsFingerprint: String?
     /// What the editor can change beyond names and prompts (native inspections and saves only).
     var editable: Editable?
+    /// Machines the hosts file no longer names that can still reach the hub, and the fingerprint a Revoke presents once the person
+    /// confirmed what it does (native plans only; nil when there are none).
+    var revoke: Revoke?
+
+    struct Revoke: Decodable, Equatable, Sendable {
+        let machines: [String]
+        let fingerprint: String
+    }
 
     /// Why wooloo can't edit this crew, from the manifest: Codex roles, or memory that is not JSON.
     /// Nil for a crew it can edit.
@@ -224,6 +238,44 @@ enum CrewCommandGate {
     }
 }
 
+enum AgentsSectionTab: String, Equatable {
+    case agents, crew, board
+}
+
+/// Visibility and Space-switch fallback rules for the inline Crew Board tab in AGENTS.
+enum CrewBoardTabPolicy {
+    /// Active when live crew terminals exist, a start is in flight, or a board file exists (including invalid/wiki).
+    static func isActive(hasLiveTerminals: Bool, isStarting: Bool,
+                         boardState: CrewBoard.State?, hasBoardError: Bool) -> Bool {
+        if hasLiveTerminals || isStarting { return true }
+        switch boardState {
+        case .ready, .wiki, .invalid: return true
+        case .missing, .noManifest: return false
+        case nil: return hasBoardError
+        }
+    }
+
+    /// Keeps `.board` visible during the brief async read on Space switch to avoid flicker.
+    static func showsBoardTab(selected: AgentsSectionTab, boardAvailable: Bool, isLoadingBoard: Bool) -> Bool {
+        boardAvailable || (selected == .board && isLoadingBoard)
+    }
+
+    /// Effective tab for rendering without leaving the user on a hidden tab.
+    static func effectiveTab(selected: AgentsSectionTab, crewApplies: Bool,
+                             boardAvailable: Bool, isLoadingBoard: Bool) -> AgentsSectionTab {
+        guard crewApplies else { return .agents }
+        if selected == .board && !boardAvailable && !isLoadingBoard { return .crew }
+        return selected
+    }
+
+    /// Fallback once a Space finishes loading without an active crew.
+    static func fallbackAfterLoad(selected: AgentsSectionTab, boardAvailable: Bool,
+                                  hasManifest: Bool) -> AgentsSectionTab {
+        guard selected == .board, !boardAvailable else { return selected }
+        return hasManifest ? .crew : .agents
+    }
+}
+
 /// Terminals by the role they run, never by core address: "Open dev Terminal", numbered only
 /// when a role has several.
 enum CrewTerminalNames {
@@ -252,12 +304,14 @@ struct CrewRosterRow: Equatable, Identifiable {
     /// The board's current task for the role, unless it only says "idle".
     let now: String?
     let addresses: [String]
+    /// Whether a newer Claude is installed than the role runs, and whether it may restart now; nil without a terminal.
+    var restart: CrewRestart.Offer? = nil
 
     var id: String { name }
     /// "Open dev Terminal" for each of its terminals, in `addresses` order.
     var openTitles: [String] { CrewTerminalNames.openTitles(roles: addresses.map { _ in name }) }
     /// Only a live terminal can need a person: the board's word is stale once the role stops.
-    var needsYou: Bool { live && state?.needsAttention == true }
+    var needsYou: Bool { live && state?.needsYou == true }
 
     /// "Not running · board: blocked" for a role without a terminal; nil while it runs.
     var notRunningLine: String? {
@@ -416,12 +470,14 @@ enum CrewRoster {
         }
     }
 
-    /// The roles in manifest order, those whose live terminal needs a person first. A role's state
+    /// The roles in manifest order, whatever their states: a role that needs the person is shown by its dot, and its row
+    /// does not move (#500). A role's state
     /// is its terminal's: `states` by address when it has them (they follow Herdr's events),
     /// else the terminal's own report, read as the Agents inbox reads `herdr.seen`. Without a
     /// terminal the role is not running, whatever the board declares.
     static func rows(roles: [String], writer: String?, terminals: [CoreTerminal],
-                     states: [String: AgentState] = [:], board: CrewBoard.Content?) -> [CrewRosterRow] {
+                     states: [String: AgentState] = [:], board: CrewBoard.Content?,
+                     installed: CrewClaudeAvailability.Version? = nil) -> [CrewRosterRow] {
         let rows = roles.map { name -> CrewRosterRow in
             let matches = terminals.filter { $0.labels["crew.tab"] == name }
             let reported = matches.compactMap { terminal in
@@ -435,9 +491,10 @@ enum CrewRoster {
             return CrewRosterRow(name: name, isWriter: name == writer,
                                  state: live ? AgentState.mostUrgent(reported) ?? reported.first : nil,
                                  live: live, declared: declared?.isEmpty == false ? declared : nil,
-                                 now: task, addresses: matches.map(\.address))
+                                 now: task, addresses: matches.map(\.address),
+                                 restart: matches.first.flatMap { CrewRestart.offer(CrewRestart.Facts($0), installed: installed) })
         }
-        return rows.filter(\.needsYou) + rows.filter { !$0.needsYou }
+        return rows
     }
 
     /// The decisions the crew waits on the owner for, most urgent first.
@@ -506,7 +563,8 @@ extension CoreSessionBackend {
             let main = try CrewManifest.mainRootBlocking(of: root)
             let snapshot = try CrewManifestStore.read(root: main)
             return try CrewOptionsPreview.make(draft, manifest: snapshot.text, sibling: snapshot.sibling, root: main,
-                                               skillInstalled: CrewPlanInputs.skillInstalled(root: main, host: .live))
+                                               skillInstalled: CrewPlanInputs.skillInstalled(root: main, host: .live),
+                                               autoMode: CrewClaudeAvailability.autoMode())
         }
     }
 
@@ -531,7 +589,7 @@ extension CoreSessionBackend {
         return reply
     }
 
-    private func checkLocalCrewTarget() throws {
+    func checkLocalCrewTarget() throws {
         guard target.banner == nil, target.arguments.count == 3,
               target.arguments.prefix(2) == ["connect", "--session"] else {
             throw WorkspaceFileError.message("Crew requires a local herdr-core connection.")
@@ -542,12 +600,12 @@ extension CoreSessionBackend {
     /// roles are given a copy of.
     func crew(_ operation: CrewOperation, root: String, space: String, crewCLI: URL = CrewRuntime.bundledCLI,
               draft: CrewDraft? = nil, revision: String? = nil, preview: String? = nil, acceptedOptions: String? = nil,
-              freshRoles: Set<String> = [], runtimeRoot: URL = HerdrRuntimePaths.supportRoot,
+              acceptedRemote: String? = nil, freshRoles: Set<String> = [], runtimeRoot: URL = HerdrRuntimePaths.supportRoot,
               cancellation: ProcessCancellation? = nil, runs: CrewNativeRuns = .live) async throws -> CrewReply {
         try checkLocalCrewTarget()
         return try await nativeCrew(
             operation, root: root, space: space, draft: draft, revision: revision, preview: preview,
-            acceptedOptions: acceptedOptions, freshRoles: freshRoles, crewCLI: crewCLI,
+            acceptedOptions: acceptedOptions, acceptedRemote: acceptedRemote, freshRoles: freshRoles, crewCLI: crewCLI,
             runtimeRoot: runtimeRoot, cancellation: cancellation, runs: runs)
     }
 }
@@ -581,10 +639,11 @@ enum CrewPlanWords {
     /// Whether the plan lets the person choose a new conversation for this role: it resumes the recorded
     /// one, or it starts a new one now because they chose so (in its idle terminal, `new`, or in a new one,
     /// `create`, so that the choice can be taken back). A role that runs has nothing to choose (its tab is
-    /// closed first, as the plan says), and the board is no role.
+    /// closed first, as the plan says), and the board is no role. One that is left alone has the choice only when a new
+    /// conversation is what would start it.
     static func canStartFresh(_ action: CrewReply.Action, roles: [String], chosen: Set<String>) -> Bool {
         guard !isBoard(action, roles: roles) else { return false }
-        return action.action == "resume" || (["new", "create"].contains(action.action) && chosen.contains(action.role))
+        return action.action == "resume" || action.freshStartsIt == true || (["new", "create"].contains(action.action) && chosen.contains(action.role))
     }
 
     /// What the choice does, under the role's row.
@@ -835,5 +894,81 @@ final class CrewStartModel: ObservableObject {
         cancellation = nil
         outcome = Outcome(identity: identity, kind: kind, message: message)
         announce(message)
+    }
+}
+
+extension CrewRestart.Facts {
+    /// What a restart reads of a terminal of `terminal.list`.
+    init(_ terminal: CoreTerminal) {
+        self.init(live: terminal.state == "live", shellPid: terminal.pid, foregroundPid: terminal.foreground?.pid,
+                  foregroundArgv: terminal.foreground?.argv ?? [], app: terminal.status?.app,
+                  state: CoreSessionBackend.agentState(terminal),
+                  asking: AgentStatusRules.needsYou(root: terminal.status, records: terminal.records), labels: terminal.labels)
+    }
+}
+
+/// A restart of some roles that runs outside any sheet, with its progress and result in the Crew tab (#504). One at a
+/// time per window, and never while a start runs.
+@MainActor
+final class CrewRestartModel: ObservableObject {
+    struct Run: Equatable {
+        let identity: [String]
+        let space: String
+        let roles: [String]
+        var cancelling = false
+    }
+
+    struct Outcome: Equatable {
+        let identity: [String]
+        /// One line per role, in the order they were asked.
+        let lines: [String]
+        let failed: Bool
+    }
+
+    @Published private(set) var run: Run?
+    @Published private(set) var outcome: Outcome?
+    /// Said to VoiceOver on start and on the result.
+    var announce: @MainActor (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
+
+    private var task: Task<Void, Never>?
+    private var cancellation: ProcessCancellation?
+
+    /// Restarts `roles`. False while another restart runs.
+    @discardableResult
+    func begin(identity: [String], space: String, roles: [String],
+               restart: @escaping @MainActor (ProcessCancellation) async throws -> CrewLauncher.Restart.Report) -> Bool {
+        guard run == nil, !roles.isEmpty else { return false }
+        outcome = nil
+        let cancellation = ProcessCancellation()
+        self.cancellation = cancellation
+        run = Run(identity: identity, space: space, roles: roles)
+        announce(roles.count == 1 ? "Restarting \(roles[0])." : "Restarting \(roles.count) roles.")
+        task = Task { [weak self] in
+            do {
+                let report = try await restart(cancellation)
+                self?.finish(identity, report.lines + report.warnings, report.failed)
+            } catch {
+                self?.finish(identity, [error.localizedDescription], true)
+            }
+        }
+        return true
+    }
+
+    /// Stops after the role being restarted; the others are left as they are.
+    func cancel() {
+        guard var current = run, !current.cancelling else { return }
+        current.cancelling = true
+        run = current
+        cancellation?.cancel()
+    }
+
+    func dismissOutcome() { outcome = nil }
+
+    private func finish(_ identity: [String], _ lines: [String], _ failed: Bool) {
+        run = nil
+        task = nil
+        cancellation = nil
+        outcome = Outcome(identity: identity, lines: lines, failed: failed)
+        announce(lines.joined(separator: " "))
     }
 }

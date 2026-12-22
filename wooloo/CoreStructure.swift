@@ -260,7 +260,7 @@ struct CoreStructure: Equatable, Sendable {
         let adoption = HerdrAppStructure.adopting(
             app, terminals: terminals, excluding: excluding.union(held).union(incomingCrew.keys).union(notAdopting))
         held.formUnion(adoption.adopted)
-        let agents = Set(live.filter { $0.status != nil }.map(\.address))
+        let agents = Set(live.filter { CoreSessionBackend.effectiveStatus(of: $0) != nil }.map(\.address))
         let appSpaces = HerdrAppStructure.spaces(in: adoption.document, live: alive, idPrefix: "", reveal: agents)
 
         var result = CoreStructure()
