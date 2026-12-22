@@ -1913,8 +1913,8 @@ final class CrewLauncherTests: XCTestCase {
                 core.shellStartup = 60
             }
             XCTAssertThrowsError(try h.start()) {
-                let pid = h.core.lock.withLock { h.core.facts["t1"]?["pid"] as? Int ?? 0 } + 1
-                let said = hidden ? "could not start fx-lead: `ssh-add` (pid \(pid)) may be reading the terminal t1; answer it or end it, and press Bring Up again"
+                let pid = h.core.lock.withLock { h.core.facts["t1"]?["pid"] as? Int ?? 0 }
+                let said = hidden ? "could not start fx-lead: `sleep` (pid \(pid + 1)) or `ssh-add` (pid \(pid + 2)) may be reading the terminal t1; answer it or end it, and press Bring Up again"
                     : "could not start fx-lead in t1: its shell is not in the foreground"
                 XCTAssertTrue($0.localizedDescription.contains(said), $0.localizedDescription)
             }

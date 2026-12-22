@@ -648,7 +648,7 @@ extension CrewLauncher {
         private func awaitShell(name: String, pane: String, starting: Bool = false, steady: TimeInterval = 0) throws -> Facts {
             let since = tools.clock()
             var inFront: TimeInterval?
-            var reader: CrewMachines.Reader?
+            var readers: [CrewMachines.Reader] = []
             while true {
                 try checkCancelled()
                 let now = try facts(of: pane, for: name)
@@ -657,28 +657,28 @@ extension CrewLauncher {
                     let start = inFront ?? looked
                     inFront = start
                     if looked - start >= steady {
-                        reader = starting ? self.reader(of: pane, now) : nil
-                        if reader == nil { return now }
+                        readers = starting ? self.readers(of: pane, now) : []
+                        if readers.isEmpty { return now }
                         inFront = nil
                     }
                 } else {
-                    (inFront, reader) = (nil, nil)
+                    (inFront, readers) = (nil, [])
                 }
                 if inFront == nil, looked - since >= tools.timing.shellWait {
-                    guard let reader else { throw Failure("could not start \(name) in \(pane): its shell is not in the foreground") }
-                    throw Failure("could not start \(name): `\(reader.name)` (pid \(reader.pid)) may be reading the terminal \(pane); answer it or end it, "
+                    guard !readers.isEmpty else { throw Failure("could not start \(name) in \(pane): its shell is not in the foreground") }
+                    throw Failure("could not start \(name): \(CrewMachines.named(readers)) may be reading the terminal \(pane); answer it or end it, "
                         + "and press Bring Up again")
                 }
                 tools.sleep(tools.timing.poll)
             }
         }
 
-        /// Nil also when it could not be asked: what core says is all there is then.
-        private func reader(of pane: String, _ facts: Facts) -> CrewMachines.Reader? {
+        /// Empty also when it could not be asked: what core says is all there is then.
+        private func readers(of pane: String, _ facts: Facts) -> [CrewMachines.Reader] {
             guard let shell = facts.pid,
                   let answer = try? CrewMachines.exec(on: connection, machine: CrewRemoteMessaging.machine(of: pane),
-                                                      line: CrewMachines.inputLine(shell: shell), timeout: 5) else { return nil }
-            return CrewMachines.readers(answer)?.first
+                                                      line: CrewMachines.inputLine(shell: shell), timeout: 5) else { return [] }
+            return CrewMachines.readers(answer) ?? []
         }
 
         private func type(_ line: String, name: String, pane: String) throws {

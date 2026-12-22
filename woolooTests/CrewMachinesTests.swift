@@ -177,13 +177,23 @@ final class CrewMachinesTests: XCTestCase {
         XCTAssertNil(CrewMachines.readers(.init(code: 0, stdout: "", stderr: "", truncated: false, timedOut: false)))
     }
 
-    /// The line itself, run on this system's `ps`, `stty` and `lsof` against a real terminal. `script` runs a shell without job control there.
+    func testEveryProgramThatMayReadIsNamedUpToThree() {
+        let readers = ["sleep", "ssh-add", "gpg", "su", "cat"].enumerated().map { CrewMachines.Reader(pid: String($0.offset + 1), name: $0.element) }
+        XCTAssertEqual(CrewMachines.named(Array(readers.prefix(1))), "`sleep` (pid 1)")
+        XCTAssertEqual(CrewMachines.named(Array(readers.prefix(2))), "`sleep` (pid 1) or `ssh-add` (pid 2)")
+        XCTAssertEqual(CrewMachines.named(Array(readers.prefix(3))), "`sleep` (pid 1), `ssh-add` (pid 2) or `gpg` (pid 3)")
+        XCTAssertEqual(CrewMachines.named(readers), "`sleep` (pid 1), `ssh-add` (pid 2), `gpg` (pid 3) and 2 more")
+    }
+
+    /// The line itself, run on this system's `ps` and `stty` against a real terminal. `script` runs a shell without job control there.
     func testTheLineTellsWhatReadsARealTerminal() throws {
         // Each program notes its shell's pid, and only then becomes what it is: the line is not run before it is there.
         let member = "sh -c 'echo $PPID > \"$1\"; exec $2' - \"$F\""
         XCTAssertEqual(try readers("stty icanon; \(member) cat; :"), ["cat"], "a program in front")
+        XCTAssertEqual(try readers("stty icanon; \(member) 'cat /dev/tty' < /dev/null; :"), ["cat"], "one that asks through /dev/tty, as ssh-add does")
         XCTAssertEqual(try readers("stty -icanon; \(member) cat; :"), [], "the terminal is not in line mode")
-        XCTAssertEqual(try readers("stty icanon; \(member) 'sleep 60' & read -r x"), [], "left in the background: its input is not the terminal")
+        XCTAssertEqual(try readers("stty icanon; \(member) 'sleep 60' & read -r x"), ["sleep"],
+                       "left in the background by a shell in line mode: nothing here tells it from a program that asks through /dev/tty")
     }
 
     /// The names that the line gives for a terminal where `/bin/bash` runs `script`.

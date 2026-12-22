@@ -95,16 +95,13 @@ enum CrewMachines {
             + "if p=$(cd -- \(quoted) 2>/dev/null && pwd -P); then echo \"root=$p\"; else echo root-missing; fi; exit 0"
     }
 
-    /// The line that asks what core's `foreground` cannot tell of the terminal whose shell is `shell`: its mode, and which other processes of the
-    /// shell's group may read it. One `-o` for each column: the `ps` of a Mac takes what follows a `=` as the column's title, commas included.
-    /// One whose input is known to be elsewhere is left out: a shell without job control gives its background programs `/dev/null`.
+    /// The line that asks what core's `foreground` cannot tell of the terminal whose shell is `shell`: its mode, and the other processes
+    /// of the shell's group. One `-o` for each column: the `ps` of a Mac takes what follows a `=` as the column's title, commas included.
+    /// Their input is not asked about: one that prompts through `/dev/tty` (`ssh`, `sudo`) may have it anywhere.
     static func inputLine(shell: Int64) -> String {
         posix("t=$(ps -o tty= -p \(shell) | tr -d ' ') && [ -n \"$t\" ] && stty -a < \"/dev/$t\" && echo readers && "
             + "ps -ax -o pid= -o pgid= -o stat= -o comm= | while read -r p g s c; do "
-            + "[ \"$g\" = \(shell) ] && [ \"$p\" != \(shell) ] || continue; case $s in Z*) continue;; esac; "
-            + "if [ -d /proc/self ]; then i=$(readlink \"/proc/$p/fd/0\" 2>/dev/null); "
-            + "else i=$(PATH=$PATH:/usr/sbin lsof -nPw -a -p \"$p\" -d 0 -F n 2>/dev/null </dev/null | sed -n 's/^n//p'); fi; "
-            + "case $i in ''|/dev/tty|\"/dev/$t\") printf '%s %s\\n' \"$p\" \"$c\";; esac; done")
+            + "[ \"$g\" = \(shell) ] && [ \"$p\" != \(shell) ] || continue; case $s in Z*) continue;; esac; printf '%s %s\\n' \"$p\" \"$c\"; done")
     }
 
     /// A program that may be reading a terminal: its pid on the terminal's machine, and its name without the path that a Mac gives.
@@ -113,9 +110,16 @@ enum CrewMachines {
         let name: String
     }
 
+    /// `readers` as a sentence names them: all of them, since nothing tells which one reads, up to three.
+    static func named(_ readers: [Reader]) -> String {
+        let names = readers.prefix(3).map { "`\($0.name)` (pid \($0.pid))" }
+        if readers.count > names.count { return names.joined(separator: ", ") + " and \(readers.count - names.count) more" }
+        return names.count < 2 ? names.joined() : names.dropLast().joined(separator: ", ") + " or " + names[names.count - 1]
+    }
+
     /// The programs other than the shell that may read that terminal while core says that the shell is in front. Bash and fish run what is in their
     /// startup files in their own process group, and core names a group by its leader. The terminal is then in line mode (`icanon`), which they
-    /// turn off at their prompt. Nil when it was not told.
+    /// turn off at their prompt; one whose line editing is off, with a background program that the files left, looks the same. Nil when it was not told.
     static func readers(_ answer: Exec) -> [Reader]? {
         let parts = answer.stdout.components(separatedBy: "\nreaders\n")
         guard answer.succeeded, parts.count == 2 else { return nil }
