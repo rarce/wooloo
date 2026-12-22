@@ -1,145 +1,44 @@
+# Throwaway: the remote walk's limit, with and without the stop. Never merged.
 name: CI
-
-# The quick check: both builds and every test that is not slow. The slow tests and the rest of the
-# verification run in full.yml, before a release is published and whenever someone starts it by hand.
-
 on:
   push:
-    branches: [main]
-  pull_request:
-
+    branches: [throwaway/remote-walk]
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  changes:
-    name: Classify changes
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      run_tests: ${{ steps.changes.outputs.run_tests }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          # The PR's merge commit includes its head, even for forks. The complete
-          # history lets the detector compare merge-base..head across every commit.
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Classify changes
-        id: changes
-        env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 scripts/ci_policy.py changes
-
-  # Two jobs so that each compile mode is checked. The strict one spends its time compiling, so the plain one runs
-  # most of the tests: scripts/ci-quick-tests.txt says which are slow and which classes the strict job takes.
-  plain:
-    name: macOS plain build and quick tests
-    needs: changes
-    if: needs.changes.outputs.run_tests == 'true'
+  probe:
     runs-on: macos-26
-    timeout-minutes: 40
+    timeout-minutes: 45
+    env:
+      BASE: >-
+        -project wooloo.xcodeproj -scheme wooloo -configuration Debug -destination platform=macOS
+        -derivedDataPath build/DerivedData -disableAutomaticPackageResolution -skipPackageUpdates
+        COMPILER_INDEX_STORE_ENABLE=NO SWIFT_COMPILATION_MODE=wholemodule SWIFT_OPTIMIZATION_LEVEL=-Onone
+        CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-
-      - name: Prepare the runner
-        id: prepare
-        uses: ./.github/actions/prepare-macos
-
-      - name: Test the Python tooling
-        run: python3 -m unittest discover -s scripts/tests -v
-
-      # Without strict concurrency, like the command in CLAUDE.md: the strict flag accepts code this rejects (an
-      # initializer whose default argument is main-actor isolated built strictly and failed plain).
-      - name: Test
-        run: bash scripts/ci-xcodebuild-test.sh plain
-
-      - name: Check what wooloo-crew links
-        run: scripts/check-crew-tool.sh links build/DerivedData/Build/Products/Debug/wooloo.app
-
-      - name: Compact Swift package cache
-        id: compact-swift-packages
-        if: steps.prepare.outputs.packages-hit != 'true'
-        continue-on-error: true
-        run: sh scripts/compact-swift-package-cache.sh build/DerivedData/SourcePackages
-
-      - name: Save Swift packages
-        if: steps.compact-swift-packages.outcome == 'success'
-        uses: actions/cache/save@v5
-        with:
-          path: build/DerivedData/SourcePackages
-          key: ${{ steps.prepare.outputs.packages-key }}
-
-      - name: Upload test results
-        # Also when the job times out, so a hang leaves its results behind.
-        if: failure() || cancelled()
-        uses: actions/upload-artifact@v6
-        with:
-          name: wooloo-test-results-plain
-          path: build/wooloo.xcresult
-
-  strict:
-    name: macOS strict build, audit and quick tests
-    needs: changes
-    if: needs.changes.outputs.run_tests == 'true'
-    runs-on: macos-26
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-
-      - name: Prepare the runner
-        uses: ./.github/actions/prepare-macos
-
-      - name: Test
-        run: bash scripts/ci-xcodebuild-test.sh strict
-
-      # The audit needs fresh compilation evidence for every migrated app source.
-      - name: Audit migrated concurrency boundaries
-        if: always() && !cancelled()
-        run: python3 scripts/concurrency_audit.py build/test.log
-
-      - name: Upload compiler log
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: wooloo-concurrency-log
-          path: build/test.log
-          if-no-files-found: warn
-
-      - name: Upload test results
-        if: failure() || cancelled()
-        uses: actions/upload-artifact@v6
-        with:
-          name: wooloo-test-results-strict
-          path: build/wooloo.xcresult
-
-  result:
-    # Keep the required check's name stable. A skipped dependency by itself can
-    # satisfy branch protection; explicitly reject failures and unintended skips.
-    name: Build and test
-    needs: [changes, plain, strict]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-
-      - name: Check CI results
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          RUN_TESTS: ${{ needs.changes.outputs.run_tests }}
-          PLAIN_RESULT: ${{ needs.plain.result }}
-          STRICT_RESULT: ${{ needs.strict.result }}
-        run: python3 scripts/ci_policy.py result
+      - uses: ./.github/actions/prepare-macos
+      - name: Build
+        run: set -o pipefail; xcodebuild build-for-testing $BASE 2>&1 | tee build.log | grep -E "error:|\\*\\* "
+      - name: Ten times as it is
+        run: |
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            xcodebuild test-without-building $BASE -parallel-testing-enabled NO -only-testing:woolooTests/WorkspaceFilesRemoteTests/testRemoteWalkStopsSoonAfterItIsCut 2>&1 | grep -E "^Test [Cc]ase.*(passed|failed)|error:" || true
+          done
+      - name: Without the stop after the cut
+        run: |
+          python3 - <<'PY'
+          p = "wooloo/WorkspaceFiles+Listing.swift"
+          s = open(p).read()
+          a = 'elif [ -e "$t/cut" ]; then exit 255; fi;'
+          assert s.count(a) == 1
+          open(p, "w").write(s.replace(a, "fi;"))
+          PY
+          git diff --stat
+          set -o pipefail
+          xcodebuild build-for-testing $BASE 2>&1 | grep -E "error:|\\*\\* "
+          for i in 1 2 3; do
+            xcodebuild test-without-building $BASE -parallel-testing-enabled NO -only-testing:woolooTests/WorkspaceFilesRemoteTests/testRemoteWalkStopsSoonAfterItIsCut 2>&1 | grep -E "^Test [Cc]ase.*(passed|failed)|error:" || true
+          done
