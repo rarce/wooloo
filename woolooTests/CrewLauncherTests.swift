@@ -211,6 +211,7 @@ final class CrewLauncherTests: XCTestCase {
             },
             shell: { "/bin/zsh" })
         tools.timing = CrewLauncher.Timing(shellWait: 1, readyWait: 2, exitGrace: 0.05, poll: 0.001, lockWait: 0.3, fetch: 20, worktree: 20)
+        tools.timing.machineRead = 0.5
         return Harness(root: try XCTUnwrap(realpath(root, nil).map { String(cString: $0) }), connection: connection, core: core,
                        cli: cli, runtime: URL(fileURLWithPath: base + "/runtime"), tools: tools, gitCalls: gitCalls)
     }
@@ -2979,7 +2980,7 @@ extension CrewLauncherTests {
         XCTAssertFalse(local.keys.contains { $0.hasPrefix("crew.hub") })
     }
 
-    func testALaunchThatCannotBeNotedSendsNoRunAndMarksNoHub() throws {
+    func testAHostsFileThatBreaksDuringTheStartSendsNoRunAndMarksNoHub() throws {
         let h = try remoteHarness()
         let file = h.common + "/" + CrewHosts.file
         let plan = try h.plan()
@@ -2988,7 +2989,22 @@ extension CrewLauncherTests {
             if method == "terminal.run", params["on"] == nil { try? "broken".write(toFile: file, atomically: true, encoding: .utf8) }
         } }
         XCTAssertThrowsError(try startRemote(h, plan)) {
-            XCTAssertTrue($0.localizedDescription.contains("could not note which session starts it (wooloo-crew-hosts.json cannot be read"), $0.localizedDescription)
+            XCTAssertTrue($0.localizedDescription.contains("wooloo-crew-hosts.json cannot be read any more, so the start stopped"), $0.localizedDescription)
+        }
+        XCTAssertEqual(remoteRuns(h), 0)
+        XCTAssertNil(h.labels("fx-lead")?["crew.remote"])
+    }
+
+    /// The file says the same, but the launch cannot be written in it: its folder takes no new file.
+    func testALaunchThatCannotBeNotedSendsNoRunAndMarksNoHub() throws {
+        let h = try remoteHarness()
+        let plan = try h.plan(), common = h.common
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: common) }
+        h.core.update { $0.onCall = { method, params in
+            if method == "terminal.run", params["on"] == nil { try? FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: common) }
+        } }
+        XCTAssertThrowsError(try startRemote(h, plan)) {
+            XCTAssertTrue($0.localizedDescription.contains("could not note which session starts it"), $0.localizedDescription)
         }
         XCTAssertEqual(remoteRuns(h), 0)
         XCTAssertNil(h.labels("fx-lead")?["crew.remote"])
@@ -3083,11 +3099,269 @@ extension CrewLauncherTests {
                 if method == "terminal.run", params["on"] == nil { try? change.encode().write(toFile: file, atomically: true, encoding: .utf8) }
             } }
             XCTAssertThrowsError(try startRemote(h, plan)) {
-                XCTAssertTrue($0.localizedDescription.contains("where fx-dev runs was changed since the plan was read, so nothing was started there"), $0.localizedDescription)
+                XCTAssertTrue($0.localizedDescription.contains("where fx-dev runs was changed since the plan was read, so the start stopped"), $0.localizedDescription)
             }
             XCTAssertEqual(remoteRuns(h), 0)
             XCTAssertNil(h.labels("fx-lead")?["crew.remote"])
             XCTAssertEqual(CrewHostsStore.read(path: file), change, "the file is as it was edited")
+        }
+    }
+
+    // MARK: The hosts file edited during a start (#440, for 4.2)
+
+    /// What a person may do to the file while a start runs: another root, the role on another machine, on none, a hub, and half a file.
+    private func edits() throws -> [(name: String, text: String?)] {
+        let hub = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/wooloo").encode()
+            .replacingOccurrences(of: "\"format\": 1,", with: "\"format\": 1,\n  \"hub\": \"fx-lead\",")
+        XCTAssertEqual(CrewHosts.decode(Array(hub.utf8))?.hub, "fx-lead")
+        return [("another root", try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/srv/other").encode()),
+         ("another machine", try CrewHosts().placing(role: "fx-dev", on: "other-box", root: "/home/ci/wooloo").encode()),
+         ("the lead on a machine", try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/wooloo")
+            .placing(role: "fx-lead", on: "other-box", root: "/home/ci/wooloo").encode()),
+         ("a named hub", hub), ("no file", nil), ("half a file", "{\"format\":")]
+    }
+
+    private func edit(_ h: Harness, to text: String?) {
+        let file = h.common + "/" + CrewHosts.file
+        if let text { try? text.write(toFile: file, atomically: true, encoding: .utf8) } else { try? FileManager.default.removeItem(atPath: file) }
+    }
+
+    /// The old role on the machine, whose hub ended: idle in its Claude, back at its shell, or ended too.
+    private enum OldRole: CaseIterable { case idle, atItsShell, ended }
+
+    private func remoteWithoutHub(_ old: OldRole) throws -> (h: Harness, role: String, session: String) {
+        let h = try remoteStarted()
+        let role = try XCTUnwrap(h.address("fx-dev")), session = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        h.screen("fx-dev", Self.emptyPrompt)
+        switch old {
+        case .idle: break
+        case .atItsShell:
+            h.core.update { core in
+                let pid = core.facts[role]?["pid"] ?? 1
+                core.facts[role]?["foreground"] = ["pid": pid, "argv": ["-bash"], "cwd": "/home/ci/wooloo"]
+                core.facts[role]?["status"] = nil
+            }
+        case .ended: _ = try h.connection.call("terminal.kill", ["terminal": role], as: CrewLauncher.Accepted.self)
+        }
+        _ = try h.connection.call("terminal.kill", ["terminal": "t1"], as: CrewLauncher.Accepted.self)
+        return (h, role, session)
+    }
+
+    func testAnEditBeforeTheFirstChangeStopsTheStartWithNothingEndedNorMade() throws {
+        for old in OldRole.allCases {
+            for (name, text) in try edits() {
+                let (h, role, _) = try remoteWithoutHub(old)
+                let plan = try planAgain(h)
+                let before = h.terminals().map { "\($0.address) \($0.state)" }, runs = h.runs().count, kills = h.core.callsTo("terminal.kill").count
+                // The last thing a start asks of a machine before its first change is what the role's place is like.
+                h.core.update { [text] core in core.onCall = { method, params in
+                    if method == "machine.exec", (params["line"] as? String)?.contains("hc --version") == true { self.edit(h, to: text) }
+                } }
+                XCTAssertThrowsError(try startRemote(h, plan), "\(old) \(name)") {
+                    XCTAssertTrue($0.localizedDescription.contains(name == "half a file" ? "cannot be read any more, so the start stopped"
+                                                                    : "was changed since the plan was read, so the start stopped"), $0.localizedDescription)
+                }
+                XCTAssertEqual(h.terminals().map { "\($0.address) \($0.state)" }, before, "\(old) \(name)")
+                XCTAssertEqual(h.runs().count, runs, "\(old) \(name)")
+                XCTAssertEqual(h.core.callsTo("terminal.kill").count, kills, "\(old) \(name)")
+                XCTAssertEqual(h.terminals().first { $0.address == role }?.state, old == .ended ? "finished" : "live")
+            }
+        }
+    }
+
+    /// The file is edited as the new hub is made, which is after the first change: the old role is not ended, and its conversation goes on once the file is back.
+    func testAnEditWhileTheHubIsMadeEndsNoRole() throws {
+        for old in OldRole.allCases {
+            for (name, text) in try edits() {
+                let (h, role, session) = try remoteWithoutHub(old)
+                let plan = try planAgain(h), kills = h.core.callsTo("terminal.kill").count
+                let file = h.common + "/" + CrewHosts.file, was = try String(contentsOfFile: file, encoding: .utf8)
+                h.core.update { [text] core in core.onCall = { method, params in
+                    if method == "terminal.run", params["on"] == nil { self.edit(h, to: text) }
+                } }
+                XCTAssertThrowsError(try startRemote(h, plan), "\(old) \(name)") {
+                    // The role is up where it was, on the hub that ended: only a Claude in front counts.
+                    XCTAssertTrue($0.localizedDescription.hasSuffix(old == .idle ? ". Up now: fx-dev." : ". Up now: none."), "\(old) \(name): \($0.localizedDescription)")
+                }
+                XCTAssertEqual(h.core.callsTo("terminal.kill").count, kills, "\(old) \(name)")
+                XCTAssertEqual(h.terminals().first { $0.address == role }?.state, old == .ended ? "finished" : "live", "\(old) \(name)")
+                XCTAssertEqual(remoteRuns(h), 1, "\(old) \(name)")
+
+                h.core.update { $0.onCall = nil }
+                edit(h, to: was)
+                _ = try startRemote(h, try planAgain(h))
+                XCTAssertEqual(h.terminals().filter { $0.labels["crew.tab"] == "fx-dev" && $0.state == "live" }.map { $0.labels["crew.session"] }, [session], "\(old) \(name)")
+                XCTAssertEqual(remoteRuns(h), 2, "\(old) \(name)")
+            }
+        }
+    }
+
+    /// Two roles on two machines: an edit about the first, once it is made or was left alone, does not stop what the plan says of the second.
+    func testAnEditAboutARoleThatIsDoneWithDoesNotStopTheOther() throws {
+        let h = try remoteHarness()
+        let manifest = h.root + "/.herdr/crew.toml"
+        let text = try String(contentsOfFile: manifest, encoding: .utf8)
+        try (text + "\n[[roles]]\nname = \"fx-two\"\nprompt = \"Two.\"\n").write(toFile: manifest, atomically: true, encoding: .utf8)
+        h.core.update { $0.keepsFinished = true; $0.machines.append(["name": "other-box", "state": "connected", "version": "0.1.23"]) }
+        func hosts(_ root: String) throws -> String {
+            try CrewHosts().placing(role: "fx-dev", on: "build-box", root: root).placing(role: "fx-two", on: "other-box", root: "/home/ci/wooloo").encode()
+        }
+        func live() -> [String] { h.terminals().filter { $0.state == "live" }.compactMap { $0.labels["crew.tab"] }.sorted() }
+        let was = try hosts("/home/ci/wooloo"), other = try hosts("/srv/other")
+        edit(h, to: was)
+
+        // Made: its hub's name is read last.
+        let plan = try h.plan()
+        h.core.update { core in core.onCall = { method, params in
+            if method == "machine.exec", params["on"] as? String == "build-box", (params["line"] as? String)?.contains("hc --json get") == true { self.edit(h, to: other) }
+        } }
+        _ = try startRemote(h, plan)
+        XCTAssertEqual(live(), ["fx-dev", "fx-lead", "fx-two"])
+
+        // Left alone: something is typed in its prompt.
+        h.core.update { $0.onCall = nil }
+        edit(h, to: was)
+        let dev = try XCTUnwrap(liveAddress(h, "fx-dev")), two = try XCTUnwrap(liveAddress(h, "fx-two"))
+        h.screen("fx-dev", Self.prompt(typed: "half a thought"))
+        h.screen("fx-two", Self.emptyPrompt)
+        _ = try h.connection.call("terminal.kill", ["terminal": XCTUnwrap(liveAddress(h, "fx-lead"))], as: CrewLauncher.Accepted.self)
+        let again = try planAgain(h)
+        h.core.update { core in core.onCall = { method, params in
+            if method == "terminal.read", params["terminal"] as? String == dev { self.edit(h, to: other) }
+        } }
+        let reply = try startRemote(h, again)
+        XCTAssertTrue(reply.warnings.contains { $0.hasPrefix("fx-dev: left alone") }, "\(reply.warnings)")
+        XCTAssertEqual(liveAddress(h, "fx-dev"), dev)
+        XCTAssertNotEqual(liveAddress(h, "fx-two"), two)
+        XCTAssertEqual(live(), ["fx-dev", "fx-lead", "fx-two"])
+    }
+
+    /// What a stopped start says is up when the role's machine stops answering meanwhile: core refuses the read, does not answer it, or leaves the
+    /// machine out of its list; and when another core launched what runs there. It changes with the last read before the hosts file is compared: earlier, only that role is given up.
+    func testAStoppedStartSaysWhatItCannotTellOfAMachine() throws {
+        let unread = ". Up now on this Mac: none. Whether fx-dev is up on build-box could not be read."
+        let ways: [(name: String, says: String, change: (FakeCore) -> Void)] = [
+            ("refused", unread, { $0.lostMachines = ["build-box"] }),
+            ("hangs", unread, { $0.silentGets = ["build-box/t2"] }),
+            ("unreachable", unread, { $0.unreachableMachines = ["build-box"] }),
+            ("left out of the list only", ". Up now: fx-dev.", { $0.slowMachines = ["build-box"] }),
+            ("gone", ". Up now: none.", { core in core.terminals.removeAll { $0.address == "build-box/t2" } }),
+            ("another core's", ". Up now: none.", { core in
+                if let index = core.terminals.firstIndex(where: { $0.address == "build-box/t2" }) { core.relabel(index, ["crew.hub.server": "another-core"]) }
+            }),
+        ]
+        let other = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/srv/other").encode()
+        for (name, says, change) in ways {
+            let (h, role, _) = try remoteWithoutHub(.idle)
+            XCTAssertEqual(role, "build-box/t2")
+            let plan = try planAgain(h)
+            h.core.update { core in core.onCall = { [weak core] method, params in
+                if method == "terminal.read", params["terminal"] as? String == role, let core { change(core); self.edit(h, to: other) }
+            } }
+            let began = Date()
+            XCTAssertThrowsError(try startRemote(h, plan), name) {
+                XCTAssertTrue($0.localizedDescription.hasSuffix(says), "\(name): \($0.localizedDescription)")
+            }
+            XCTAssertLessThan(Date().timeIntervalSince(began), 8, name)
+        }
+    }
+
+    /// The machine did not answer when the plan was made either: its role was left alone, and a start that fails for another reason cannot tell of it.
+    func testAStartThatFailsSaysThatAMachineWhichNeverAnsweredCouldNotBeRead() throws {
+        for (down, says) in [(true, ". Up now on this Mac: none. Whether fx-dev is up on build-box could not be read."), (false, ". Up now: none.")] {
+            let h = try remoteHarness()
+            if down { h.core.update { $0.unreachableMachines = ["build-box"] } }
+            let plan = try h.plan()
+            h.core.update { $0.overrides["terminal.run"] = { _ in nil } }
+            XCTAssertThrowsError(try startRemote(h, plan)) {
+                XCTAssertTrue($0.localizedDescription.hasSuffix(says), $0.localizedDescription)
+            }
+        }
+    }
+
+    /// A file that could not be read when the Revoke was confirmed either has not changed: the hub is ended.
+    func testARevokeWhoseHostsFileWasAlreadyBrokenStillEndsTheHub() throws {
+        let h = try remoteStarted()
+        h.screen("fx-dev", Self.emptyPrompt)
+        edit(h, to: "{\"format\":")
+        let revocation = try revocation(h)
+        _ = try? revoke(h, confirmed: revocation.fingerprint)
+        XCTAssertNotEqual(h.terminals().first { $0.address == "t1" }?.state, "live")
+        XCTAssertTrue(h.core.callsTo("terminal.kill").contains { $0.params["terminal"] as? String == "t1" })
+    }
+
+    /// The one moment left, between the end of the old terminal and the run of the new one: the conversation is kept beyond both.
+    func testAnEditBetweenTheEndOfTheOldTerminalAndTheNewOneLosesNoConversation() throws {
+        for old in [OldRole.idle, .atItsShell] {
+            let (h, role, session) = try remoteWithoutHub(old)
+            // As when keeping it at its launch failed.
+            try FileManager.default.removeItem(atPath: h.common + "/" + CrewPlanSessions.file)
+            let file = h.common + "/" + CrewHosts.file, was = try String(contentsOfFile: file, encoding: .utf8)
+            let other = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/srv/other").encode()
+            let plan = try planAgain(h)
+            h.core.update { core in core.onCall = { method, params in
+                if method == "terminal.kill", params["terminal"] as? String == role { self.edit(h, to: other) }
+            } }
+            XCTAssertThrowsError(try startRemote(h, plan)) {
+                XCTAssertTrue($0.localizedDescription.contains("where fx-dev runs was changed since the plan was read, so the start stopped"), $0.localizedDescription)
+            }
+            XCTAssertNil(h.terminals().first { $0.address == role })
+            XCTAssertEqual(remoteRuns(h), 1)
+
+            h.core.update { $0.onCall = nil }
+            edit(h, to: was)
+            _ = try startRemote(h, try planAgain(h))
+            XCTAssertEqual(h.terminals().first { $0.labels["crew.tab"] == "fx-dev" && $0.state == "live" }?.labels["crew.session"], session)
+        }
+    }
+
+    /// A role that is resumed in the tab it has on its machine, whose hub runs: no tab is made, and nothing is typed there after an edit.
+    func testAnEditStopsARoleThatWouldResumeInTheTabItHas() throws {
+        for (name, text) in try edits() {
+            let h = try remoteStarted()
+            let role = try XCTUnwrap(h.address("fx-dev"))
+            h.core.update { core in
+                let pid = core.facts[role]?["pid"] ?? 1
+                core.facts[role]?["foreground"] = ["pid": pid, "argv": ["-bash"], "cwd": "/home/ci/wooloo"]
+                core.facts[role]?["status"] = nil
+            }
+            let plan = try planAgain(h)
+            XCTAssertEqual(plan.actions.map(\.action), ["running", "resume"], "\(plan.warnings)")
+            let sent = h.sent("fx-dev")
+            h.core.update { [text] core in core.onCall = { method, _ in if method == "terminal.list" { self.edit(h, to: text) } } }
+            XCTAssertThrowsError(try startRemote(h, plan), name)
+            XCTAssertEqual(h.sent("fx-dev"), sent, name)
+            XCTAssertEqual(h.terminals().first { $0.address == role }?.state, "live", name)
+        }
+    }
+
+    /// Once the role runs, an edit is one made after the start.
+    func testAnEditAfterTheRoleIsMadeStopsNothing() throws {
+        let (h, _, session) = try remoteWithoutHub(.idle)
+        let plan = try planAgain(h)
+        let other = try CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/srv/other").encode()
+        h.core.update { core in core.onCall = { method, params in
+            if method == "machine.exec", (params["line"] as? String)?.contains("hc --json get") == true { self.edit(h, to: other) }
+        } }
+        XCTAssertEqual(try startRemote(h, plan).warnings, [])
+        XCTAssertEqual(h.terminals().first { $0.labels["crew.tab"] == "fx-dev" && $0.state == "live" }?.labels["crew.session"], session)
+    }
+
+    /// The file is edited while the Revoke reads what it will do, or waits for the project's lock: it refuses, with the hub and the role as they were.
+    func testARevokeWhoseHostsFileChangesBeforeItBeginsEndsNothing() throws {
+        for (name, text) in try edits() {
+            let h = try remoteStarted()
+            h.screen("fx-dev", Self.emptyPrompt)
+            let revocation = try revocation(h)
+            h.core.update { [text] core in core.onCall = { method, _ in if method == "machine.exec" { self.edit(h, to: text) } } }
+            XCTAssertThrowsError(try revoke(h, confirmed: revocation.fingerprint), name) {
+                XCTAssertTrue($0.localizedDescription.contains(name == "half a file" ? "cannot be read any more. Nothing was ended" : "was changed since you confirmed the Revoke. Nothing was ended"),
+                              "\(name): \($0.localizedDescription)")
+                XCTAssertTrue($0.localizedDescription.contains("the machines can still reach the hub"), "\(name): \($0.localizedDescription)")
+            }
+            XCTAssertEqual(h.core.callsTo("terminal.kill").count, 0, name)
+            XCTAssertEqual(h.terminals().first { $0.address == "t1" }?.state, "live", name)
+            XCTAssertEqual(h.terminals().first { $0.address == "build-box/t2" }?.state, "live", name)
         }
     }
 
