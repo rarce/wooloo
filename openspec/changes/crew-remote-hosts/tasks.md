@@ -8,7 +8,7 @@
 - [ ] 0.2 **Mac, together with phase 2 (not a gate for it):** repeat what §12 lists as pending (real Claude's TUI with a pasted tagged line and a held draft,
   `--resume` of the lead, `foreground` of a real Claude and its lag, launchd, the core's name for itself, a macOS
   machine's `foreground.cwd`, the `notes` and `draft_wait` settings). Done with the first launch code (phase 2) in an
-  isolated session; a result that differs from the Docker one stops the phase and is reported.
+  isolated session; a result that differs from the Docker one stops the phase and is reported. In the list for a Mac: P3, 4.1, 4.4 and 6.1.
 - [x] 0.3 **Precondition to ship:** the pinned herdr-core is at least 0.1.23 (`HerdrCoreInstall.swift` pins 0.1.23 since #507).
   The bump is its own issue, with the Mac check of #497; #440 does not ship before it. The pin does not replace a core
   that is already installed, so task 2.2 also checks the versions that are running.
@@ -168,10 +168,11 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
 - [x] 5.8 (PR 5; its look is in the list for a Mac) (from 4.2) While a save asks the machines, up to 13 s, the sheet says so ("Checking build-box…"). On a Mac, by hand: the warning after a save shows, wraps at the
   sheet's smallest width, is not taken for "not saved", and goes away with the next action.
 
-- [ ] 5.7 **Restarting a remote role (#504, `CrewLauncherRestart`) is out of scope until phase 5.** Today it fails safe: the restart reads
-  `crewTerminals` without `machines` and the roster filters out `/` addresses, so a remote role is never offered a restart and nothing is
-  typed into it; `CrewPlan.restricted(to:)` drops `.createRemoteTab` for the same reason. Applying a Claude Code update to a role on a machine
-  is the roster's remote badge (5.2) plus a restart that reads `machine/tN`; until then the role is relaunched by Bring Up as any stopped role.
+- [x] 5.7 (PR 6; design.md "Restarting a role on a machine") Restarting a role on a machine (#504): `/exit` and the resume of its own conversation in its own terminal, so no new
+  terminal and no new access. Everything that can refuse it is read before `/exit`. The row's menu says which machine: "Restart Claude on build-box". Also corrected: a launch
+  on a machine noted this Mac's version of Claude (`recordVersion`); it notes the machine's, or none.
+  - *Deferred, on purpose: saying that a newer Claude is installed on a machine.* The Crew tab asks no machine, so it can't compare, and "Restart Idle Roles" is for this Mac's roles.
+    The cost of having it: one command (`claude --version`) on every connected machine with a role, when the tab opens and every 5 minutes. Nothing done here would have to change.
 
 - [x] 5.5 (`CrewRevokeWords.removing`, in the Revoke sheet, PR 4, and in the picker, PR 5) Remove Machine: the confirmation says that removing a machine **suspends** its access to the hub's terminal,
   that adding it again restores it with no new launch, and that the only revocation is replacing the hub's terminal
@@ -199,6 +200,8 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
   - the message's header quoted in output, on a line that starts with `>` (taken for Claude's echo of a submitted message);
   - a draft that holds the header, then a rule as wide as the box, then a line that starts with `>`: the box is read from the typed rule down, so the message is
     above it and still in the input, not submitted.
+  In the list for a Mac (`docs/crew-remote-mac-check.md`): 7 is 4.1 and 4.4-4.6, whose files settle the two screens; 8 is 2.2 and 6.4; 9 is 4.2; 10 is 4.3; 11 is
+  4.7; 14 is 6.1 and 6.2; 12 has no step, since the list works with nothing but `ssh` from this Mac.
 - [ ] 6.3 **Single-host regression:** run the whole Crew test suite and live check 13 on a crew with no placed
-  role; the output strings of `wooloo-crew send`, labels, launch parameters and files on disk are unchanged.
+  role; the output strings of `wooloo-crew send`, labels, launch parameters and files on disk are unchanged. The suite runs in CI; live check 13 is section 1 of the list for a Mac.
 - [ ] 6.4 Update `docs/crew.md` and `docs/crew-claude-nativo.md`; archive this change.
