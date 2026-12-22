@@ -251,7 +251,7 @@ final class ViewSnapshotTests: XCTestCase {
     }
 
     /// Each picture is attached to the results, in a dark and a light theme, at the sheet's usual size and at its smallest with long names.
-    private func eachLook(_ sizes: (usual: NSSize, small: NSSize), _ body: (_ theme: WoolooTheme, _ size: NSSize, _ long: Bool, _ name: String) throws -> Void) throws {
+    private func eachLook(_ sizes: (usual: NSSize, small: NSSize), _ body: @MainActor (_ theme: WoolooTheme, _ size: NSSize, _ long: Bool, _ name: String) throws -> Void) throws {
         for id in [WoolooTheme.fallbackID, "catppuccin-latte"] {
             let theme = try XCTUnwrap(WoolooTheme.named(id)), tone = theme.isDark ? "dark" : "light"
             try body(theme, sizes.usual, false, tone)
@@ -280,7 +280,8 @@ final class ViewSnapshotTests: XCTestCase {
             revoked.warnings = ["Revoked t3: the hub and 1 kept record(s) were removed.", "\(dev) was started again on \(machine), which has access to the new \(lead)."]
             // What a look that never ends, or a machine that does not answer, leaves on the screen.
             func hang() async throws -> CrewLauncher.Revocation { try await Task.sleep(for: .seconds(3600)); throw CancellationError() }
-            func show(_ state: String, _ work: CrewRevokeModel.Work, confirming: Bool = false, until ready: @escaping (CrewRevokeModel) -> Bool) throws {
+            @MainActor func show(_ state: String, _ work: CrewRevokeModel.Work, confirming: Bool = false,
+                                 until ready: @escaping @MainActor (CrewRevokeModel) -> Bool) throws {
                 let model = CrewRevokeModel()
                 model.announce = { _ in }
                 var asked = false
@@ -315,7 +316,7 @@ final class ViewSnapshotTests: XCTestCase {
                 _ = try await hang()
                 return done
             }), confirming: true) { $0.phase == .running("Waiting for a message to \(dev) on \(machine) to end", stopping: false) }
-            func ended(_ model: CrewRevokeModel) -> Bool { if case .done = model.phase { true } else { false } }
+            @MainActor func ended(_ model: CrewRevokeModel) -> Bool { if case .done = model.phase { true } else { false } }
             try show("revoked", .init(look: answers, revoke: { _, _, _, _, _ in revoked }), confirming: true, until: ended)
             try show("failed", .init(look: answers, revoke: { _, _, _, _, _ in
                 throw CrewLauncher.Failure("t3 was ended, but another command was still changing this crew and may have given access again. Revoke again. "
