@@ -1126,7 +1126,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         var result: TerminalFindResult?
         while true {
             let finished = lock.withLock { () -> Bool in
-                guard findGeneration == generation, let attachment = attachments[paneID] else { return true }
+                guard findGeneration == generation else { return true }
+                guard let attachment = attachments[paneID] else {
+                    // Not attached yet (the bar moved to a pane of another tab): the search starts once its paint is over.
+                    findRestartPane = paneID
+                    return true
+                }
                 // A replacement attachment has its own emulator and search state.
                 if searchingChannel != attachment.channel {
                     searchingChannel = attachment.channel

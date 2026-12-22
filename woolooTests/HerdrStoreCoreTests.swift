@@ -1157,6 +1157,34 @@ final class HerdrStoreCoreTests: XCTestCase {
         }
     }
 
+    /// The bar searches as soon as the selected pane changes, which can be before that pane is attached: the search starts at the end of
+    /// its paint, instead of reading "Searching…" for good.
+    func testAFindInAPaneThatIsNotAttachedYetStartsWhenItsPaintEnds() async throws {
+        core.initialPaint = Data("\u{18}\u{1b}[!p\u{1b}[?2004l needle one\u{1b}[?9001l".utf8)
+        core.terminals = [CoreTerminal(address: "t1", cols: 100, rows: 30), CoreTerminal(address: "t2", cols: 100, rows: 30)]
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
+        await waitUntil("painted") { store.surface.map { $0.cells.row(0).map(\.symbol).joined().contains("needle") } == true }
+        let (server, _) = try XCTUnwrap(attachedServer())
+        core.update { $0.heldReplies = ["terminal.attach"] }
+        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t2", paneID: "t2")
+        await waitUntil("t2 is being attached") {
+            core.callsTo("terminal.attach").contains { $0.params["terminal"] as? String == "t2" }
+        }
+        XCTAssertTrue(store.findsInTerminal, "The window still shows the other tab")
+        let early = await store.findInTerminal("needle", older: true)
+        XCTAssertNil(early)
+        XCTAssertNil(store.terminalFindStatus(), "Nothing is attached to search")
+        core.update { $0.heldReplies = [] }
+        server.releaseReplies()
+        await waitUntil("the search ran on t2") {
+            store.terminalFindStatus() == TerminalFindStatus(total: 1, index: 1, complete: true)
+        }
+    }
+
     /// Hiding the pane (another tab, a zoom, the panel toggled) keeps the window's search, which reads as nothing
     /// (no status), and starts again at the next attach; a pane that leaves the tree ends it.
     func testHidingThePaneKeepsTheSearchAndTheNextAttachStartsItAgain() async throws {
