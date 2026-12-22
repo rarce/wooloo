@@ -1310,7 +1310,7 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         core.update { $0.machines = [["name": "build-box", "state": "connected"]]; $0.terminalsAnswer = [:] }
         try declare(session: "crew-fixtures", core: "core-of-before")
         try check("fx-dev was started on another machine that was called build-box",
-                  end: ". If it no longer runs there, take the role off the machine and place it again")
+                  end: ". If it no longer runs there, place fx-dev again, there or elsewhere")
         XCTAssertTrue(core.callsTo("machine.exec").isEmpty, "that machine is not asked")
         // Only the machine's own answer says that the role is not there; a terminal that the list shows as another role's is not a doubt.
         try declare()
@@ -1339,7 +1339,7 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         core.update { $0.machines = [["name": "build-box", "state": "connected"]]; $0.terminalsAnswer = [:] }
         try declare(session: "crew-fixtures", core: "core-of-before")
         try assertNotSent("unreachable", "t4 claims fx-dev here, but it was started on another machine that was called build-box; nothing was sent. "
-            + "If it no longer runs there, take the role off the machine and place it again")
+            + "If it no longer runs there, place fx-dev again, there or elsewhere")
         try declare()
         startOver()
         core.update { $0.terminals.removeAll { $0.address == "build-box/t2" } }
@@ -1369,7 +1369,7 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         core.update { $0.machines = [["name": "build-box", "state": "connected"]]; $0.terminalsAnswer = [:] }
         try declare(session: "crew-fixtures", core: "core-of-before")
         check("unreachable", "fx-dev was started on another machine that was called build-box, so this terminal cannot be taken for it. "
-            + "If it no longer runs there, take the role off the machine and place it again")
+            + "If it no longer runs there, place fx-dev again, there or elsewhere")
         XCTAssertTrue(core.callsTo("terminal.send").isEmpty)
         // Absent: it is the role's only terminal. The sender and what `whois` asks about need the same machine, which is asked once.
         try declare()

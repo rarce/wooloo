@@ -364,7 +364,13 @@ private struct DestinationContentView: View {
             }, goToSpace: { destinations.select(herdr, workspaceID: $0) },
             startCrew: { startCrew(space, plan: $0, acceptedOptions: $1, acceptedRemote: $2, freshRoles: $3) },
             requestFresh: crewFreshPlan(for: space), startBusy: crewStart.run != nil,
-            showConnections: { window.showsSessionPicker = true })
+            showConnections: { window.showsSessionPicker = true }, placements: CrewPlacementModel.Work(load: {
+                guard let space = liveCrew(space) else { throw WorkspaceFileError.message("Reconnect to this Space to continue.") }
+                return try await space.backend.crewPlacements(root: space.root)
+            }, save: { role, from, place, accepted in
+                guard let space = liveCrew(space) else { throw WorkspaceFileError.message("Reconnect to this Space to continue.") }
+                return try await space.backend.placeCrewRole(role, from: from, to: place, accepted: accepted, root: space.root)
+            }))
             .environment(\.woolooTheme, theme)
             .environment(\.woolooTypography, textScale)
         }

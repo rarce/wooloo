@@ -394,6 +394,52 @@ final class ViewSnapshotTests: XCTestCase {
         }
     }
 
+    /// The Machine page of a role, in the sheet: what is chosen, what a machine that doesn't answer asks, what came of it, and the lead, which stays.
+    func testCrewMachinePage() throws {
+        try eachLook((NSSize(width: 860, height: 600), NSSize(width: 700, height: 480))) { theme, size, long, look in
+            let lead = long ? "release-coordinator-and-integration-lead" : "lead", dev = long ? "backend-developer-for-the-payments-service" : "dev"
+            let suffix = long ? "-in-the-frankfurt-office" : "", box = "build-box" + suffix, studio = "studio" + suffix
+            let space = CrewSpace(id: "machines", label: "Release review", root: "/workspace/review", context: "fixture",
+                                  backend: CoreSessionBackend(target: .local(hc: "/unused", session: "fixture")))
+            let payload: [String: Any] = ["version": 1, "root": space.root, "crew": "crew-1", "supported": true, "exists": true, "revision": "one", "writer": lead,
+                                          "instances": [], "actions": [], "warnings": [], "roles": [["name": lead, "agent": "claude"], ["name": dev, "agent": "claude"]]]
+            let reply = try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject: payload))
+            var hosts = try CrewHosts().placing(role: dev, on: box, root: "/srv/review")
+            hosts = try hosts.launched(XCTUnwrap(hosts.placement(on: box)), on: box, by: "fixture", core: "box-1")
+            let machines = [CrewMachines.Machine(name: box, state: "unreachable", id: "box-1"), .init(name: studio, state: "connected", id: "studio-1")]
+            let place = CrewPlacementChange.Place(machine: studio, root: "/srv/review")
+            let moved = try CrewHosts().placing(role: dev, on: studio, root: "/srv/review")
+            let question = CrewPlacementChange.Unanswered(role: dev, machine: box, why: .silent, canBeSeen: true, hub: lead)
+            @MainActor func show(_ state: String, role: String, hosts: CrewHosts, choosing: Bool = false, _ outcome: CrewPlacementChange.Outcome? = nil,
+                                 until ready: @escaping @MainActor (CrewPlacementModel) -> Bool) throws {
+                let model = CrewPlacementModel(), facts = CrewPlacementFacts(hosts: .hosts(hosts), machines: machines, writer: lead, roles: [lead, dev])
+                model.announce = { _ in }
+                let work = CrewPlacementModel.Work(load: { facts }, save: { _, _, _, _ in
+                    guard let outcome else { try await Task.sleep(for: .seconds(3600)); throw CancellationError() }
+                    return outcome
+                })
+                var view = CrewSpaceView(space: space, initialRole: role, request: { _, _, _, _ in reply }, focus: { _ in false }, placements: work, placement: model)
+                view.opensMachinePage = true
+                var asked = false
+                let bitmap = render(view, size: size, theme: theme, settle: 2) {
+                    if choosing, !asked, model.facts != nil {
+                        asked = true
+                        model.choose(.init(machine: place.machine, folder: place.root), for: role)
+                        if state != "chosen" { Task { await model.save(role, to: place, work) } }
+                    }
+                    return ready(model)
+                }
+                try attach(bitmap, "crew-machine-\(state)-\(look)")
+            }
+            try show("lead", role: lead, hosts: CrewHosts()) { $0.facts != nil }
+            try show("here", role: dev, hosts: CrewHosts()) { $0.facts != nil }
+            try show("chosen", role: dev, hosts: hosts, choosing: true) { $0.pending == [dev] }
+            try show("checking", role: dev, hosts: hosts, choosing: true) { $0.saving != nil }
+            try show("unanswered", role: dev, hosts: hosts, choosing: true, .unanswered(question)) { $0.questions[dev] != nil }
+            try show("saved", role: dev, hosts: hosts, choosing: true, .saved(moved, warnings: ["\(box) keeps its access to \(lead) until you press Revoke"])) { $0.said[dev] != nil }
+        }
+    }
+
     /// Gives every scroll view the always shown scrollers the snapshots were recorded with. With
     /// "Show scroll bars: Automatic", macOS picks overlay or legacy scrollers by the pointing
     /// devices connected, and a legacy scroller takes a column from the content.

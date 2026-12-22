@@ -241,7 +241,7 @@ enum CrewManifestTransition {
             return .warned("\(machine) could not be checked: if \(role) runs there, it keeps its old instructions until it is brought up again")
         case .unknown(.anotherMachine):
             return .refused("\(role) was started on another machine that was called \(machine), which cannot be checked; if it no longer runs there, "
-                + "take the role off the machine and place it again")
+                + "place \(role) again, there or elsewhere")
         case .unknown: return .refused("The crew places \(role) on \(machine), which cannot be checked")
         }
     }

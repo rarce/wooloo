@@ -649,7 +649,7 @@ final class CrewPlannerTests: XCTestCase {
         let rebuilt = try plan(.unknown(.anotherMachine), core: "c2")
         XCTAssertEqual(rebuilt.actions.map(\.action), ["running", "skip"])
         XCTAssertEqual(rebuilt.warnings, ["fx-dev was started on another machine that was called build-box; its role is left as it is. "
-            + "If it no longer runs there, take the role off the machine and place it again"])
+            + "If it no longer runs there, place fx-dev again, there or elsewhere"])
         let held = "fx-dev was started from session a; bring it up from there or stop it first"
         for (presence, core) in [(CrewMachines.Presence.absent, nil), (.unlisted, "c1"), (.unknown(.unanswered), "c1"),
                                  (nil, "c1")] as [(CrewMachines.Presence?, String?)] {

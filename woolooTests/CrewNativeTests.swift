@@ -678,6 +678,31 @@ final class CrewNativeTests: XCTestCase {
         }, ["terminal.list", "machine.list"])
     }
 
+    // MARK: The machine picker
+
+    func testThePickerReadsTheCrewAndCoreOnly() async throws {
+        core.lock.withLock { core.machines = [["name": "build-box", "state": "connected", "version": "0.1.23", "id": "box-1"]] }
+        _ = try backend.connection()
+        let before = core.lock.withLock { core.calls.count }
+        var facts = try await backend.crewPlacements(root: repo)
+        XCTAssertEqual(core.lock.withLock { core.calls.dropFirst(before).map(\.method) }, ["machine.list"])
+        XCTAssertTrue(facts.isOffered)
+        XCTAssertEqual(facts.roles, try CrewPlanner.load(root: repo).0.roles.map(\.name))
+        XCTAssertNotNil(facts.staysHere(facts.hub))
+
+        let role = try XCTUnwrap(facts.roles.first { facts.staysHere($0) == nil }), place = CrewPlacementChange.Place(machine: "build-box", root: "/srv/app")
+        let outcome = try await backend.placeCrewRole(role, from: nil, to: place, root: repo)
+        guard case .saved = outcome else { return XCTFail("\(outcome)") }
+        facts = try await backend.crewPlacements(root: repo)
+        XCTAssertEqual(facts.place(of: role), place)
+        core.lock.withLock { core.machines = [] }
+        facts = try await backend.crewPlacements(root: repo)
+        XCTAssertTrue(facts.isOffered, "the role can be taken off")
+        try write("{", to: repo + "/.git/" + CrewHosts.file)
+        facts = try await backend.crewPlacements(root: repo)
+        XCTAssertNotNil(facts.problem)
+    }
+
     // MARK: Support
 
     /// What the plan's availability closure answers; tests change it between plans.

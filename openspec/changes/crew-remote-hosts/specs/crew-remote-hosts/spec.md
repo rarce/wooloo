@@ -9,6 +9,14 @@ local state in Git's common directory and never in a versioned file, with at mos
 - **WHEN** the user assigns a connected machine and an absolute root to a role
 - **THEN** wooloo shows what the grant allows (a process of the account on the machine can type into the hub as the person and read its screen, scrollback and record (with the conversation's id), and keeps that access through restarts of the core and of the lead in the same terminal; removing the machine only suspends it; it ends only when the hub's terminal is replaced, which Revoke does and closing the lead's tab does by deleting its record), requires confirmation, and Bring Up plans the role there.
 
+#### Scenario: No machines
+- **WHEN** core lists no machine and the crew places no role on one
+- **THEN** the crew's sheet offers no machine and looks as before.
+
+#### Scenario: A chosen place that was not saved
+- **WHEN** a person chose another place for a role and did not save it
+- **THEN** the sheet says so and does not start the crew until it is saved or cancelled.
+
 #### Scenario: Role started from another session
 - **WHEN** an edit would change the roster, board writer or a prompt of a crew with a remote role that was started from a session other than the selected one
 - **THEN** the edit is refused with "<role> was started from session <s>; edit from there or stop it first", unless the same machine (by its core's id, not by its name) is connected in the selected session and answers that the role is not running.
@@ -174,7 +182,7 @@ list leaves out, without an error, the terminals of a machine that does not answ
 
 #### Scenario: Another machine with the same name
 - **WHEN** the placement records the id of the machine's core and the connected machine of that name has another id
-- **THEN** the role is not taken as absent: nothing is started, replaced or edited, and the reason says to take the role off the machine and place it again if it no longer runs there.
+- **THEN** the role is not taken as absent: nothing is started, replaced or edited, and the reason says to place the role again, there or elsewhere, if it no longer runs there.
 
 #### Scenario: Another role of the crew on the machine
 - **WHEN** a placed role has no terminal on its machine and another role of the crew has a live one there

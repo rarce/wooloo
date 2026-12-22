@@ -243,6 +243,23 @@ extension CoreSessionBackend {
         }
     }
 
+    /// What the machine picker of the crew of `directory` offers. Core is asked for its machines, and no machine for anything.
+    func crewPlacements(root directory: String) async throws -> CrewPlacementFacts {
+        try checkLocalCrewTarget()
+        return try await BlockingWork.run { try self.crewPlacementsNow(root: directory) }
+    }
+
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    func crewPlacementsNow(root directory: String) throws -> CrewPlacementFacts {
+        let connection = try connectedCrewSession()
+        let root = try CrewManifest.mainRootBlocking(of: directory)
+        let (manifest, _) = try CrewPlanner.load(root: root)
+        let common = try CrewRoot.commonDirectory(of: root, git: CrewManifest.workspaceGit)
+        return CrewPlacementFacts(hosts: CrewHostsStore.load(path: CrewBoardPath.join(common, CrewHosts.file)),
+                                  machines: try? CrewMachines.list(on: connection, timeout: 3), writer: manifest.board.writer,
+                                  roles: manifest.roles.map(\.name), worktreeRoles: Set(manifest.roles.filter(\.worktree).map(\.name)))
+    }
+
     /// Puts `role` on a machine, or on this Mac when `place` is nil (`CrewPlacementChange.save`). `accepted` moves it although its machine did not answer.
     func placeCrewRole(_ role: String, from machine: String?, to place: CrewPlacementChange.Place?, accepted: CrewPlacementChange.Unanswered? = nil,
                        root directory: String, cancellation: ProcessCancellation? = nil) async throws -> CrewPlacementChange.Outcome {

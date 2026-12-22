@@ -187,7 +187,7 @@ enum CrewRemoteMessaging {
 
     // MARK: A placed role that its machine does not show
 
-    private static let placeAgain = ". If it no longer runs there, take the role off the machine and place it again"
+    private static func placeAgain(_ role: String) -> String { ". If it no longer runs there, place \(role) again, there or elsewhere" }
 
     /// What is known of a machine that did not say what runs on it, after its name. Never why it is not connected, which holds what `ssh`
     /// printed, and so what the machine's startup files say; its state is one of core's words, and any other is left out.
@@ -217,7 +217,7 @@ enum CrewRemoteMessaging {
         switch presence {
         case .absent: return "No live role on \(machine) (the crew places \(role) there)"
         case .unlisted: return "The crew places \(role) on \(machine), which has a terminal of this crew that this core did not list" + end
-        case .unknown(.anotherMachine): return "\(role) was started on another machine that was called \(machine)" + end + placeAgain
+        case .unknown(.anotherMachine): return "\(role) was started on another machine that was called \(machine)" + end + placeAgain(role)
         case .unknown(let doubt): return "The crew places \(role) on \(machine), \(clause(doubt))" + end
         }
     }
@@ -235,10 +235,10 @@ enum CrewRemoteMessaging {
             let another = doubt == .anotherMachine
             if asSender {
                 let place = another ? "\(role) was started on another machine that was called \(machine)" : "The crew places \(role) on \(machine), \(clause(doubt))"
-                return ("unreachable", place + ", so this terminal cannot be taken for it" + (another ? placeAgain : ""))
+                return ("unreachable", place + ", so this terminal cannot be taken for it" + (another ? placeAgain(role) : ""))
             }
             let place = another ? "it was started on another machine that was called \(machine)" : "the crew places it on \(machine), \(clause(doubt))"
-            return ("unreachable", "\(address) claims \(role) here, but \(place)" + end + (another ? placeAgain : ""))
+            return ("unreachable", "\(address) claims \(role) here, but \(place)" + end + (another ? placeAgain(role) : ""))
         }
     }
 }

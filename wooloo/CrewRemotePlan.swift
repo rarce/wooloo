@@ -159,7 +159,7 @@ enum CrewRemotePlan {
                 "\(machine) is not connected (\(state)\(why.map { ": \($0)" } ?? ""))"
             case .anotherMachine:
                 "\(role) was started on another machine that was called \(machine); its role is left as it is. If it no longer runs there, "
-                    + "take the role off the machine and place it again"
+                    + "place \(role) again, there or elsewhere"
             case .hubCoreUnnamed:
                 "the hub's herdr-core gave no id, so nothing would say that \(role) is its role on \(machine)"
             case .machineCoreUnnamed:

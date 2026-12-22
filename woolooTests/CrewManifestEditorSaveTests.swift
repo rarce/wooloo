@@ -463,7 +463,7 @@ final class CrewManifestEditorSaveTests: XCTestCase {
         let unlisted = "build-box has a terminal of this crew that this core did not list. Close it on build-box before changing the instructions, peers or board writer of fx-dev."
         let old = "build-box could not be checked: if fx-dev runs there, it keeps its old instructions until it is brought up again"
         let other = "fx-dev was started on another machine that was called build-box, which cannot be checked; if it no longer runs there, "
-            + "take the role off the machine and place it again"
+            + "place fx-dev again, there or elsewhere"
         let held = "fx-dev was started from session a; edit from there or stop it first"
         // Nil: the edit goes through with nothing to say.
         func expected(_ session: String?, _ core: String?, _ machine: Machine) -> (refused: Bool, text: String?) {

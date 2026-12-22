@@ -158,12 +158,12 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
   replace the `/` filters marked "declared machine" in §9's table (`CrewPlanLive`, `CrewPlanner:72`,
   `CrewMessaging:301/341`, `CrewSpaceView`, `cachedLiveCrewTerminals`) by the declared-machine rule, and leave
   the ones marked "stays local".
-- [ ] 5.3 Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
+- [x] 5.3 (PRs 2, 4 and 5; design.md "The picker": the setup assistant has none, the sheet that follows it does) Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
   machines, saving to the local state with the consent text. **Before it takes a role off a machine or moves it, it asks the
   old machine**: a role that still runs there refuses, and one that cannot be checked refuses or warns by the rules of T2
   (design.md). That save does not change the roster, so T1 would not ask; without this, a role that still runs there is
   resumed in its new place with no warning (design.md, "What a machine's row counts for", the accepted limit).
-- [ ] 5.8 (from 4.2) While a save asks the machines, up to 13 s, the sheet says so ("Checking build-box…"). On a Mac, by hand: the warning after a save shows, wraps at the
+- [x] 5.8 (PR 5; its look is in the list for a Mac) (from 4.2) While a save asks the machines, up to 13 s, the sheet says so ("Checking build-box…"). On a Mac, by hand: the warning after a save shows, wraps at the
   sheet's smallest width, is not taken for "not saved", and goes away with the next action.
 
 - [ ] 5.7 **Restarting a remote role (#504, `CrewLauncherRestart`) is out of scope until phase 5.** Today it fails safe: the restart reads
@@ -171,7 +171,7 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
   typed into it; `CrewPlan.restricted(to:)` drops `.createRemoteTab` for the same reason. Applying a Claude Code update to a role on a machine
   is the roster's remote badge (5.2) plus a restart that reads `machine/tN`; until then the role is relaunched by Bring Up as any stopped role.
 
-- [ ] 5.5 (the Revoke sheet's part is done, PR 4: `CrewRevokeWords.removing`; the picker's comes with PR 5) Remove Machine: the confirmation says that removing a machine **suspends** its access to the hub's terminal,
+- [x] 5.5 (`CrewRevokeWords.removing`, in the Revoke sheet, PR 4, and in the picker, PR 5) Remove Machine: the confirmation says that removing a machine **suspends** its access to the hub's terminal,
   that adding it again restores it with no new launch, and that the only revocation is replacing the hub's terminal
   (Revoke, task 2.2), not restarting it.
 
