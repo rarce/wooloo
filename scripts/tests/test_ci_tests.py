@@ -81,15 +81,20 @@ class ListTests(unittest.TestCase):
 
 class FailureTests(unittest.TestCase):
     def test_each_failure_is_one_annotation_with_its_place(self):
-        summary = json.dumps({"result": "Failed", "testFailures": [
-            {"testIdentifierString": "A/testOne()", "testName": "testOne()", "failureText": "A.swift:19: 1% off\nmore"},
-            {"testName": "testTwo()", "failureText": "Crash"}]})
+        def failed(name, *messages):
+            return {"nodeType": "Test Case", "nodeIdentifier": name, "result": "Failed",
+                    "children": [{"nodeType": "Failure Message", "name": message} for message in messages]}
+        summary = json.dumps({"testNodes": [{"nodeType": "Test Plan", "children": [{"nodeType": "Test Suite", "children": [
+            failed("A/testOne()", "A.swift:19: 1% off\nmore", "A.swift:20: again"),
+            {"nodeType": "Test Case", "nodeIdentifier": "A/testFine()", "result": "Passed"},
+            failed("B/testTwo()", "Crash")]}]}]})
         with patch.object(sys, "stdin", io.StringIO(summary)), contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(tests.main(["failures"]), 0)
         self.assertEqual(output.getvalue().splitlines(), [
-            "::error::A/testOne(): A.swift:19: 1%25 off%0Amore", "::error::testTwo(): Crash"])
+            "::error::A/testOne(): A.swift:19: 1%25 off%0Amore", "::error::A/testOne(): A.swift:20: again",
+            "::error::B/testTwo(): Crash"])
 
-    def test_a_summary_it_cannot_read_is_reported(self):
+    def test_results_it_cannot_read_is_reported(self):
         with patch.object(sys, "stdin", io.StringIO("")), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(tests.main(["failures"]), 1)
 

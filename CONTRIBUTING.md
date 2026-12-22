@@ -38,7 +38,7 @@ Run the unit tests by replacing `build` with `test` in the command above. Add `-
 
 | When | What | Workflow |
 |---|---|---|
-| Pull request, push to `main` | The quick check: the plain build, the strict-concurrency build with its audit, what `wooloo-crew` links, and every unit test that is not slow | `ci.yml`, required check `Build and test` |
+| Pull request, push to `main` | The quick check: a plain build (whole-module, to save time), the strict-concurrency build with its audit, what `wooloo-crew` links, and every unit test that is not slow | `ci.yml`, required check `Build and test` |
 | Pull request that changes only documentation | Nothing on macOS | `ci.yml`, same check |
 | Release tag, or by hand on any branch | The full verification: all the unit tests, both builds, the audit and both `wooloo-crew` checks | `full.yml`, check `Full verification` |
 
@@ -49,9 +49,9 @@ documentation-only pushes: it may have cancelled the run of the push before it. 
 check rejects failed or cancelled jobs and unexpected skips.
 
 **A green pull request has not run the slow tests.** They are the ones named `slow` in
-`scripts/ci-quick-tests.txt`: mostly crew launching and messaging, files over SSH, and Git staging
-and restoring. Before merging a change to one of those areas, run the full verification on its
-branch (the branch must contain `full.yml`), and read its result there; it is a separate check
+`scripts/ci-quick-tests.txt`: about one in twenty, mostly crew launching and messaging, files
+over SSH, and Git. Before merging a change to one of those areas, run the full verification on
+its branch (the branch must contain `full.yml`), and read its result there; it is a separate check
 that neither replaces nor blocks `Build and test`:
 
 ```sh
@@ -62,7 +62,8 @@ A new or renamed test runs in the quick check until it is listed as slow. The Py
 when the list names a test that no longer exists: rename or delete its line. To measure the tests
 again, download the `wooloo-full-test-log` artifact of two or three full runs and run
 `python3 scripts/ci_tests.py update --cut SECONDS LOG...`. The list also names the classes that the
-strict job runs, so that the two macOS jobs share the tests.
+strict job runs; the plain one compiles faster and runs the rest. When a test fails, its file, line
+and message are printed at the end of the job's `Test` step.
 
 For CI tooling changes, run `python3 -m unittest discover -s scripts/tests -v` and
 `actionlint` when available, and run `full.yml` by hand on the branch when it or what it uses

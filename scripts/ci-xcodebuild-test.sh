@@ -9,11 +9,11 @@ job="${1:-}"
 case "$job" in
     # Compiling each module whole, still unoptimized, takes about half the time on a clean runner, with the same
     # diagnostics. That is the time most of the tests fit in.
-    plain) workers=3 settings=(COMPILER_INDEX_STORE_ENABLE=NO SWIFT_COMPILATION_MODE=wholemodule SWIFT_OPTIMIZATION_LEVEL=-Onone) ;;
+    plain) settings=(COMPILER_INDEX_STORE_ENABLE=NO SWIFT_COMPILATION_MODE=wholemodule SWIFT_OPTIMIZATION_LEVEL=-Onone) ;;
     # Not whole-module: the audit reads a compile record for each file, and only the default mode writes them.
-    strict) workers=3 settings=(COMPILER_INDEX_STORE_ENABLE=NO SWIFT_STRICT_CONCURRENCY=complete) ;;
+    strict) settings=(COMPILER_INDEX_STORE_ENABLE=NO SWIFT_STRICT_CONCURRENCY=complete) ;;
     # What a release rests on: built as people build it, with no shortcut.
-    full) workers=2 settings=(SWIFT_STRICT_CONCURRENCY=complete) ;;
+    full) settings=(SWIFT_STRICT_CONCURRENCY=complete) ;;
     *) echo "Usage: $0 plain|strict|full" >&2; exit 2 ;;
 esac
 # Assigned first: a failure inside a process substitution would go unnoticed and run every test.
@@ -21,6 +21,7 @@ selection=$(python3 scripts/ci_tests.py arguments "$job")
 tests=()
 while IFS= read -r argument; do tests+=("$argument"); done <<<"$selection"
 
+# Two workers on the runner's three cores: with three, a test that waits for a busy app ran out of its time.
 mkdir -p build
 status=0
 xcodebuild test \
@@ -29,7 +30,7 @@ xcodebuild test \
     -disableAutomaticPackageResolution -skipPackageUpdates -showBuildTimingSummary \
     "${tests[@]}" \
     -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
-    -parallel-testing-enabled YES -parallel-testing-worker-count "$workers" \
+    -parallel-testing-enabled YES -parallel-testing-worker-count 2 \
     -resultBundlePath build/wooloo.xcresult \
     "${settings[@]}" \
     CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= \
@@ -37,6 +38,6 @@ xcodebuild test \
 
 # With parallel testing the log only names the failed tests: say where and why, which is in the result bundle.
 if [ "$status" -ne 0 ] && [ -d build/wooloo.xcresult ]; then
-    xcrun xcresulttool get test-results summary --path build/wooloo.xcresult | python3 scripts/ci_tests.py failures || true
+    xcrun xcresulttool get test-results tests --path build/wooloo.xcresult | python3 scripts/ci_tests.py failures || true
 fi
 exit "$status"

@@ -100,11 +100,21 @@ def render(cut, strict, slow):
     return "\n".join(lines) + "\n"
 
 
-def failures(summary):
-    """One line for each failure of `xcresulttool get test-results summary`, with its file and line."""
-    found = json.loads(summary).get("testFailures", [])
-    return [f"{item.get('testIdentifierString') or item.get('testName', '?')}: {item.get('failureText', '')}"
-            for item in found]
+def failures(results):
+    """One line for each failure in `xcresulttool get test-results tests`: the test, then file, line and message."""
+    found = []
+
+    def walk(node, test):
+        if node.get("nodeType") == "Test Case":
+            test = node.get("nodeIdentifier") or node.get("name", "?")
+        if node.get("nodeType") == "Failure Message":
+            found.append(f"{test}: {node.get('name', '')}")
+        for child in node.get("children", []):
+            walk(child, test)
+
+    for node in json.loads(results).get("testNodes", []):
+        walk(node, "?")
+    return found
 
 
 def main(argv=None):
@@ -112,11 +122,11 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("arguments", help="print one job's xcodebuild arguments").add_argument(
         "job", choices=("plain", "strict", "full"))
-    commands.add_parser("failures", help="read a result bundle's summary and print why each test failed")
+    commands.add_parser("failures", help="read a result bundle's tests and print where and why each failed")
     update = commands.add_parser("update", help="rewrite the list from the logs of full runs")
     update.add_argument("logs", type=Path, nargs="+")
     update.add_argument("--cut", type=float, required=True, help="seconds from which a test is slow")
-    update.add_argument("--share", type=float, default=0.12, help="part of the time given to the strict job")
+    update.add_argument("--share", type=float, default=0.15, help="part of the time given to the strict job")
     args = parser.parse_args(argv)
     try:
         if args.command == "arguments":
