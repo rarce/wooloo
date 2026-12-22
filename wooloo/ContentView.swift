@@ -883,7 +883,7 @@ private struct DestinationContentView: View {
                             editing: crewSpace != nil, showsBoardTab: showsCrewBoardTab,
                             boardModel: crewBoard, start: crewStart, restart: crewRestart,
                             restartRoles: { roles in if let space = selectedCrew { restartCrewRoles(space, roles: roles) } },
-                            revoke: { revokeSpace = $0 }, lostSpace: lostCrew,
+                            revoke: { revokeSpace = $0 }, lostSpace: lostCrew, revoking: revokeSpace != nil,
                             manage: openCrew, focus: focusPane,
                             board: {
                                 if crewBoardActive { agentsTab = .board } else { boardSpace = selectedCrew }

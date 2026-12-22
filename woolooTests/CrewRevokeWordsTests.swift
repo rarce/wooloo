@@ -12,12 +12,21 @@ final class CrewRevokeWordsTests: XCTestCase {
     }
 
     func testItIsOfferedWheneverAMachineMayHaveAccess() throws {
-        let none = CrewHosts()
-        XCTAssertFalse(CrewRevokeWords.offers(hosts: none, marked: false, listed: true, noted: false))
-        XCTAssertTrue(CrewRevokeWords.offers(hosts: none, marked: true, listed: true, noted: false), "the last role was taken off its machine")
-        XCTAssertFalse(CrewRevokeWords.offers(hosts: none, marked: false, listed: true, noted: true), "the list says it, not the note")
-        XCTAssertTrue(CrewRevokeWords.offers(hosts: none, marked: false, listed: false, noted: true))
-        XCTAssertTrue(CrewRevokeWords.offers(hosts: nil, marked: false, listed: true, noted: false), "a file that can't be read may place one")
+        var asked = 0
+        func offers(_ hosts: CrewHostsFile.Loaded, marked: Bool = false, noted: Bool = false, listed: Bool? = false) -> Bool {
+            CrewRevokeWords.offers(hosts: hosts, marked: marked, noted: noted) { asked += 1; return listed }
+        }
+        let placed = try CrewHosts().placing(role: "dev", on: "box", root: "/srv/x")
+        XCTAssertFalse(offers(.missing), "a crew of this Mac only")
+        XCTAssertFalse(offers(.hosts(CrewHosts())))
+        XCTAssertTrue(offers(.hosts(placed)))
+        XCTAssertTrue(offers(.unreadable), "it may place a role")
+        XCTAssertTrue(offers(.missing, marked: true), "the last role was taken off its machine")
+        XCTAssertEqual(asked, 0, "core is not asked about any of them")
+        XCTAssertTrue(offers(.missing, noted: true, listed: nil), "the list can't be read")
+        XCTAssertTrue(offers(.missing, noted: true, listed: true), "an ended hub whose record is still there")
+        XCTAssertFalse(offers(.missing, noted: true, listed: false), "the list says it, not the note")
+        XCTAssertEqual(asked, 3)
     }
 
     func testItSaysWhatEnds() {

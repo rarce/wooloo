@@ -156,20 +156,28 @@ extension CoreSessionBackend {
         return (try connect(), true)
     }
 
-    /// Whether the crew of `directory` may give a machine access, from core's list and this Mac's files. It opens no connection and asks no machine.
-    func crewGivesAccess(root directory: String, runtimeRoot: URL = HerdrRuntimePaths.supportRoot) async throws -> Bool {
+    /// Whether the crew of `directory` may give a machine access. The roster asks it for every crew, most of which have no role on a machine: for
+    /// those it looks for two files of this Mac and at the terminals the app already knows, starts no process and makes no call to core. `crew` is
+    /// what the roster knows it by, for a repository whose folder these files don't tell.
+    func crewGivesAccess(root directory: String, crew known: String? = nil, runtimeRoot: URL = HerdrRuntimePaths.supportRoot) async throws -> Bool {
         try checkLocalCrewTarget()
-        return try await BlockingWork.run {
-            let root = try CrewManifest.mainRootBlocking(of: directory)
-            let crew = CrewRoot.crewID(root: root), hosts = try? CrewHostsStore.readable(root: root, host: .live)
+        return try await BlockingWork.run { self.crewGivesAccessNow(root: directory, crew: known, runtimeRoot: runtimeRoot) }
+    }
+
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    func crewGivesAccessNow(root directory: String, crew known: String?, runtimeRoot: URL) -> Bool {
+        let checkout = CrewPlanner.mainCheckout(of: directory)
+        guard let crew = checkout.map({ CrewRoot.crewID(root: $0) }) ?? known else { return false }
+        return CrewRevokeWords.offers(
+            hosts: checkout.map { CrewHostsStore.load(path: $0 + "/.git/" + CrewHosts.file) } ?? .missing,
+            marked: cachedLiveCrewTerminals(crew: crew).contains { $0.labels[CrewRemoteHub.markLabel] != nil },
+            noted: CrewHubNotes.files(in: CrewHubNotes.directory(in: runtimeRoot)).isNoted(crew),
             // Ended ones too: a machine reads a hub's record until it is removed.
-            let terminals = try? CrewPlanTerminal.known(on: self.connectedCrewSession())
-            let marked = terminals?.contains {
-                !$0.address.contains("/") && $0.labels["crew.project"] == crew && $0.labels[CrewRemoteHub.markLabel] != nil
-            } ?? false
-            return CrewRevokeWords.offers(hosts: hosts, marked: marked, listed: terminals != nil,
-                                          noted: CrewHubNotes.files(in: CrewHubNotes.directory(in: runtimeRoot)).isNoted(crew))
-        }
+            listed: {
+                try? CrewPlanTerminal.known(on: self.connectedCrewSession()).contains {
+                    !$0.address.contains("/") && $0.labels["crew.project"] == crew && $0.labels[CrewRemoteHub.markLabel] != nil
+                }
+            })
     }
 
     /// What a Revoke would do. `asksMachines` false says only what it ends, which this Mac's core tells at once; true adds what the crew does

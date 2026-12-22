@@ -607,7 +607,9 @@ of a plan that the person sees and starts. `CrewRestart.swift` is not touched.
   person confirm it, and fill in `expected` when the plan arrives. The offer that a plan carries (`CrewReply.revoke`) has the confirmation of `ends`.
 
   **The button (phase 5, PR 4).** *Revoke Machine Access…* in the "⋯" menu of the Crew tab, and a link where there is no menu: the crew's file is gone or cannot be read, or the connection was lost, all of which can be caused by typing in the hub.
-  It does not depend on a plan: `crewGivesAccess` reads the hosts file and core's list every 15 s, opens no connection and asks no machine. The sheet shows `ends` at once and can be confirmed then; `expected` is nil until the machines answer. The click carries the
+  It does not depend on a plan. `crewGivesAccess` tells whether to offer it, when the roster opens, when the crew's files or the sheets change, and each time the roster has listed the crew's terminals (every 5 s, while it is shown). **For a crew that never had a role on a
+  machine it costs two file lookups:** the hosts file, found from the repository's own files without Git, and the note below. It starts no process, makes no call to core and asks no machine; the hub's mark comes from the terminals the app already knows. Only a crew
+  with a noted hub and no placed role makes it ask core for the list, with the ended terminals: one whose last role was taken off its machine. The sheet shows `ends` at once and can be confirmed then; `expected` is nil until the machines answer. The click carries the
   `ends` that the button was drawn with, so an answer that arrives under the pointer is not confirmed by it. Return does not confirm. *Start the crew again afterwards* is on.
 
   **The note.** When a start has marked a hub it keeps its address and `created_ms` in `<Application Support>/wooloo/runtime/crew/hubs/<crew>-<core>.json` (0600), outside the repository and by core, since another core's `t1` is another terminal. It counts only when the

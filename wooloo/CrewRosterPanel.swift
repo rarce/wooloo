@@ -14,6 +14,8 @@ struct CrewRosterPanel: View {
     var revoke: (CrewSpace) -> Void = { _ in }
     /// The crew that was here before the connection was lost: its machines' access can still be ended.
     var lostSpace: CrewSpace?
+    /// The Revoke sheet is open: when it closes, what gives access may have changed.
+    var revoking = false
     let manage: (Bool, String?) -> Void
     let focus: (String) -> Bool
     /// Opens the crew board (switches to inline Board tab when active, or opens the sheet).
@@ -149,15 +151,9 @@ struct CrewRosterPanel: View {
                     .help("End what machines can reach in \(target.label).")
             }
         }
-        .task(id: [retry, boardModel.manifestVersion, editing ? 1 : 0, terminals.contains { $0.labels[CrewRemoteHub.markLabel] != nil } ? 1 : 0]) {
-            // On its own, so that a crew that can't be read is asked about too. Another app or `git pull` changes the files.
-            guard let target = space ?? lostSpace else { return }
-            while !Task.isCancelled {
-                let gives = await target.givesAccess()
-                guard !Task.isCancelled else { return }
-                if givesAccess != gives { givesAccess = gives }
-                do { try await Task.sleep(for: .seconds(15)) } catch { return }
-            }
+        .task(id: [retry, boardModel.manifestVersion, editing ? 1 : 0, revoking ? 1 : 0]) {
+            // Once, also for a crew that can't be read. The loop below asks again each time it has listed the crew's terminals.
+            await lookForAccess()
         }
         .alert("Terminal unavailable", isPresented: Binding(get: { missingTerminal != nil }, set: { if !$0 { missingTerminal = nil } })) {
             Button("OK") { missingTerminal = nil }
@@ -189,6 +185,7 @@ struct CrewRosterPanel: View {
                         terminals = []
                         problem = error.localizedDescription
                     }
+                    await lookForAccess()
                     try await Task.sleep(for: .seconds(5))
                 }
             } catch {
@@ -198,6 +195,13 @@ struct CrewRosterPanel: View {
                 problem = error.localizedDescription
             }
         }
+    }
+
+    /// Files of this Mac and terminals the app already knows (`crewGivesAccess`).
+    private func lookForAccess() async {
+        guard let target = space ?? lostSpace else { return }
+        let gives = await target.givesAccess(crew: manifest?.crew)
+        if !Task.isCancelled, givesAccess != gives { givesAccess = gives }
     }
 
     /// The start under way: what it is starting, how many roles are up, and a way to stop it.

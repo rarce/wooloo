@@ -105,14 +105,20 @@ final class CrewRevokeModel: ObservableObject {
 /// Revoke Machine Access: what it ends, what the crew does afterwards, and what came of it.
 struct CrewRevokeSheet: View {
     let space: CrewSpace
-    @StateObject private var model = CrewRevokeModel()
+    @StateObject private var model: CrewRevokeModel
+    private let work: CrewRevokeModel.Work
     @Environment(\.dismiss) private var dismiss
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
 
-    private var work: CrewRevokeModel.Work {
-        let space = space
-        return .init(
+    private let minimumSize = CGSize(width: 440, height: 340)
+    private let idealSize = CGSize(width: 560, height: 460)
+
+    /// `model` and `work` are replaced in tests.
+    init(space: CrewSpace, model: @autoclosure @escaping @MainActor () -> CrewRevokeModel = CrewRevokeModel(), work: CrewRevokeModel.Work? = nil) {
+        self.space = space
+        _model = StateObject(wrappedValue: model())
+        self.work = work ?? .init(
             look: { try await space.backend.crewRevocation(root: space.root, space: space.id, asksMachines: $0) },
             revoke: { confirmed, expected, startsAgain, cancellation, progress in
                 try await space.backend.revokeCrewAccess(root: space.root, space: space.id, confirmed: confirmed, expected: expected,
@@ -125,7 +131,7 @@ struct CrewRevokeSheet: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(CrewRevokeWords.title).font(.system(size: typography.title, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
-                Text(space.label).foregroundStyle(theme.subtext)
+                Text(space.label).foregroundStyle(theme.subtext).lineLimit(2).truncationMode(.middle)
             }
             ScrollView {
                 content.frame(maxWidth: .infinity, alignment: .leading)
@@ -135,9 +141,13 @@ struct CrewRevokeSheet: View {
         }
         .font(.system(size: typography.body))
         .padding(20)
-        .frame(width: 560, height: 440)
+        .frame(minWidth: minimumSize.width, idealWidth: idealSize.width, maxWidth: .infinity,
+               minHeight: minimumSize.height, idealHeight: idealSize.height, maxHeight: .infinity)
+        .background(theme.contentBackground)
+        .background(ResizableSheet(minimumSize: minimumSize, initialSize: idealSize))
+        .preferredColorScheme(theme.colorScheme)
         .interactiveDismissDisabled(model.isRunning)
-        .task { await model.look(work) }
+        .task { if model.phase == .looking { await model.look(work) } }
     }
 
     @ViewBuilder

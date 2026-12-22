@@ -20,7 +20,7 @@ struct CrewSpace: Identifiable {
     }
 
     /// Whether the crew may give a machine access, so that Revoke is offered: false when its checkout can't be found.
-    func givesAccess() async -> Bool { (try? await backend.crewGivesAccess(root: root)) ?? false }
+    func givesAccess(crew: String?) async -> Bool { (try? await backend.crewGivesAccess(root: root, crew: crew)) ?? false }
 
     func read(_ operation: CrewOperation) async throws -> CrewReply {
         try await backend.crew(operation, root: root, space: id)

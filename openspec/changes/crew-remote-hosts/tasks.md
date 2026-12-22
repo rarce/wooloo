@@ -135,20 +135,21 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
 | 2 | Placing, moving and taking off a role: the model, no UI | 5.3 | 4.1g |
 | 3 | The board reads a role's memory on its machine | 5.1 | |
 | 4 | The Revoke button, and the consent when a crew starts | 5.3, 5.5 | 4.1g |
-| 5 | The machine picker | 5.3, 5.8 | 1, 2, 4, and the Mac checks |
+| 5 | The machine picker | 5.3, 5.8 | 1, 2, 4 |
 | 6 | Restarting a role on a machine | 5.7 | 1 |
 
 **Decided:**
 - *The Revoke button does not depend on a plan.* It is offered when the hosts file places a role or the hub is marked. A start notes the hub's address and `created_ms` in Application Support, by crew and core; that note is used **only when core's list can't be read**, never against what the list says. Without a note, or with a wrong one, the text gives the `hc` commands. `CrewLauncher.revoke` gets a `reconnect` closure.
-- *PR 4 has that* (`CrewHubNotes`, `CrewRevokeModel`, `CrewRevokeSheet`, `CrewRevokeWords`, `CoreSessionBackend.crewGivesAccess`/`crewRevocation`/`revokeCrewAccess`), and the consent in the Crew sheet: each machine's text and one tick, without which Start is off. Not tested: the sheets on a Mac, by hand (they compile and their models are tested).
+- *PR 4 has that* (`CrewHubNotes`, `CrewRevokeModel`, `CrewRevokeSheet`, `CrewRevokeWords`, `CoreSessionBackend.crewGivesAccess`/`crewRevocation`/`revokeCrewAccess`), and the consent in the Crew sheet: each machine's text and one tick, without which Start is off. `ViewSnapshotTests` draws both sheets in each state and attaches the pictures (`testRevokeSheetStates`, `testCrewMachineConsent`); it compares nothing. What is left for a Mac is in the PR.
 - *A move asks the old machine first (T2) and starts a new conversation with a new id*, and says so before saving, since the transcript stays on the old machine. It also says that the old machine keeps its access until a Revoke.
 - *The old machine doesn't answer, and this session started the role there* (decided by the user, 2026-12-22): nothing is moved yet, and the person sees **Try Again**, **Cancel** and **Move Anyway…**. Moving anyway starts the role on the other machine with a new conversation and a new id. Before confirming, the text says the risk that the user accepted: if the old machine comes back, two copies of the role may be working until one is closed. The rules are in T2 (design.md).
 - *Two cases read into that decision by wooloo-lead, which the user can change:* taking a role off to run on this Mac gives the same three choices and the same text; and another machine that answers to the old one's name counts as "doesn't answer", with a sentence of its own, and nothing it says counts as an answer about the old one. T2's advice to take the role off and place it again led nowhere, and is corrected.
 - *The warning of two copies is a condition of Move Anyway.* It shows while the new copy runs too, in the plan (PR 2) and in the roster (PR 1), and says how to end the old copy; it stops nothing. When the old machine is no longer in core's list nobody can see the copy, so the text before the confirmation does not promise a warning then.
 - *PR 2 has all of that in the model* (`CrewPlacementChange`, `CoreSessionBackend.placeCrewRole`); the roster's part is PR 1's, and the sheet PR 5's. Tests: the old machine back before the new copy starts, and while it runs; the old machine no longer in the list; the name of another machine, whatever it answers; and a start after the move that does not resume the recorded conversation, also when the app died between the save and the start.
 - *5.5 is only the text*, in the picker and in the Revoke sheet: wooloo has no screen that removes a machine from core.
+- *The checks on a Mac are done together, at the end* (the user, 2026-12-22). No PR of this phase waits for one, the picker included. Each PR lists its own under "To check on a Mac"; the last PR gathers them in `docs/crew-remote-mac-check.md`, for one build and one test session. Roles on other machines are not announced, nor released as ready, before the user has run that list.
 - *The first release does not wait for PR 3:* until then the board says that it can't read that role's memory yet.
-- *Before PR 5:* `CrewMachines.inputLine` tells a failed process list from an empty one, and the checks of `docs/crew-remote-mac-check.md` have passed on a Mac.
+- *Before PR 5:* `CrewMachines.inputLine` tells a failed process list from an empty one (#569).
 - *The board's reads* (tried on 0.1.23): `file.read` with a hung machine takes 30 s to fail, so it needs a short limit and its own connection.
 
 - [ ] 5.1 Read a remote role's memory with `file.read on:<machine>`; mark machine and read time; show the last

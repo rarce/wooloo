@@ -11,11 +11,15 @@ enum CrewRevokeWords {
     static let removing = "Removing a machine from herdr-core is not the same: it only suspends its access, and adding the machine again gives it back, with no new start. "
         + "Restarting Claude in the lead's terminal takes nothing away either."
 
-    /// Whether the crew may give a machine access: a role is placed on one, a terminal carries the hub's mark, or, when core's list can't be read,
-    /// a start noted a hub. `hosts` is nil for a file that can't be read, which may place one.
-    static func offers(hosts: CrewHosts?, marked: Bool, listed: Bool, noted: Bool) -> Bool {
-        guard let hosts else { return true }
-        return !hosts.isEmpty || marked || (!listed && noted)
+    /// Whether the crew may give a machine access: a role is placed on one (a hosts file that can't be read may do so), or a terminal carries the
+    /// hub's mark. `marked` is what the app already knows. `listed` asks core for all of them, with the ended ones, and is nil when it can't be read:
+    /// it is asked only for a crew that a start noted a hub of, so never for one that had no role on a machine.
+    static func offers(hosts: CrewHostsFile.Loaded, marked: Bool, noted: Bool, listed: () -> Bool?) -> Bool {
+        switch hosts {
+        case .unreadable: return true
+        case .hosts(let hosts) where !hosts.isEmpty: return true
+        case .hosts, .missing: return marked || (noted && listed() ?? true)
+        }
     }
 
     /// What ends, in the words the person confirms.

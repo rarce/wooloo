@@ -571,13 +571,12 @@ final class CrewNativeTests: XCTestCase {
 
     func testRevokeIsOfferedFromTheFilesTheListAndTheNote() async throws {
         func offered() async throws -> Bool { try await backend.crewGivesAccess(root: repo, runtimeRoot: runtime) }
+        func calls() -> Int { core.lock.withLock { core.calls.count } }
         var gives = try await offered()
         XCTAssertFalse(gives, "a crew of this Mac only")
-        XCTAssertEqual(core.lock.withLock { core.calls.count }, 0, "it opens no connection")
-
         try place(CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/x"))
         gives = try await offered()
-        XCTAssertTrue(gives, "with no connection either")
+        XCTAssertTrue(gives)
         try write("{", to: repo + "/.git/" + CrewHosts.file)
         gives = try await offered()
         XCTAssertTrue(gives, "it may place a role")
@@ -585,16 +584,36 @@ final class CrewNativeTests: XCTestCase {
         gives = try await offered()
         XCTAssertFalse(gives)
 
-        // The note counts while there is no list.
+        // With a connection a crew of this Mac only still costs core nothing.
+        _ = try backend.connection()
+        let before = calls()
+        gives = try await offered()
+        XCTAssertFalse(gives)
+        XCTAssertEqual(calls(), before)
+
+        // A crew that had a hub: the list is what core has, with the ended ones, and without it the note counts.
         try CrewHubNotes.files(in: CrewHubNotes.directory(in: runtime)).record(.init(address: "t1", createdMs: nil, role: "fx-lead"), CrewRoot.crewID(root: repo), "core-1")
         gives = try await offered()
-        XCTAssertTrue(gives)
-        _ = try backend.connection()
-        gives = try await offered()
-        XCTAssertFalse(gives, "the list is what core has")
+        XCTAssertFalse(gives)
         core.lock.withLock { core.terminals.append(hub()) }
         gives = try await offered()
         XCTAssertTrue(gives, "the last role was taken off its machine, which still reaches the hub")
+        core.lock.withLock { core.terminals.removeAll { $0.address == "t1" } }
+        backend.disconnect()
+        gives = try await offered()
+        XCTAssertTrue(gives)
+    }
+
+    /// The roster asks this of every crew, so it runs no Git: a worktree's checkout is found from its files.
+    func testLookingForARevokeRunsNoProcess() throws {
+        try sandbox.sh("cd repo && git worktree add -q ../wt -b other")
+        try place(CrewHosts().placing(role: "fx-dev", on: "build-box", root: "/home/ci/x"))
+        let (gives, processes) = WorkspaceProcessLog.collect {
+            [repo, sandbox.path("wt"), "/private/tmp"].map { backend.crewGivesAccessNow(root: $0, crew: nil, runtimeRoot: runtime) }
+        }
+        XCTAssertEqual(gives, [true, true, false], "the last is no repository")
+        XCTAssertEqual(processes.map(\.label), [])
+        XCTAssertEqual(core.lock.withLock { core.calls.count }, 0)
     }
 
     func testARevokeOpensAConnectionWhenThereIsNoneAndLeavesTheCrewStoppedWhenAsked() async throws {
