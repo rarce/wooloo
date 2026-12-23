@@ -18,7 +18,7 @@ struct EditorNotesPopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(EditorNotesPopoverText.heading(count: notes.notes.count)).font(.system(size: typography.emphasis, weight: .semibold))
-            Text(ReviewNoteTargets.line(for: session.noteTarget)).foregroundStyle(.secondary)
+            Text(ReviewNoteTargets.line(for: session.noteTarget)).foregroundStyle(.secondary).help(session.noteTarget?.name ?? "")
                 .accessibilityIdentifier("editor-notes-target")
             if hasUnsavedEdits {
                 Text(EditorNotesPopoverText.unsavedRemark).font(.system(size: typography.secondary)).foregroundStyle(.secondary)
@@ -48,7 +48,7 @@ struct EditorNotesPopover: View {
 
     private var buttons: some View {
         HStack {
-            Button(EditorNotesPopoverText.sendTitle(targetName: session.noteTarget?.name)) {
+            Button(EditorNotesPopoverText.sendTitle(targetName: session.noteTarget?.shortName)) {
                 Task { await session.sendNotes() }
             }
             .disabled(notes.notes.isEmpty || busy || session.noteTarget == nil)

@@ -244,7 +244,7 @@ extension ReviewSession {
         let shown = noteTarget?.paneID
         await refreshNoteTarget()
         guard noteTarget?.paneID == shown else {
-            noteStatus = noteTarget.map { "The target changed to \($0.name); press Send again" }
+            noteStatus = noteTarget.map { "The target changed to \($0.shortName); press Send again" }
                 ?? "The agent is gone: there is no one to send to. Use Copy."
             return
         }
@@ -257,8 +257,10 @@ extension ReviewSession {
         let resolutions = await resolveForSend(batch)
         let reading = await noteContext.read()
         let message = ReviewNoteFormat.message(for: batch, worktree: reading.label, resolutions: resolutions)
-        let outcome = await noteContext.deliver(message, paneID)
+        var outcome = await noteContext.deliver(message, paneID)
         if case .pasted = outcome {
+            // Said with the name the button had.
+            if let target = noteTarget { outcome = .pasted(agent: target.shortName) }
             notes.finishSend(pasted: true)
             chosenPane = nil
         } else {
@@ -392,14 +394,15 @@ struct ReviewNoteTray: View {
 
     @ViewBuilder private var targetLine: some View {
         HStack(spacing: 6) {
-            Text(targetText).foregroundStyle(.secondary).lineLimit(1)
+            Text(targetText).foregroundStyle(.secondary).lineLimit(1).help(session.noteTarget?.name ?? "")
             Menu {
                 Button("Default") { session.chosenPane = nil; Task { await session.refreshNoteTarget(full: false) } }
                 ForEach(session.noteCandidates, id: \.paneID) { candidate in
-                    Button(candidate.name + (candidate.isBlocked ? " (waiting for an answer)" : "")) {
+                    Button(candidate.shortName + (candidate.isBlocked ? " (waiting for an answer)" : "")) {
                         session.chosenPane = candidate.paneID
                         Task { await session.refreshNoteTarget(full: false) }
                     }
+                    .help(candidate.name)
                 }
             } label: { Image(systemName: "person.crop.circle.badge.questionmark") }
                 .menuStyle(.borderlessButton).fixedSize().help("Send to Another Agent")
@@ -412,8 +415,9 @@ struct ReviewNoteTray: View {
 
     private var buttons: some View {
         HStack {
-            Button("Send\(session.noteTarget.map { " to \($0.name)" } ?? "")") { Task { await session.sendNotes(ids: chosen) } }
+            Button("Send\(session.noteTarget.map { " to \($0.shortName)" } ?? "")") { Task { await session.sendNotes(ids: chosen) } }
                 .keyboardShortcut(.return, modifiers: .command)
+                .help(session.noteTarget?.name ?? "")
                 .disabled(notes.notes.isEmpty || busy || session.noteTarget == nil)
                 .accessibilityIdentifier("review-notes-send")
             Button("Copy") { Task { await session.copyNotes(ids: chosen) } }

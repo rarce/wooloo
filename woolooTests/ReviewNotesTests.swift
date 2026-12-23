@@ -656,13 +656,16 @@ final class ReviewNoteTargetTests: XCTestCase {
         var agent: String? = "claude"
         var status = "idle"
         var space = "w1"
+        /// The tab in `w1`, by its label.
+        var tab = "t"
     }
 
     private func snapshot(_ panes: [Pane]) throws -> HerdrSnapshot {
         let object: [String: Any] = [
             "workspaces": [["workspace_id": "w1", "label": "one"], ["workspace_id": "w2", "label": "two"]],
-            "tabs": [["tab_id": "t1", "workspace_id": "w1", "label": "t"], ["tab_id": "t2", "workspace_id": "w2", "label": "t"]],
-            "panes": panes.map { ["pane_id": $0.id, "workspace_id": $0.space, "tab_id": $0.space == "w1" ? "t1" : "t2", "cwd": $0.cwd, "agent_status": $0.status] },
+            "tabs": Set(panes.map(\.tab)).map { ["tab_id": "t1-\($0)", "workspace_id": "w1", "label": $0] }
+                + [["tab_id": "t2", "workspace_id": "w2", "label": "t"]],
+            "panes": panes.map { ["pane_id": $0.id, "workspace_id": $0.space, "tab_id": $0.space == "w1" ? "t1-\($0.tab)" : "t2", "cwd": $0.cwd, "agent_status": $0.status] },
             "agents": panes.compactMap { pane in
                 pane.agent.map { ["pane_id": pane.id, "workspace_id": pane.space, "agent": $0, "name": $0, "agent_status": pane.status] }
             },
@@ -686,6 +689,41 @@ final class ReviewNoteTargetTests: XCTestCase {
         let choice = try ReviewNoteTargets.choose(inputs(panes, roles: [dev], terminals: [.init(address: "p3", role: "dev")]))
         XCTAssertEqual(choice?.paneID, "p3")
         XCTAssertEqual(choice?.why, .crewRole("dev"))
+    }
+
+    /// #575: with several agents, the button and its menu say which one, and no two read the same.
+    func testAgentsThatShareANameAreToldApartByTabElseByPane() throws {
+        func names(_ panes: [Pane], terminals: [ReviewNoteTargets.Terminal] = []) throws -> [String] {
+            try ReviewNoteTargets.candidates(inputs(panes, terminals: terminals)).map(\.name)
+        }
+        func pane(_ id: String, _ tab: String, agent: String = "claude-code") -> Pane {
+            var pane = Pane(id: id, cwd: "/r")
+            pane.tab = tab
+            pane.agent = agent
+            return pane
+        }
+        XCTAssertEqual(try names([pane("p1", "api")]), ["claude-code"], "one agent needs nothing more")
+        XCTAssertEqual(try names([pane("p1", "api"), pane("p2", "web"), pane("p3", "web", agent: "codex")]),
+                       ["claude-code · api", "claude-code · web", "codex"])
+        XCTAssertEqual(try names([pane("p1", "2"), pane("p2", "3")]), ["claude-code · tab 2", "claude-code · tab 3"])
+        XCTAssertEqual(try names([pane("p1", "api"), pane("p2", "api"), pane("p3", "web")]),
+                       ["claude-code · p1", "claude-code · p2", "claude-code · web"])
+        XCTAssertEqual(try names([pane("p1", "api"), pane("p2", "api")], terminals: [.init(address: "p2", role: "dev")]),
+                       ["claude-code", "dev"], "a crew role is called by its role")
+        let same = try names([pane("p1", "api"), pane("p2", "web"), pane("p3", "x", agent: "claude-code · api")])
+        XCTAssertEqual(Set(same).count, 3, "\(same)")
+    }
+
+    func testALongNameIsCutWhereShownAndWholeBesides() throws {
+        let long = "the agent that refactors the whole payment pipeline"
+        var first = Pane(id: "p1", cwd: "/r"), second = Pane(id: "p2", cwd: "/r")
+        first.agent = long
+        second.agent = long + " again, the second"
+        second.tab = "web"
+        let choices = try ReviewNoteTargets.candidates(inputs([first, second]))
+        XCTAssertEqual(choices.map(\.name), [long, long + " again, the second"])
+        XCTAssertTrue(choices.allSatisfy { $0.shortName.count <= 40 && $0.shortName.contains("…") }, "\(choices.map(\.shortName))")
+        XCTAssertNotEqual(choices[0].shortName, choices[1].shortName)
     }
 
     func testAnAgentNamedLikeTheRoleOnAnotherPaneDoesNotTakeItsPlace() throws {
