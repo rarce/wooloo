@@ -36,6 +36,8 @@ extension CrewLauncher {
         var restarting = false
         /// The role is the hub of roles on machines: it is not exited while a Revoke runs.
         var restartsHub = false
+        /// Before the `/exit`, the role's `claude` was seen in the configuration directory that wooloo reads.
+        var readsItsConversations = false
         /// The start that a Revoke makes once it is over.
         var followsRevoke = false
 
@@ -562,7 +564,8 @@ extension CrewLauncher {
         /// Resumes the conversation the role was launched with, as `resumeAgent` does, and **never** starts another: an
         /// unusable id is refused (the restart checks it before `/exit`), and a `--resume` that exits leaves the role
         /// stopped, with no `--session-id` line typed, because a new binary that cannot read the session would replace
-        /// the role's context with an empty one. The one exception is a conversation that Claude never saved, which holds
+        /// the role's context with an empty one. The one exception is a conversation that Claude never saved, which wooloo
+        /// takes as so only if it saw the role's `claude` in the folder it looks in (`readsItsConversations`), and holds
         /// nothing to replace (a role that had no turn): it is started under the same id, as Bring Up does, and Claude
         /// refuses that id if it has it after all.
         private func restartAgent(name: String, pane: String, prompt: String, args: [String], session conversation: String) throws {
@@ -579,7 +582,7 @@ extension CrewLauncher {
                 warnings.append("\(name) resumed in \(pane) but waits for an answer; check that tab")
             case .unread: warnUnread(name, pane)
             case .exited:
-                guard !tools.conversationSaved(conversation),
+                guard readsItsConversations, !tools.conversationSaved(conversation),
                       let waiting = try startAnew(name: name, pane: pane, prompt: prompt, args: args,
                                                   conversationName: conversationName, conversation: conversation)
                 else { throw Restart.CouldNotResume(session: conversation) }

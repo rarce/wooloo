@@ -274,9 +274,12 @@ final class DiffTableViewTests: XCTestCase {
         let fonts = DiffFonts(WoolooTypography().codeFont)
         let metrics = DiffRowMetrics(fonts: fonts, typography: WoolooTypography(), wraps: false)
         let textX = metrics.unifiedTextX(digits: 3)
+        // The bitmap has the display's pixels, two to a point on a Retina one, and the cells are in points.
+        let scale = Double(bitmap.pixelsWide) / Double(view.bounds.width)
         var result: Set<Int> = []
         for column in 0..<columns {
-            let x0 = Int(textX + Double(column) * metrics.cellWidth), x1 = Int(textX + Double(column + 1) * metrics.cellWidth)
+            let x0 = Int((textX + Double(column) * metrics.cellWidth) * scale)
+            let x1 = Int((textX + Double(column + 1) * metrics.cellWidth) * scale)
             inks: for x in x0..<x1 {
                 for y in 0..<bitmap.pixelsHigh where (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.3 {
                     result.insert(column)
