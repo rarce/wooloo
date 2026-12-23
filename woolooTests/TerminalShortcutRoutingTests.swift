@@ -34,6 +34,21 @@ final class TerminalShortcutRoutingTests: XCTestCase {
         XCTAssertEqual(fired, ["zoom"])
     }
 
+    /// ⌘F when the menu takes it for no find (#573), in a terminal wooloo cannot search: the shell gets nothing.
+    func testAnUnclaimedCommandFTypesNothingIntoTheShell() {
+        var sent: [String] = []
+        let view = terminal("cmd+shift+x", fired: { sent.append($0) })
+        view.sendText = { text, _ in sent.append(text) }
+        view.sendKey = { key, _ in sent.append(key) }
+        view.sendPaste = { text, _ in sent.append(text) }
+        let window = window(with: [view])
+        XCTAssertTrue(window.makeFirstResponder(view))
+        let event = key("f", .command, window: window, keyCode: 3)
+        XCTAssertFalse(view.performKeyEquivalent(with: event))
+        view.keyDown(with: event)
+        XCTAssertEqual(sent, [])
+    }
+
     /// ⇧⌘R opens the review (#415): a terminal that has the keyboard leaves it to the menu unless Herdr binds it.
     func testOpenReviewChangesReachesTheMenuUnlessHerdrBindsItsKey() {
         var fired: [String] = []

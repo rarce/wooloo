@@ -405,6 +405,20 @@ struct WoolooCommandItem: Identifiable, Equatable {
         }
     }
 
+    /// The finds of the three views, which share ⌘F: the review's, the terminal's, and the editor's, which comes last
+    /// because its menu item holds the key while none of them applies.
+    private static let findKeyActions = [ReviewCommand.find.rawValue, "find_in_terminal", EditorCommand.find.rawValue]
+
+    /// The key the menu bar item declares. Only one of the finds may declare ⌘F at a time (#573): of two items that declare
+    /// a key, SwiftUI takes it from one as it refreshes them, enabled or not.
+    func menuShortcut(_ availability: WoolooCommandAvailability?) -> KeyboardShortcut? {
+        guard Self.findKeyActions.contains(action) else { return shortcut }
+        let owner = availability.flatMap { availability in
+            Self.findKeyActions.first { Self.named($0)?.isAvailable(availability) == true }
+        }
+        return action == owner ?? EditorCommand.find.rawValue ? shortcut : nil
+    }
+
     /// The menu shortcut in Mac notation, for example "⇧⌘F".
     var shortcutLabel: String? {
         guard let shortcut else { return nil }
