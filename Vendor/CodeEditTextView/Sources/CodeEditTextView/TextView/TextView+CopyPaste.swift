@@ -35,14 +35,14 @@ extension TextView {
            let pieces = NSPasteboard.general.propertyList(forType: Self.selectionsPasteboardType) as? [String],
            pieces.count == ranges.count, pieces.joined(separator: "\n") == stringContents {
             unmarkText()
-            // Last to first so earlier ranges stay valid; the first edit starts the undo group, the rest join it.
+            // Last to first so earlier ranges stay valid; the whole paste is one undo step of its own.
             var groups = false
+            if let undoManager = _undoManager, !undoManager.isGrouping {
+                undoManager.beginGrouping()
+                groups = true
+            }
             for (range, piece) in zip(ranges, pieces).reversed() {
                 replaceCharacters(in: range, with: piece)
-                if !groups, let undoManager = _undoManager, !undoManager.isGrouping {
-                    undoManager.beginGrouping()
-                    groups = true
-                }
             }
             if groups { _undoManager?.endGrouping() }
             return
