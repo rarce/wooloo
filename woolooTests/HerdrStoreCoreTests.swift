@@ -249,6 +249,33 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertTrue(store.findsInTerminal)
     }
 
+    /// #575: a herdr-core connection that is down names what is not answering, not a Herdr socket.
+    func testADownCoreConnectionNamesTheCoreAndItsSession() async throws {
+        let fails = OSAllocatedUnfairLock(initialState: false)
+        HerdrStore.makeCoreBackend = { [core] session, _ in
+            CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in
+                if fails.withLock({ $0 }) { throw CoreProtocolError.closed }
+                return core!.connect()
+            })
+        }
+        fails.withLock { $0 = true }
+        store.connect(toCore: "wooloo-ui-test")
+        await waitUntil("down") { store.errorMessage != nil }
+        let detail = try XCTUnwrap(store.connectionDetail)
+        XCTAssertFalse(detail.contains("herdr.sock"), detail)
+        XCTAssertTrue(detail.hasPrefix("herdr-core session “wooloo-ui-test” on this Mac is not answering."), detail)
+        XCTAssertTrue(detail.contains("hc server status"), detail)
+
+        fails.withLock { $0 = false }
+        await waitUntil("back") { store.isConnected }
+        XCTAssertNil(store.connectionDetail, "nothing is down")
+
+        // A Herdr connection keeps naming its socket.
+        store.connect(to: "wooloo-ui-test", startImmediately: false)
+        XCTAssertEqual(store.connectionDetail, store.socketPath)
+        XCTAssertTrue(store.socketPath.hasSuffix("herdr.sock"))
+    }
+
     /// #575: with a document in front the terminals are not attached, so no screen of theirs arrives. That is not
     /// connecting; a terminal stream that has not answered is.
     func testAHiddenTerminalPanelSaysConnectingOnlyWhileTheStreamIsNot() async throws {

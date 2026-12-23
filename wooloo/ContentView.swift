@@ -2518,7 +2518,8 @@ private struct DestinationContentView: View {
     private var connectionState: some View {
         if herdr.backendKind == .core, herdr.isServerStopped {
             ContentUnavailableView("Disconnected", systemImage: "network.slash",
-                                   description: Text("Waiting for herdr-core session “\(herdr.sessionName)” to restart."))
+                                   description: Text("Waiting for herdr-core session “\(herdr.sessionName)” on "
+                                       + "\(herdr.machine?.label ?? "this Mac") to restart."))
         } else if managesRuntime && herdr.machine == nil && herdr.isServerStopped {
             VStack(spacing: 8) {
                 Image(systemName: "power")
@@ -2576,9 +2577,14 @@ private struct DestinationContentView: View {
                 .font(.system(size: typography.body))
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 440)
-            Text(herdr.socketPath)
-                .font(.system(size: typography.caption, design: .monospaced))
-                .textSelection(.enabled)
+            if let detail = herdr.connectionDetail {
+                Text(detail)
+                    // A socket is a path; herdr-core's line is prose.
+                    .font(.system(size: typography.caption, design: herdr.backendKind == .core ? .default : .monospaced))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 440)
+                    .textSelection(.enabled)
+            }
         }
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

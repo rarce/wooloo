@@ -842,6 +842,20 @@ final class HerdrStore: ObservableObject {
         return Self.sessionDirectory(sessionName).appendingPathComponent("herdr.sock").path
     }
 
+    /// The line under the window's message while there is nothing to show: a Herdr connection's socket; for herdr-core,
+    /// which has none of its own, what is not answering and what to do (#575).
+    var connectionDetail: String? {
+        guard backendKind == .core else { return socketPath }
+        guard destinationEnabled, !isConnected else { return nil }
+        let place = machine?.label ?? "this Mac"
+        // Without a backend (no `hc` here) nothing is retrying, and the message says what to install.
+        guard coreBackend != nil, errorMessage != nil || isServerStopped else {
+            return "herdr-core session “\(sessionName)” on \(place)"
+        }
+        return "herdr-core session “\(sessionName)” on \(place) is not answering. wooloo keeps trying; if it stays down, "
+            + "run HC_SESSION=\(sessionName) hc server status there, or choose another session in the sidebar."
+    }
+
     var isConnected: Bool { snapshot != nil && errorMessage == nil }
 
     /// Checks the paths Command points at in the terminal.
