@@ -829,6 +829,77 @@ final class WorkspaceDocumentStoreTests: XCTestCase {
         XCTAssertEqual(store.documents[0].text, "mine from elsewhere\n")
     }
 
+    /// The editor's commands apply in a file just opened, with no tab switch: the view is up while the file is
+    /// still loading, so what it registers with the window must read the document as it is when asked (0.6.0 Mac
+    /// checks, 2.5 and 2.6). Revert Change follows the caret.
+    func testTheEditorCommandsApplyInAFileJustOpenedAndRevertFollowsTheCaret() async throws {
+        // As the window does it: the menu's answers are read inside a parent's body, which runs again when the
+        // window model says that what applies may have changed.
+        struct Shown: View {
+            let model: ContentWindowModel
+            @ObservedObject var window: ContentWindowModel
+            @ObservedObject var store: WorkspaceDocumentStore
+            let id: String, backupID: UUID, fallback: WorkspaceDocument
+            let menu: Menu
+            var body: some View {
+                _ = window.reviewRevision
+                menu.enabled = Set([EditorCommand.toggleLineComment, .indentLines, .outdentLines, .revertChange]
+                    .filter(window.editor.isAvailable))
+                menu.addNote = window.review.isAvailable(.addNote)
+                var actions = EditorHostActions()
+                actions.liveDocument = { [store] in
+                    store.binding(for: id, backupID: backupID, hint: 0, fallback: fallback)
+                }
+                return WorkspaceDocumentView(
+                    document: store.binding(for: id, backupID: backupID, hint: 0, fallback: fallback), actions: actions,
+                    commandTarget: window.editor, reviewTarget: window.review)
+            }
+        }
+        final class Menu {
+            var enabled: Set<EditorCommand> = []
+            var addNote = false
+        }
+        let original = (1...20).map { "let value\($0) = \($0)\n" }.joined()
+        try sandbox.write(["values.swift": original], in: "repo")
+        _ = try sandbox.sh("git add values.swift && git commit -qm values", in: "repo")
+        try sandbox.write(["values.swift": original.replacingOccurrences(of: "value10 = 10", with: "value10 = 0")],
+                          in: "repo")
+
+        store.open(.file, path: "values.swift", at: repo)
+        let loading = try XCTUnwrap(store.documents.first)
+        XCTAssertTrue(loading.isLoading, "The view goes up before the file is read")
+        let model = ContentWindowModel(defaults: UserDefaults(suiteName: "editor-commands-\(UUID().uuidString)")!)
+        let menu = Menu()
+        let host = NSHostingView(rootView: Shown(model: model, window: model, store: store, id: loading.id,
+                                                 backupID: loading.backupID, fallback: loading, menu: menu))
+        host.frame = NSRect(x: 0, y: 0, width: 700, height: 400)
+        let window = NSWindow(contentRect: host.frame, styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        func editor() -> TextView? {
+            func find(_ view: NSView) -> TextView? { (view as? TextView) ?? view.subviews.lazy.compactMap(find).first }
+            return find(host)
+        }
+        await waitUntil("The editor shows") { editor() != nil }
+        let shown = try XCTUnwrap(editor())
+        XCTAssertTrue(window.makeFirstResponder(shown))
+
+        await waitUntil("The text commands apply") {
+            menu.enabled.isSuperset(of: [.toggleLineComment, .indentLines, .outdentLines]) && menu.addNote
+        }
+        XCTAssertFalse(menu.enabled.contains(.revertChange), "The caret is on an unchanged line")
+        let changed = (shown.string as NSString).range(of: "value10 = 0").location
+        // The changes are read after the text: the gutter has them before the caret goes there.
+        try await Task.sleep(for: .seconds(1))
+        shown.selectionManager.setSelectedRange(NSRange(location: changed, length: 0))
+        await waitUntil("Revert Change applies in the change") { menu.enabled.contains(.revertChange) }
+
+        shown.selectionManager.setSelectedRange(NSRange(location: 0, length: 0))
+        await waitUntil("Leaving the change says so") { !menu.enabled.contains(.revertChange) }
+    }
+
     /// This Mac's open files are watched one by one, so a change is followed without waiting for
     /// the explorer's file events: written in place, replaced through a rename, deleted and back.
     func testOpenLocalFilesFollowTheDiskWithoutADiskCheck() async throws {

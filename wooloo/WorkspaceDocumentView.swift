@@ -685,12 +685,23 @@ struct WorkspaceDocumentView: View {
         Binding(get: { notes.problem != nil }, set: { if !$0 { notes.dismissProblem() } })
     }
 
+    /// This view with its tab as it is now, for what the window asks later of a registered closure
+    /// (`EditorHostActions.liveDocument`).
+    private var live: Self {
+        guard let binding = actions.liveDocument?() else { return self }
+        var view = self
+        view._document = binding
+        return view
+    }
+
     private func registerTargets() {
-        commandTarget?.register(commandToken, available: { editorCommandApplies($0) }) { run($0) }
+        commandTarget?.register(commandToken, available: { live.editorCommandApplies($0) }) { live.run($0) }
         // The review commands the editor serves while it has the keyboard, in one registration: a target holds one
         // owner, one availability and one handler, so a feature adds a row to `reviewCommands`, not a second register.
         reviewTarget?.restoreFocus = nil
-        if let reviewTarget { reviewCommands.register(on: reviewTarget, owner: commandToken) }
+        if let reviewTarget {
+            EditorReviewCommands.register(on: reviewTarget, owner: commandToken) { live.reviewCommands }
+        }
         // Read when Go to File opens, so the symbols and lines are those of the text then.
         let (structure, document) = (structure, $document)
         symbolTarget?.register(commandToken, symbols: {
