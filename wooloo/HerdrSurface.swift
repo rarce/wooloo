@@ -897,7 +897,17 @@ enum SurfaceWriter {
             payload += number(0) // Press
             payload += number(1) // repeat_count
             payload.append(0) // shifted_codepoint: None
-            payload.append(0) // generated_text: None
+            // generated_text, for ⌃- and ⌃⌥- alone (#574): Herdr encodes the key with Ghostty's encoder, which has no
+            // control byte for "-" and sends `CSI 45;5u` even to a program that asked for no keyboard protocol. With
+            // "_" it sends ^_ there, and under the kitty protocol still `CSI 45;5u`. wooloo cannot see the pane's mode,
+            // so a program that uses modifyOtherKeys is told ⌃_ (95), as a legacy terminal would tell it.
+            let held = parts.dropLast()
+            if key == "-", held == ["ctrl"] || held == ["ctrl", "alt"] {
+                payload.append(1)
+                payload += string("_")
+            } else {
+                payload.append(0) // None
+            }
             payload.append(1) // tracks_release
             payload.append(0) // physical_key_id: None
             payload.append(0) // windows_record: None

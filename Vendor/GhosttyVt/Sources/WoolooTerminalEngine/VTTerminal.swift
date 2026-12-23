@@ -1242,8 +1242,25 @@ public final class VTTerminal {
                 ghostty_key_encoder_encode(keyEncoder, keyEvent, out.baseAddress, out.count, &written)
             }
             guard result == GHOSTTY_SUCCESS else { return nil }
-            return Data(output.prefix(written))
+            let encoded = Data(output.prefix(written))
+            if let bytes = Self.legacyControlBytes[encoded], keyboardFlags == 0 { return bytes }
+            return encoded
         }
+    }
+
+    /// Ghostty has no control byte for ⌃- and ⌃[ and reports them as `CSI u` even to a program that asked for no
+    /// keyboard protocol. Other terminals send it ^_ and ESC, with ESC before them for Option (#574). Under the kitty
+    /// protocol the same `CSI u` is the right answer, and modifyOtherKeys has a form of its own.
+    private static let legacyControlBytes: [Data: Data] = [
+        Data("\u{1b}[45;5u".utf8): Data([0x1f]), Data("\u{1b}[45;7u".utf8): Data([0x1b, 0x1f]),
+        Data("\u{1b}[91;5u".utf8): Data([0x1b]), Data("\u{1b}[91;7u".utf8): Data([0x1b, 0x1b]),
+    ]
+
+    /// The kitty keyboard protocol flags the program set, 0 without the protocol.
+    private var keyboardFlags: UInt8 {
+        var flags: UInt8 = 0
+        _ = ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS, &flags)
+        return flags
     }
 
     /// Text as the program should receive a paste: bracketed when it asked for mode 2004.
