@@ -1118,7 +1118,7 @@ struct HerdrSettingsView: View {
                     .foregroundStyle(theme.subtext)
                 Text("+  let total = items.count")
                     .font(typography.swiftUICodeFont)
-                    .foregroundStyle(theme.diffAdded)
+                    .foregroundStyle(theme.addedText)
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)

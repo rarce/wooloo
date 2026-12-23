@@ -42,7 +42,7 @@ final class DiffActionBar: NSView {
     }
 
     private func attributes(_ item: Item, font: NSFont, palette: DiffPalette) -> [NSAttributedString.Key: Any] {
-        let color = item.action == .discard ? palette.removed : palette.hunk
+        let color = item.action == .discard ? palette.removedText : palette.hunkText
         return [.font: font, .foregroundColor: item.enabled ? color : palette.muted]
     }
 
@@ -92,7 +92,7 @@ final class DiffActionBar: NSView {
             more.action = #selector(showMenu)
             addSubview(more)
         }
-        more.attributedTitle = NSAttributedString(string: "…", attributes: [.font: font, .foregroundColor: palette.hunk])
+        more.attributedTitle = NSAttributedString(string: "…", attributes: [.font: font, .foregroundColor: palette.hunkText])
         more.setAccessibilityLabel("Actions for \(next.first?.subject ?? "")")
         more.sizeToFit()
         while buttons.count < next.count {

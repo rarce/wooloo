@@ -268,10 +268,10 @@ struct WorkspaceRepositoryView: View {
             HStack(spacing: 6) {
                 Text(String(file.status))
                     .font(.system(size: typography.caption, weight: .semibold))
-                    .foregroundStyle(theme.vcs(kind))
+                    .foregroundStyle(theme.vcsText(kind))
                     .frame(width: 11)
                 Text(name)
-                    .foregroundStyle(theme.vcs(kind))
+                    .foregroundStyle(theme.vcsText(kind))
                     .strikethrough(kind == .deleted)
                     .lineLimit(1)
                     .layoutPriority(1)
@@ -473,8 +473,8 @@ struct WorkspaceLineCountLabel: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Text("+\(additions)").foregroundStyle(theme.diffAdded)
-            Text("−\(deletions)").foregroundStyle(theme.diffRemoved)
+            Text("+\(additions)").foregroundStyle(theme.addedText)
+            Text("−\(deletions)").foregroundStyle(theme.removedText)
         }
         .fixedSize()
         .accessibilityElement(children: .ignore)

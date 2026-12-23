@@ -69,12 +69,12 @@ struct ReviewFileList: View {
                 .foregroundStyle(theme.subtext).frame(width: 12)
             // The folder gives way before the name (#583).
             Text((file.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle).strikethrough(struck)
-                .layoutPriority(1)
+                .foregroundStyle(theme.text).layoutPriority(1)
             folderLabel((file.path as NSString).deletingLastPathComponent)
             Spacer(minLength: 4)
             if let counts = file.counts {
-                Text("+\(counts.additions)").foregroundStyle(theme.diffAdded).fixedSize()
-                Text("−\(counts.deletions)").foregroundStyle(theme.diffRemoved).fixedSize()
+                Text("+\(counts.additions)").foregroundStyle(theme.addedText).fixedSize()
+                Text("−\(counts.deletions)").foregroundStyle(theme.removedText).fixedSize()
             }
         }
         .font(.system(size: typography.body))

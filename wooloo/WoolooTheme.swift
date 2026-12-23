@@ -251,6 +251,46 @@ extension WoolooTheme {
     var diffRemoved: Color { Self.color(herdr.red) }
     var diffHunk: Color { Self.color(herdr.blue) }
 
+    /// The state colors as text: the same hues, darkened or lightened until they read at 4.5:1 wherever such text
+    /// appears (`stateTextGrounds`). `vcs`, `diffAdded`, `diffRemoved` and `diffHunk` stay for marks and fills (#584).
+    func vcsText(_ kind: WorkspaceFileChange.Kind) -> Color {
+        switch kind {
+        case .modified: return stateText(\.yellow)
+        case .untracked, .added: return addedText
+        case .deleted, .conflicted: return removedText
+        case .renamed: return hunkText
+        }
+    }
+
+    var addedText: Color { stateText(\.green) }
+    var removedText: Color { stateText(\.red) }
+    var hunkText: Color { stateText(\.blue) }
+
+    private func stateText(_ hue: KeyPath<HerdrPalette, UInt32>) -> Color {
+        Self.stateTextColors[id]?[hue].map { Color(nsColor: $0) } ?? Self.color(herdr[keyPath: hue])
+    }
+
+    private static let stateTextColors: [String: [KeyPath<HerdrPalette, UInt32>: NSColor]] = Dictionary(uniqueKeysWithValues: all.map { theme in
+        let grounds = theme.stateTextGrounds
+        let hues: [KeyPath<HerdrPalette, UInt32>] = [\.yellow, \.green, \.red, \.blue]
+        return (theme.id, Dictionary(uniqueKeysWithValues: hues.map {
+            ($0, theme.makeReadable(Self.nsColor(theme.herdr[keyPath: $0]), on: grounds))
+        }))
+    })
+
+    /// What state text is drawn on: the panel and the content, a selected row of a list (Go to File, the palette and the
+    /// explorer), and the tints of a diff's file headers, hunk headers and changed lines.
+    var stateTextGrounds: [NSColor] {
+        let panel = Self.nsColor(herdr.panel), content = Self.nsColor(background)
+        func over(_ ground: NSColor, _ hex: UInt32, _ amount: CGFloat) -> NSColor {
+            EditorContrast.mix(ground, Self.nsColor(hex), amount: amount)
+        }
+        return [panel, content,
+                over(panel, herdr.surface0, 0.85), over(panel, isDark ? 0xFFFFFF : 0x000000, 0.12),
+                over(content, herdr.overlay0, 0.12), over(content, herdr.blue, 0.1),
+                over(content, herdr.green, 0.12), over(content, herdr.red, 0.12)]
+    }
+
     // Terminal
     var terminalBackground: NSColor { Self.nsColor(background) }
     var terminalForeground: NSColor { Self.nsColor(foreground) }
@@ -302,7 +342,11 @@ extension WoolooTheme {
     /// `color` moved toward black (light themes) or white (dark ones) only as far as the sidebar
     /// panel and the content background need for 4.5:1; a color that already reads is unchanged.
     func makeReadable(_ color: NSColor) -> NSColor {
-        let groundColors = [herdr.panel, background].map { Self.nsColor($0) }
+        makeReadable(color, on: [herdr.panel, background].map { Self.nsColor($0) })
+    }
+
+    /// As `makeReadable(_:)`, on these grounds.
+    func makeReadable(_ color: NSColor, on groundColors: [NSColor]) -> NSColor {
         let groundColor = isDark
             ? groundColors.max { EditorContrast.luminance($0) < EditorContrast.luminance($1) }!
             : groundColors.min { EditorContrast.luminance($0) < EditorContrast.luminance($1) }!

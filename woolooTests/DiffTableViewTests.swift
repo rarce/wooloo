@@ -112,7 +112,7 @@ final class DiffTableViewTests: XCTestCase {
                     XCTAssertEqual(menu.items.map(\.title), ["Stage", "Discard"])
                     XCTAssertEqual(menu.items.map { $0.accessibilityLabel() }, ["Stage f", "Discard f"])
                     XCTAssertEqual(menu.items[1].attributedTitle?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor,
-                                   DiffPalette(theme: theme).removed)
+                                   DiffPalette(theme: theme).removedText)
                     menu.performActionForItem(at: 1)
                     XCTAssertEqual(pressed, [.discard])
                 }

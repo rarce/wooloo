@@ -382,6 +382,33 @@ final class WoolooThemeTests: XCTestCase {
         }
     }
 
+    /// #584: the state colors color file names, status letters and line counts.
+    func testStateTextIsReadableWhereverItAppearsInEveryTheme() {
+        var failures: [String] = []
+        for theme in WoolooTheme.all {
+            let kinds: [WorkspaceFileChange.Kind] = [.modified, .added, .untracked, .deleted, .renamed, .conflicted]
+            let colors = kinds.map { ("\($0)", NSColor(theme.vcsText($0))) }
+                + [("added count", NSColor(theme.addedText)), ("removed count", NSColor(theme.removedText)),
+                   ("hunk", NSColor(theme.hunkText))]
+            for (name, color) in colors {
+                let worst = theme.stateTextGrounds.map { WoolooTheme.contrastRatio(color, $0) }.min()!
+                if worst < WoolooTheme.minimumTextContrast - 0.05 {
+                    failures.append("\(theme.id) \(name) \(String(format: "%.2f", worst))")
+                }
+            }
+        }
+        XCTAssertEqual(failures, [])
+    }
+
+    /// Marks and fills keep the palette's color, and a color that reads already is left alone.
+    func testStateMarksKeepThePaletteAndAReadableColorIsUnchanged() throws {
+        let latte = try XCTUnwrap(WoolooTheme.named("catppuccin-latte"))
+        XCTAssertLessThan(WoolooTheme.contrastRatio(NSColor(latte.vcs(.modified)), WoolooTheme.nsColor(latte.background)), 3)
+        let mocha = try XCTUnwrap(WoolooTheme.named("catppuccin"))
+        XCTAssertEqual(NSColor(mocha.vcsText(.modified)).usingColorSpace(.sRGB)?.redComponent ?? 0,
+                       NSColor(mocha.vcs(.modified)).usingColorSpace(.sRGB)?.redComponent ?? 1, accuracy: 0.001)
+    }
+
     func testAColorThatAlreadyReadsIsLeftAlone() throws {
         let theme = try XCTUnwrap(WoolooTheme.named("catppuccin"))
         let peach = WoolooTheme.nsColor(theme.herdr.peach)

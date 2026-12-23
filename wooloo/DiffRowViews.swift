@@ -23,6 +23,8 @@ struct DiffPalette {
     var added: NSColor
     var removed: NSColor
     var hunk: NSColor
+    /// The three as text, which reads where the plain colors are fills and marks (#584).
+    var addedText, removedText, hunkText: NSColor
     var muted: NSColor
     var text: NSColor
     var warning: NSColor
@@ -39,6 +41,9 @@ struct DiffPalette {
         added = NSColor(theme.diffAdded)
         removed = NSColor(theme.diffRemoved)
         hunk = NSColor(theme.diffHunk)
+        addedText = NSColor(theme.addedText)
+        removedText = NSColor(theme.removedText)
+        hunkText = NSColor(theme.hunkText)
         muted = NSColor(theme.muted)
         text = .labelColor
         warning = NSColor(theme.warning)
@@ -56,15 +61,16 @@ struct DiffPalette {
 
     func color(for kind: DiffLine.Kind) -> NSColor {
         switch kind {
-        case .added: added
-        case .removed: removed
+        case .added: addedText
+        case .removed: removedText
         case .context: text
         }
     }
 
     /// The tint behind an edited word of a line of `kind`.
     func emphasis(for kind: DiffLine.Kind) -> NSColor {
-        color(for: kind).withAlphaComponent(kind == .removed ? removedEmphasisAlpha : addedEmphasisAlpha)
+        let fill = kind == .added ? added : kind == .removed ? removed : text
+        return fill.withAlphaComponent(kind == .removed ? removedEmphasisAlpha : addedEmphasisAlpha)
     }
 
     func background(for kind: DiffLine.Kind) -> NSColor? {
@@ -298,7 +304,7 @@ final class DiffLineView: NSView {
         let numberWidth = CGFloat(metrics.numberWidth(digits: digits))
         let numberAttributes: [NSAttributedString.Key: Any] = [
             .font: fonts.regular,
-            .foregroundColor: line.kind == .context ? palette.muted : kindColor.withAlphaComponent(0.8),
+            .foregroundColor: line.kind == .context ? palette.muted : kindColor,
         ]
         var x = rect.minX
         for number in numbers {
@@ -600,7 +606,7 @@ final class DiffFileHeaderView: NSView {
         viewedButton.contentTintColor = viewed ? palette.accent : palette.muted
         viewedButton.toolTip = viewed ? "Viewed. Mark as not viewed" : "Mark as viewed"
         foldButton.attributedTitle = NSAttributedString(string: "Fold", attributes: [
-            .font: NSFont.systemFont(ofSize: typography.secondary), .foregroundColor: palette.hunk,
+            .font: NSFont.systemFont(ofSize: typography.secondary), .foregroundColor: palette.hunkText,
         ])
         needsLayout = true
         needsDisplay = true
@@ -670,7 +676,7 @@ final class DiffFileHeaderView: NSView {
     private func counts(_ file: DiffFile, _ palette: DiffPalette) -> [(String, NSColor)] {
         let (additions, deletions) = DiffFileDecoration.shownCounts(file: file, decoration: decoration)
         return additions == 0 && deletions == 0 && file.hunks.isEmpty
-            ? [] : [("−\(deletions)", palette.removed), ("+\(additions)", palette.added)]
+            ? [] : [("−\(deletions)", palette.removedText), ("+\(additions)", palette.addedText)]
     }
 
     /// A hunkless file shows its last extended-header line, but not the `index <hash>..<hash>` one.
@@ -810,7 +816,7 @@ final class DiffHunkHeaderView: NSView {
         let band = visibleBand
         (title as NSString).draw(with: CGRect(x: band.minX + 10, y: 3, width: max(0, band.width - 20 - reserved), height: max(0, bounds.height - 3)),
                                  options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-                                 attributes: [.font: font, .foregroundColor: palette.hunk, .paragraphStyle: style])
+                                 attributes: [.font: font, .foregroundColor: palette.hunkText, .paragraphStyle: style])
     }
 }
 
@@ -854,18 +860,18 @@ final class DiffGapView: NSView {
         self.palette = palette
         let title = DiffRowLabels.gapLabel(count: count)
         let font = NSFont.systemFont(ofSize: typography.secondary)
-        button.attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: palette.hunk])
+        button.attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: palette.hunkText])
         let step = DiffExpansion.stepSize
         for (view, direction, text, label) in [(upButton, DiffExpansion.Direction.up, "↑ \(step)", "Show \(step) lines above the change"),
                                                (downButton, .down, "↓ \(step)", "Show \(step) lines below the change")] {
             view.isHidden = !directions.contains(direction)
-            view.attributedTitle = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: palette.hunk])
+            view.attributedTitle = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: palette.hunkText])
             view.toolTip = label
             view.setAccessibilityLabel(label)
         }
         // The whole gap reads as "Show all": the steps sit beside it.
         if !directions.isEmpty { button.toolTip = "Show all \(count) lines" }
-        button.contentTintColor = palette.hunk
+        button.contentTintColor = palette.hunkText
         button.setAccessibilityLabel(title)
         button.setAccessibilityRole(.button)
         needsDisplay = true

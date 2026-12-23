@@ -227,7 +227,7 @@ private struct QuickOpenPanel: View {
 
     /// The explorer's colors: a changed file takes its change's, an ignored one is dimmed.
     private func nameColor(_ path: String) -> Color {
-        if let kind = model.changes[path] { return theme.vcs(kind) }
+        if let kind = model.changes[path] { return theme.vcsText(kind) }
         return model.ignored.contains(path) ? Color.secondary : Color.primary
     }
 

@@ -402,6 +402,8 @@ private struct DestinationContentView: View {
         .sheet(isPresented: $window.showsSessionPicker) {
             HerdrConnectionsView(destinations: destinations, documents: documentStore,
                 catalog: catalog, runtime: runtime, closeConnection: removeConnection)
+                .environment(\.woolooTheme, theme)
+                .environment(\.woolooTypography, textScale)
         }
         .sheet(isPresented: $window.showsEditorHelp) {
             EditorHelpView(topic: window.editorHelpTopic, label: EditorHelpView.keyLabel)
@@ -427,6 +429,10 @@ private struct DestinationContentView: View {
                     Text("Choose a connection before opening its settings.")
                     Button("Done") { window.showsSettings = false }.keyboardShortcut(.cancelAction)
                 }.padding(24)
+                    .font(.system(size: textScale.body))
+                    .foregroundStyle(theme.text)
+                    .tint(theme.accent)
+                    .background(theme.contentBackground)
             }
         }
     }

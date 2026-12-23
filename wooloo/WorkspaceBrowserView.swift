@@ -1038,7 +1038,8 @@ struct WorkspaceBrowserView: View {
                 Circle().frame(width: 5, height: 5)
             }
         }
-        .foregroundStyle(statusColor(kind).opacity(0.8))
+        // A mark, not text: the palette's own color.
+        .foregroundStyle(theme.vcs(kind).opacity(0.8))
         .frame(width: 9)
         .accessibilityHidden(true)
     }
@@ -1126,7 +1127,7 @@ struct WorkspaceBrowserView: View {
     }
 
     private func statusColor(_ kind: WorkspaceFileChange.Kind) -> Color {
-        theme.vcs(kind)
+        theme.vcsText(kind)
     }
 
     /// Shows whether the explorer browses this Mac or an SSH machine: an icon for this Mac, and
@@ -1201,8 +1202,8 @@ struct WorkspaceChangeCountLabel: View {
         let removed = Self.removed(counts)
         if added != nil || removed != nil {
             HStack(spacing: 4) {
-                if let added { Text(added).foregroundStyle(theme.diffAdded) }
-                if let removed { Text(removed).foregroundStyle(theme.diffRemoved) }
+                if let added { Text(added).foregroundStyle(theme.addedText) }
+                if let removed { Text(removed).foregroundStyle(theme.removedText) }
             }
             .fixedSize()
             .accessibilityElement(children: .ignore)

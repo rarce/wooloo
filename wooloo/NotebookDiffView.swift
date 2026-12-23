@@ -188,8 +188,8 @@ struct NotebookDiffView<Fallback: View>: View {
 
     private func color(_ status: NotebookDiff.Status) -> Color {
         switch status {
-        case .added: theme.diffAdded
-        case .removed: theme.diffRemoved
+        case .added: theme.addedText
+        case .removed: theme.removedText
         case .modified: theme.accent
         case .unchanged: .secondary
         }
@@ -197,8 +197,8 @@ struct NotebookDiffView<Fallback: View>: View {
 
     private func color(_ kind: NotebookDiff.Line.Kind) -> Color {
         switch kind {
-        case .added: theme.diffAdded
-        case .removed: theme.diffRemoved
+        case .added: theme.addedText
+        case .removed: theme.removedText
         case .context: .secondary
         }
     }
