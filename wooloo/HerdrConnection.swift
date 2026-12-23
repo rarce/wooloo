@@ -717,6 +717,15 @@ final class HerdrStore: ObservableObject {
     /// Multi-host windows require a fresh matching screen before accepting terminal input.
     var requiresSurfaceForInput = false
     @Published private(set) var presentationEstablished = false
+    /// The terminal stream answered: it is connected, whether or not it has a screen to show. A hidden panel gets none.
+    @Published private(set) var surfaceConnected = false
+    /// Whether to say "Connecting terminal…" in a window that shows its terminals or, with `panelVisible` false, a
+    /// document or Search in their place. Hidden, no terminal is attached and no screen arrives, so only a stream that
+    /// has not connected is one that is connecting (#575).
+    func showsTerminalConnecting(panelVisible: Bool) -> Bool {
+        guard isConnected, !inputReady, backendKind != .core || selectedPaneID != nil else { return false }
+        return panelVisible || !surfaceConnected
+    }
     var inputReady: Bool {
         presentationActive && isConnected && (!requiresSurfaceForInput || presentationProvider == nil ||
             (presentationEstablished && surfaceStream?.isReady == true))
@@ -737,6 +746,7 @@ final class HerdrStore: ObservableObject {
         paneTask = nil
         surfaceStream?.cancel()
         surfaceStream = nil
+        setIfChanged(\.surfaceConnected, false)
         surfaceTask?.cancel()
         surfaceTask = nil
         inputTask?.cancel()
@@ -1087,6 +1097,7 @@ final class HerdrStore: ObservableObject {
                 let size = await MainActor.run { () -> (Int, Int, Int, Int)? in
                     guard store.generation == currentGeneration, store.presentationEpoch == epoch else { return nil }
                     store.surfaceStream = stream
+                    store.setIfChanged(\.surfaceConnected, false)
                     store.setSurface(nil)
                     store.resetAgentView()
                     return (store.surfaceCols, store.surfaceRows, store.cellWidth, store.cellHeight)
@@ -1109,6 +1120,7 @@ final class HerdrStore: ObservableObject {
                                     stream.resize(cols: store.surfaceCols, rows: store.surfaceRows,
                                                   cellWidth: store.cellWidth, cellHeight: store.cellHeight)
                                 }
+                                store.setIfChanged(\.surfaceConnected, true)
                                 stream.setTerminalPanelVisible(store.isTerminalPanelVisible)
                                 if let focused = store.terminalFocused {
                                     stream.updateHost(theme: store.terminalTheme, focused: focused)
@@ -1161,6 +1173,7 @@ final class HerdrStore: ObservableObject {
                         // Endpoint failures invalidate connection work, independently of visual boots.
                         if store.backendKind == .core { store.actionEpoch = UUID() }
                         store.surfaceStream = nil
+                        store.setIfChanged(\.surfaceConnected, false)
                         store.setSurface(nil)
                         store.resetAgentView()
                         // Retried every second while the endpoint is missing.

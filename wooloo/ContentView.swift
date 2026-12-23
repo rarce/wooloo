@@ -971,7 +971,7 @@ private struct DestinationContentView: View {
             Spacer()
             if !herdr.isConnected {
                 Text("Disconnected").foregroundStyle(theme.warning)
-            } else if !herdr.inputReady && (herdr.backendKind != .core || herdr.selectedPaneID != nil) {
+            } else if herdr.showsTerminalConnecting(panelVisible: terminalVisible) {
                 Text("Connecting terminal…").foregroundStyle(theme.warning)
             }
             Button { window.showsFilesSidebar.toggle() } label: {
@@ -1008,11 +1008,19 @@ private struct DestinationContentView: View {
             .onChange(of: window.showsSearchTab) { _, _ in commands.prunePanels() }
     }
 
+    /// What the main panel shows: its own terminals, or a document or Search in their place.
+    private var mainPanelShows: PanelContent {
+        let layout = commands.panelLayout
+        return commands.mainPanelContent.flatMap { layout.contains($0) ? nil : $0 } ?? .main
+    }
+
+    private var terminalVisible: Bool { (herdr.isConnected || !documents.isEmpty) && mainPanelShows == .main }
+
     private var mainContent: some View {
         let layout = commands.panelLayout
-        let mainShows = commands.mainPanelContent.flatMap { layout.contains($0) ? nil : $0 } ?? .main
+        let mainShows = mainPanelShows
         let hasPanels = herdr.isConnected || !documents.isEmpty
-        let terminalVisible = hasPanels && mainShows == .main
+        let terminalVisible = terminalVisible
         return VStack(spacing: 0) {
             if hasPanels {
                 PanelLayoutView(layout: layout, mainShows: mainShows, drop: panelDrop,

@@ -1,4 +1,5 @@
 import WoolooTerminalEngine
+import os
 import XCTest
 @testable import wooloo
 
@@ -246,6 +247,43 @@ final class HerdrStoreCoreTests: XCTestCase {
         await waitUntil("surface") { store.surface?.paneIDs == ["t1"] }
         await waitUntil("input ready") { store.inputReady }
         XCTAssertTrue(store.findsInTerminal)
+    }
+
+    /// #575: with a document in front the terminals are not attached, so no screen of theirs arrives. That is not
+    /// connecting; a terminal stream that has not answered is.
+    func testAHiddenTerminalPanelSaysConnectingOnlyWhileTheStreamIsNot() async throws {
+        let fails = OSAllocatedUnfairLock(initialState: false)
+        HerdrStore.makeCoreBackend = { [core] session, _ in
+            CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in
+                if fails.withLock({ $0 }) { throw CoreProtocolError.closed }
+                return core!.connect()
+            })
+        }
+        store.requiresSurfaceForInput = true
+        let window = ObjectIdentifier(self)
+        // As a window restored with a document tab in front.
+        store.setTerminalPanelVisible(false, in: window)
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected && store.selectedPaneID != nil }
+        await waitUntil("the stream answered") { !store.showsTerminalConnecting(panelVisible: false) }
+        XCTAssertFalse(store.inputReady, "no screen arrives for a hidden panel")
+        XCTAssertTrue(core.callsTo("terminal.attach").isEmpty)
+        XCTAssertTrue(store.showsTerminalConnecting(panelVisible: true), "shown, it waits for its screen")
+
+        // The stream is lost and can't come back: that is said with the panel hidden too.
+        fails.withLock { $0 = true }
+        store.setPresentationActive(false)
+        store.setPresentationActive(true)
+        await waitUntil("said") { store.showsTerminalConnecting(panelVisible: false) }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(store.showsTerminalConnecting(panelVisible: false))
+
+        fails.withLock { $0 = false }
+        store.setTerminalPanelVisible(true, in: window)
+        await waitUntil("ready") { store.inputReady }
+        XCTAssertFalse(store.showsTerminalConnecting(panelVisible: true))
     }
 
     /// Keys can reach a watching pane before the window's activation does: they are kept and
