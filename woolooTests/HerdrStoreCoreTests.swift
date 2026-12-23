@@ -264,7 +264,7 @@ final class HerdrStoreCoreTests: XCTestCase {
         let detail = try XCTUnwrap(store.connectionDetail)
         XCTAssertFalse(detail.contains("herdr.sock"), detail)
         XCTAssertTrue(detail.hasPrefix("herdr-core session “wooloo-ui-test” on this Mac is not answering."), detail)
-        XCTAssertTrue(detail.contains("hc server status"), detail)
+        XCTAssertTrue(detail.contains("\nenv -u HC_SOCKET HC_SESSION=wooloo-ui-test hc server start\n"), detail)
 
         fails.withLock { $0 = false }
         await waitUntil("back") { store.isConnected }
@@ -274,6 +274,46 @@ final class HerdrStoreCoreTests: XCTestCase {
         store.connect(to: "wooloo-ui-test", startImmediately: false)
         XCTAssertEqual(store.connectionDetail, store.socketPath)
         XCTAssertTrue(store.socketPath.hasSuffix("herdr.sock"))
+    }
+
+    /// The command is pasted into a shell, where HC_SOCKET would win over the session. A stopped session gives the same
+    /// way out as one that does not answer. The store takes no session name with a space or a quote; the command is made
+    /// to survive one all the same.
+    func testTheAdvisedCommandReachesItsSessionInAShell() async throws {
+        let stopped = OSAllocatedUnfairLock(initialState: false)
+        HerdrStore.makeCoreBackend = { [core] session, _ in
+            CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in
+                if stopped.withLock({ $0 }) { throw HerdrSocketError.notRunning(path: "core", reason: "gone") }
+                throw CoreProtocolError.closed
+            })
+        }
+        /// What `hc` would be given: the line run by a shell, with `hc` swapped for a program that prints it.
+        func reached(_ line: some StringProtocol) throws -> String {
+            let shell = Process()
+            shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+            shell.arguments = ["-c", String(line).replacingOccurrences(
+                of: " hc server start", with: " /bin/sh -c 'printf %s \"${HC_SOCKET-none}|$HC_SESSION\"'")]
+            shell.environment = ["HC_SOCKET": "/another", "HC_SESSION": "another", "PATH": "/usr/bin:/bin"]
+            let output = Pipe()
+            shell.standardOutput = output
+            try shell.run()
+            shell.waitUntilExit()
+            return String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
+        for isStopped in [false, true] {
+            stopped.withLock { $0 = isStopped }
+            store.connect(toCore: "wooloo-ui-test")
+            await waitUntil("down") { store.errorMessage != nil && store.isServerStopped == isStopped }
+            let detail = try XCTUnwrap(store.connectionDetail)
+            XCTAssertEqual(detail.contains("is not answering"), !isStopped, detail)
+            XCTAssertEqual(detail.hasPrefix("Waiting for "), isStopped, detail)
+            let line = try XCTUnwrap(detail.split(separator: "\n").first { $0.contains(" hc server start") }, detail)
+            XCTAssertEqual(try reached(line), "none|wooloo-ui-test")
+            store.stop()
+        }
+        for name in ["my core", "it's", "$(false); `false`"] {
+            XCTAssertEqual(try reached(CrewMachines.command("server start", session: name)), "none|\(name)")
+        }
     }
 
     /// #575: with a document in front the terminals are not attached, so no screen of theirs arrives. That is not

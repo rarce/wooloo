@@ -2524,8 +2524,8 @@ private struct DestinationContentView: View {
     private var connectionState: some View {
         if herdr.backendKind == .core, herdr.isServerStopped {
             ContentUnavailableView("Disconnected", systemImage: "network.slash",
-                                   description: Text("Waiting for herdr-core session “\(herdr.sessionName)” on "
-                                       + "\(herdr.machine?.label ?? "this Mac") to restart."))
+                                   description: Text(herdr.connectionDetail ?? ""))
+                .textSelection(.enabled)
         } else if managesRuntime && herdr.machine == nil && herdr.isServerStopped {
             VStack(spacing: 8) {
                 Image(systemName: "power")

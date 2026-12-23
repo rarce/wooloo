@@ -848,12 +848,15 @@ final class HerdrStore: ObservableObject {
         guard backendKind == .core else { return socketPath }
         guard destinationEnabled, !isConnected else { return nil }
         let place = machine?.label ?? "this Mac"
+        let core = "herdr-core session “\(sessionName)” on \(place)"
         // Without a backend (no `hc` here) nothing is retrying, and the message says what to install.
-        guard coreBackend != nil, errorMessage != nil || isServerStopped else {
-            return "herdr-core session “\(sessionName)” on \(place)"
-        }
-        return "herdr-core session “\(sessionName)” on \(place) is not answering. wooloo keeps trying; if it stays down, "
-            + "run HC_SESSION=\(sessionName) hc server status there, or choose another session in the sidebar."
+        guard coreBackend != nil, errorMessage != nil || isServerStopped else { return core }
+        // A stopped session's screen already says it is disconnected.
+        let state = isServerStopped ? "Waiting for \(core) to restart." : "\(core) is not answering."
+        // `start`, not `status`: that one starts a core too, for a session that has none, without saying so.
+        return "\(state) wooloo keeps trying; if it stays down, this starts it there if it is stopped:\n"
+            + CrewMachines.command("server start", session: sessionName)
+            + "\nOr choose another session in the sidebar."
     }
 
     var isConnected: Bool { snapshot != nil && errorMessage == nil }
