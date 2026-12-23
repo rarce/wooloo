@@ -2482,6 +2482,27 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(h.sent("fx-dev").count, 1)
     }
 
+    /// What Claude suggests after a turn is not a draft; the same words typed are (0.6.0 Mac checks, 1.6). The paints are
+    /// real ones (Fixtures/PromptDraft).
+    func testASuggestionInThePromptDoesNotStopARestartAndTheSameWordsTypedDo() throws {
+        let h = try startedOnAnOlderClaude()
+        let address = try XCTUnwrap(h.address("fx-dev"))
+        h.core.update {
+            $0.facts[address]?["cols"] = 200
+            $0.facts[address]?["rows"] = 120
+        }
+        h.screen("fx-dev", Self.prompt(typed: "yes"))
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/PromptDraft")
+        let draft = try Data(contentsOf: fixtures.appendingPathComponent("styled-draft.vt"))
+        h.core.update { $0.initialPaint = draft }
+        XCTAssertEqual(try h.restart(["fx-dev"]).entries, [.init(role: "fx-dev", outcome: .leftAlone("has a draft"))])
+        XCTAssertEqual(h.sent("fx-dev").count, 1, "nothing typed")
+
+        let suggestion = try Data(contentsOf: fixtures.appendingPathComponent("styled-suggestion.vt"))
+        h.core.update { $0.initialPaint = suggestion }
+        XCTAssertEqual(try h.restart(["fx-dev"]).entries, [.init(role: "fx-dev", outcome: .restarted(.init(2, 1, 70)))])
+    }
+
     func testADraftThatCoreHoldsCancelsTheExitAndNothingIsTyped() throws {
         let h = try startedOnAnOlderClaude()
         h.tools.timing.restartSend = 0.2

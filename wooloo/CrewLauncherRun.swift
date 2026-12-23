@@ -615,8 +615,11 @@ extension CrewLauncher {
             do { screen = try connection.call("terminal.read", ["terminal": pane, "lines": 0], as: CoreReadResult.self).text } catch {
                 throw Failure("could not read the prompt of \(name) in \(pane): \(Self.describe(error))")
             }
+            var draft = PromptDraft.read(screen)
+            // The text has no styles: what Claude suggests after a turn reads like a draft until the screen is painted.
+            if draft == .text, paintedPromptHoldsOnlySuggestion(pane) { draft = .empty }
             let current = try restartFacts(pane: pane, name: name)
-            let verdict = CrewRestart.verdict(current, draft: PromptDraft.read(screen))
+            let verdict = CrewRestart.verdict(current, draft: draft)
             if let outcome = said(verdict) { return outcome }
             guard case .ready(let sendIf) = verdict else { return .leftAlone("not ready") }
             try checkCancelled()
@@ -660,6 +663,29 @@ extension CrewLauncher {
                     tools.sleep(tools.timing.poll)
                 }
             }
+        }
+
+        /// Attaches to `pane` watching only (nothing is typed, its size stays) and reads the styled screen. False when
+        /// it can't be read.
+        private func paintedPromptHoldsOnlySuggestion(_ pane: String) -> Bool {
+            struct Size: Decodable { let cols: Int; let rows: Int }
+            guard let size = try? connection.call("terminal.get", ["terminal": pane], as: Size.self),
+                  let attached = try? connection.call("terminal.attach", ["terminal": pane, "cols": size.cols, "rows": size.rows,
+                                                                          "history": 0, "observe": true] as [String: Any],
+                                                      as: CoreAttachResult.self) else { return false }
+            let lock = NSLock()
+            var paint = Data()
+            connection.route(channel: attached.channel, onData: { data in lock.withLock { paint.append(data) } }, onClose: {})
+            defer { connection.discard(channel: attached.channel) }
+            // The paint has no end mark: it is whole once no more of it comes. A part of one leaves the cursor elsewhere.
+            var seen = 0
+            for _ in 0..<8 {
+                tools.sleep(tools.timing.poll)
+                let count = lock.withLock { paint.count }
+                if count > 0, count == seen { break }
+                seen = count
+            }
+            return CrewLauncher.paintHoldsOnlySuggestion(lock.withLock { paint }, cols: size.cols, rows: size.rows)
         }
 
         /// The version of `claude` a launch in this run runs, read once.

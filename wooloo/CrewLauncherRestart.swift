@@ -1,4 +1,5 @@
 import Foundation
+import WoolooTerminalEngine
 
 extension CrewLauncher {
     /// Restarting roles' Claude to apply an update (#504).
@@ -175,5 +176,18 @@ extension CrewLauncher {
         let version = after.first { $0.labels["crew.tab"] == role }
             .flatMap { $0.labels[CrewRestart.versionLabel] }.flatMap(CrewClaudeAvailability.Version.init(parsing:))
         return (.restarted(version), run.warnings)
+    }
+}
+
+extension CrewLauncher {
+    /// `PromptDraft.holdsOnlySuggestion` of what an attach painted on a terminal of `cols` by `rows`.
+    static func paintHoldsOnlySuggestion(_ paint: Data, cols: Int, rows: Int) -> Bool {
+        guard cols > 0, rows > 0, let terminal = try? VTTerminal(cols: cols, rows: rows, scrollbackBytes: 0) else { return false }
+        terminal.write(paint)
+        guard let frame = terminal.frame(), let cursor = frame.cursor else { return false }
+        let cells = (0..<frame.rowCount).map { row in
+            (frame.rows[row] ?? []).map { PromptDraft.Cell(text: $0.text, faint: $0.style.contains(.faint), inverse: $0.style.contains(.inverse)) }
+        }
+        return PromptDraft.holdsOnlySuggestion(cells, cursorColumn: cursor.x, cursorRow: cursor.y)
     }
 }

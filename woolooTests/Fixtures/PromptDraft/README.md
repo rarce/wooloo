@@ -16,6 +16,10 @@ A role started by wooloo's crew runs `claude -n <role>`, and Claude then writes 
 Both edges of the box are 200 characters wide in these two, the name included, and `PromptDraft.read` relies on it: it does
 not read a box whose edges differ in width (#512). `CrewRestartTests.testPromptDraftReadsRealScreens` reads all six screens.
 
+`styled-suggestion.vt` and `styled-draft.vt` are what an observe-only `terminal.attach` paints (Claude Code 2.1.356,
+herdr-core 0.1.23, 200 by 120): after a turn, with the suggestion `yes` in the prompt (faint, cursor at the start), and with
+`yes` typed and not sent. Their status line, plan name, folder and branch are neutral text.
+
 Sanitised before they were committed: the screens come from a real account, so the plan name, the plan usage and its reset
 time in the status line, the free-credits note in the slash menu, and the names and descriptions of the plugin commands in
 that menu are replaced by neutral text of the same width, and clock times by "done 9:00 AM". The prompt box, its rules and
