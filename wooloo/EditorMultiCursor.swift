@@ -932,9 +932,9 @@ final class EditorMultiCursorCoordinator: TextViewCoordinator {
         let edits = EditorLineComment.toggle(textView.selectionManager.textSelections.map(\.range),
                                              in: textView.textStorage.string as NSString, marks: marks)
         guard !edits.isEmpty else { return }
-        textView.undoManager?.beginUndoGrouping()
-        for edit in edits { textView.replaceCharacters(in: edit.range, with: edit.string) }
-        textView.undoManager?.endUndoGrouping()
+        textView.asOneUndoStep {
+            for edit in edits { textView.replaceCharacters(in: edit.range, with: edit.string) }
+        }
     }
 
     private func selectOccurrence(_ selection: MultiCursorSelection, text: NSString, backward: Bool,

@@ -2615,6 +2615,40 @@ final class EditorMultiCursorTests: XCTestCase {
         XCTAssertEqual(selectionChanges, 1)
     }
 
+    /// #576: Toggle Line Comment, Indent and Outdent over several lines are one undo step each, which joins neither the
+    /// edit before nor the one typed after. They grouped on `NSUndoManager`, which the editor's stack does not read.
+    func testCommentAndIndentOverSeveralLinesAreOneUndoStep() throws {
+        let original = "    one\n    two\n    three\n"
+        let (coordinator, view) = try makeEditor(text: original)
+        coordinator.lineCommentMarks = .line("//")
+        for command in [EditorCommand.toggleLineComment, .indentLines, .outdentLines] {
+            view.replaceCharacters(in: NSRange(location: 0, length: view.textStorage.length), with: original)
+            view._undoManager?.clearStack()
+            // Where the command's first line starts, which automatic grouping would join.
+            view.replaceCharacters(in: range(0), with: "x")
+            let before = view.string
+            view.selectionManager.setSelectedRanges([range(0, view.textStorage.length - 1)])
+            try settle()
+
+            XCTAssertTrue(coordinator.perform(command), command.title)
+            let changed = view.string
+            XCTAssertNotEqual(changed, before, command.title)
+            view.replaceCharacters(in: range(view.textStorage.length), with: "y")
+
+            view.undoManager?.undo()
+            XCTAssertEqual(view.string, changed, "\(command.title): what is typed after is its own step")
+            view.undoManager?.undo()
+            XCTAssertEqual(view.string, before, "\(command.title): one undo takes back the whole command, and only it")
+            view.undoManager?.undo()
+            XCTAssertEqual(view.string, original, command.title)
+
+            view.undoManager?.redo()
+            XCTAssertEqual(view.string, before, command.title)
+            view.undoManager?.redo()
+            XCTAssertEqual(view.string, changed, "\(command.title): one redo brings it back")
+        }
+    }
+
     /// A caller's group (Revert Change, a reload from disk, Replace All) is an undo step of its own: it joins
     /// neither the edit before it nor the one typed after it, however close they are, and redo mirrors it.
     func testACallersUndoGroupIsAStepOfItsOwn() throws {
