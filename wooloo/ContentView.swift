@@ -254,7 +254,13 @@ private struct DestinationContentView: View {
         .overlay { HerdrToastStack(notifier: notifier) }
         .overlay { InactiveWindowOverlay(background: theme.contentBackground) }
         .background { TerminalHostObserver(store: herdr, theme: theme).id(herdr.contextID).frame(width: 0, height: 0) }
-        .background { WorkspaceDiskComparisonPresenter(store: documentStore).frame(width: 0, height: 0) }
+        .background {
+            // Outside the window's environment above, so its sheet is given the theme as the others are: it drew in the
+            // default dark theme whatever the window's (#575).
+            WorkspaceDiskComparisonPresenter(store: documentStore).frame(width: 0, height: 0)
+                .environment(\.woolooTheme, theme)
+                .environment(\.woolooTypography, textScale)
+        }
         .background { WorkspaceSessionWindowGuard(store: documentStore).frame(width: 0, height: 0) }
     }
 
