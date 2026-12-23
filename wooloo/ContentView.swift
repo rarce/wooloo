@@ -1227,6 +1227,9 @@ private struct DestinationContentView: View {
         actions.onReplaceText = { revision, range, text in
             documentStore.replaceText(id, in: range, with: text, ifRevision: revision)
         }
+        actions.liveDocument = { [document] in
+            documentStore.binding(for: id, backupID: document.backupID, hint: index, fallback: document)
+        }
         // Review also opens for a file on an SSH machine (#452): the worktree's root and the file's path come from the
         // helper, and `openReview(root:)` shows the worktree's one tab.
         actions.onReviewChange = document.kind == .file && !document.isUntitled

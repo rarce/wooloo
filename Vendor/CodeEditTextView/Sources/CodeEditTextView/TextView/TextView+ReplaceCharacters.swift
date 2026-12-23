@@ -35,7 +35,7 @@ extension TextView {
                 TextMutation(string: string as String, range: range, limit: textStorage.length)
             )
             if ranges.count > 1, !groupsRanges, let undoManager = _undoManager, !undoManager.isGrouping {
-                undoManager.beginGrouping()
+                undoManager.continueGrouping()
                 groupsRanges = true
             }
             textStorage.replaceCharacters(

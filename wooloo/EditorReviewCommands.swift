@@ -24,7 +24,12 @@ struct EditorReviewCommands {
     /// The one registration: the target asks this table what applies and what to run.
     @MainActor
     func register(on target: ReviewCommandTarget, owner: UUID) {
-        let table = self
-        target.register(owner, available: { table.isAvailable($0) }, titles: { table.title($0) }) { table.perform($0) }
+        Self.register(on: target, owner: owner) { self }
+    }
+
+    /// As above, for a table made again at each question, which answers with the view's state as it is then.
+    @MainActor
+    static func register(on target: ReviewCommandTarget, owner: UUID, table: @escaping () -> EditorReviewCommands) {
+        target.register(owner, available: { table().isAvailable($0) }, titles: { table().title($0) }) { table().perform($0) }
     }
 }

@@ -229,6 +229,25 @@ final class CrewRestartTests: XCTestCase {
         XCTAssertEqual(try read("prompt-role-draft"), .text)
     }
 
+    /// Faint text alone is not enough, nor the cursor alone: a suggestion has both.
+    func testOnlyAFaintTextWithTheCursorAtItsStartIsASuggestion() throws {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/PromptDraft")
+        func paint(_ name: String) throws -> String {
+            try XCTUnwrap(String(data: Data(contentsOf: dir.appendingPathComponent(name)), encoding: .utf8))
+        }
+        func holds(_ text: String) -> Bool { CrewLauncher.paintHoldsOnlySuggestion(Data(text.utf8), cols: 200, rows: 120) }
+        let suggestion = try paint("styled-suggestion.vt"), draft = try paint("styled-draft.vt")
+        XCTAssertTrue(holds(suggestion))
+        XCTAssertFalse(holds(draft))
+        // A draft with the cursor taken back to its start, and faint text with the cursor past it.
+        XCTAssertFalse(holds(draft.replacingOccurrences(of: "\u{1b}[117;6H", with: "\u{1b}[117;3H")))
+        XCTAssertFalse(holds(suggestion.replacingOccurrences(of: "\u{1b}[117;3H", with: "\u{1b}[117;6H")))
+        // Typed text with a faint completion after it, and a paint cut short.
+        XCTAssertFalse(holds(suggestion.replacingOccurrences(of: "\u{1b}[2myes", with: "ye\u{1b}[2ms")))
+        XCTAssertFalse(holds(String(suggestion.prefix(suggestion.count / 2))))
+        XCTAssertFalse(holds(""))
+    }
+
     func testAnEmptyPromptIsEmpty() {
         XCTAssertEqual(PromptDraft.read(screen(["> "])), .empty)
         XCTAssertEqual(PromptDraft.read(screen([">"])), .empty)

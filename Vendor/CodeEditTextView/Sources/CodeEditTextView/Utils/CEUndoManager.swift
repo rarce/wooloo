@@ -49,6 +49,8 @@ public class CEUndoManager {
     /// Represents a group of mutations that should be treated as one mutation when undoing/redoing.
     private struct UndoGroup {
         var mutations: [Mutation]
+        /// wooloo patch: takes no more mutations. Set when a caller's group ends.
+        var isClosed = false
     }
 
     /// A single undo mutation.
@@ -75,6 +77,10 @@ public class CEUndoManager {
 
     private weak var textView: TextView?
     private(set) public var isGrouping: Bool = false
+    /// wooloo patch: the group of the last ``beginGrouping()`` has no mutation yet, so the first one starts a step.
+    private var startsStep = false
+    /// wooloo patch: ``endGrouping()`` closes the step, unless the group was ``continueGrouping()``'s.
+    private var closesStep = false
     /// True when the manager is ignoring mutations.
     private var isDisabled: Bool = false
 
@@ -150,7 +156,7 @@ public class CEUndoManager {
             return
         }
         let newMutation = Mutation(mutation: mutation, inverse: textStorage.inverseMutation(for: mutation))
-        if !undoStack.isEmpty, let lastMutation = undoStack.last?.mutations.last {
+        if !startsStep, let last = undoStack.last, !last.isClosed, let lastMutation = last.mutations.last {
             if isGrouping || shouldContinueGroup(newMutation, lastMutation: lastMutation) {
                 undoStack[undoStack.count - 1].mutations.append(newMutation)
             } else {
@@ -162,13 +168,27 @@ public class CEUndoManager {
             )
         }
 
+        startsStep = false
         redoStack.removeAll()
     }
 
     // MARK: - Grouping
 
-    /// Groups all incoming mutations.
+    /// Groups all incoming mutations into an undo step of their own.
     public func beginGrouping() {
+        guard !isGrouping else {
+            assertionFailure("UndoManager already in a group. Call `endGrouping` before this can be called.")
+            return
+        }
+        isGrouping = true
+        // wooloo patch: joined neither to the step before nor to what is registered after `endGrouping()`.
+        startsStep = true
+        closesStep = true
+    }
+
+    /// wooloo patch: groups all incoming mutations into the last step, which stays open to the edits after it. For an
+    /// edit made of several mutations whose first one is already registered and grouped as typing is.
+    public func continueGrouping() {
         guard !isGrouping else {
             assertionFailure("UndoManager already in a group. Call `endGrouping` before this can be called.")
             return
@@ -183,6 +203,12 @@ public class CEUndoManager {
             return
         }
         isGrouping = false
+        // Not after a group with no mutation: the typing around it is still one step.
+        if closesStep, !startsStep, !undoStack.isEmpty {
+            undoStack[undoStack.count - 1].isClosed = true
+        }
+        startsStep = false
+        closesStep = false
     }
 
     /// Determines whether or not two mutations should be grouped.

@@ -19,6 +19,33 @@ enum PromptDraft {
         let contents: [String]
     }
 
+    /// A cell of a painted screen, with the styles that tell Claude's suggestion from typed text.
+    struct Cell: Equatable, Sendable {
+        var text: String
+        var faint: Bool
+        var inverse: Bool
+    }
+
+    /// Whether the prompt box of a painted screen holds nothing but Claude's suggestion for the next prompt, which it draws
+    /// faint in an empty prompt with the cursor at its start (2.1.356). Typed text is never faint, and typing moves the
+    /// cursor off the start: both must agree, so that no draft is ever taken for a suggestion. The cell under the cursor
+    /// may be inverse, as a drawn cursor is. Anything else is not a suggestion, a box with side borders included.
+    static func holdsOnlySuggestion(_ rows: [[Cell]], cursorColumn: Int, cursorRow: Int) -> Bool {
+        guard let box = box(in: rows.map { $0.map { $0.text.isEmpty ? " " : $0.text }.joined() }) else { return false }
+        let first = box.lines.lowerBound + 1
+        // The mark, a space, and the cursor: where the text of an empty prompt starts.
+        let start = 2
+        guard cursorRow == first, cursorColumn == start, let mark = rows[first].first?.text.first, marks.contains(mark) else { return false }
+        var suggested = false
+        for row in first..<(box.lines.upperBound - 1) {
+            for (column, cell) in rows[row].enumerated() where !(row == first && column == 0) {
+                if cell.text.allSatisfy(\.isWhitespace) { continue }
+                if cell.faint { suggested = true } else if !(cell.inverse && row == first && column == start) { return false }
+            }
+        }
+        return suggested
+    }
+
     static func read(_ screen: String) -> Reading {
         guard let box = box(in: lines(of: screen)), let first = box.contents.first else { return .unknown }
         let typed = ([String(first.dropFirst())] + box.contents.dropFirst()).map { $0.trimmingCharacters(in: .whitespaces) }
@@ -72,8 +99,9 @@ enum PromptDraft {
         return hasSides ? trimmed.map { $0.dropFirst().dropLast().trimmingCharacters(in: .whitespaces) } : trimmed
     }
 
-    /// The dim suggestion Claude shows in an empty prompt: `Try "…"`. The text of a screen has no colors, so a draft typed
-    /// as exactly `Try "…"` cannot be told from it and reads as empty: a known limit.
+    /// The first suggestion Claude shows in an empty prompt: `Try "…"`. The text of a screen has no colors, so a draft typed
+    /// as exactly `Try "…"` cannot be told from it and reads as empty: a known limit. Any other suggestion reads as text
+    /// here, and takes a painted screen to tell (`holdsOnlySuggestion`).
     private static func isPlaceholder(_ text: String) -> Bool {
         text.hasPrefix("Try \"") && text.hasSuffix("\"")
     }

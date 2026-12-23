@@ -31,18 +31,22 @@ enum CrewRestart {
         var app: String?
         /// The state wooloo shows (`AgentStatusRules.effective`): `working`, `idle`, `done`, `blocked`, `error`…
         var state: String?
+        /// Core's own word for the root record, which is what `terminal.send`'s `if` is compared with: a finished turn
+        /// that was seen reads `idle` in `state` and stays `done` here.
+        var coreState: String?
         /// A question is open, from the root or a child record (`AgentStatusRules.needsYou`).
         var asking: Bool
         var labels: [String: String]
 
         init(live: Bool = true, shellPid: Int64? = nil, foregroundPid: Int64? = nil, foregroundArgv: [String] = [],
-             app: String? = nil, state: String? = nil, asking: Bool = false, labels: [String: String] = [:]) {
+             app: String? = nil, state: String? = nil, coreState: String? = nil, asking: Bool = false, labels: [String: String] = [:]) {
             self.live = live
             self.shellPid = shellPid
             self.foregroundPid = foregroundPid
             self.foregroundArgv = foregroundArgv
             self.app = app
             self.state = state
+            self.coreState = coreState ?? state
             self.asking = asking
             self.labels = labels
         }
@@ -91,7 +95,8 @@ enum CrewRestart {
     typealias Draft = PromptDraft.Reading
 
     enum Verdict: Equatable, Sendable {
-        /// Safe, as far as what was read says. `sendIf` is the state to hand core's `if`: `idle` only; core takes no `done`.
+        /// Safe, as far as what was read says. `sendIf` is the state to hand core's `if`: core's own `idle` only; core takes
+        /// no `done`, so a role core calls `done` is sent to without it, right after its facts are read again.
         case ready(sendIf: String?)
         /// No live terminal: nothing to restart.
         case notRunning
@@ -117,11 +122,9 @@ enum CrewRestart {
         guard facts.live else { return .notRunning }
         guard facts.claudeInFront else { return .refused("Claude is not in front") }
         if facts.asking { return .refused("asks a question") }
-        let sendIf: String?
         switch facts.state {
         case "working": return .busy("working")
-        case "idle": sendIf = "idle"
-        case "done": sendIf = nil
+        case "idle", "done": break
         case "blocked": return .refused("asks a question")
         default: return .refused("its state is unknown")
         }
@@ -132,7 +135,7 @@ enum CrewRestart {
         switch draft {
         case .text?: return .refused("has a draft")
         case .unknown?: return .refused(unreadablePrompt)
-        case .empty?, nil: return .ready(sendIf: sendIf)
+        case .empty?, nil: return .ready(sendIf: facts.coreState == "idle" ? "idle" : nil)
         }
     }
 

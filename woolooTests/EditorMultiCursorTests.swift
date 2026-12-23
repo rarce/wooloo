@@ -2615,6 +2615,46 @@ final class EditorMultiCursorTests: XCTestCase {
         XCTAssertEqual(selectionChanges, 1)
     }
 
+    /// A caller's group (Revert Change, a reload from disk, Replace All) is an undo step of its own: it joins
+    /// neither the edit before it nor the one typed after it, however close they are, and redo mirrors it.
+    func testACallersUndoGroupIsAStepOfItsOwn() throws {
+        let (_, view) = try makeEditor(text: "one two\n")
+        view._undoManager?.clearStack()
+        view.replaceCharacters(in: range(0), with: "a")
+        view._undoManager?.beginGrouping()
+        // Right where the edit before ends, which the automatic grouping would join.
+        view.replaceCharacters(in: range(1), with: "b")
+        view.replaceCharacters(in: range(6, 3), with: "2")
+        view._undoManager?.endGrouping()
+        let grouped = view.string
+        view.replaceCharacters(in: range(2), with: "c")
+        XCTAssertEqual(view.string, "abcone 2\n")
+
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, grouped, "the edit after the group is its own step")
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, "aone two\n", "one undo takes back the group alone, all of it")
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, "one two\n")
+
+        view.undoManager?.redo()
+        XCTAssertEqual(view.string, "aone two\n")
+        view.undoManager?.redo()
+        XCTAssertEqual(view.string, grouped)
+        view.replaceCharacters(in: range(2), with: "d")
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, grouped, "a redone group still takes no more edits")
+
+        // An empty group leaves the typing around it as one step.
+        view._undoManager?.clearStack()
+        view.replaceCharacters(in: range(view.textStorage.length), with: "x")
+        view._undoManager?.beginGrouping()
+        view._undoManager?.endGrouping()
+        view.replaceCharacters(in: range(view.textStorage.length), with: "y")
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, grouped)
+    }
+
     func testASkippedLayoutKeepsTheHiddenEditAnchorUntilTheOuterTransactionEnds() throws {
         let unit = "one mediumword longerIdentifier βeta 👩🏽‍💻 short varied words; "
         let (_, view) = try makeEditor(text: String(repeating: unit, count: 300), wrapLines: true, width: 430)
