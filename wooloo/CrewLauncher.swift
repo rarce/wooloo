@@ -47,11 +47,29 @@ enum CrewLauncher {
     /// turn on. Every folder is looked in: one saved from another folder exists all the same. True when the directory
     /// can't be listed, so that what can't be told is never taken for "nothing there".
     static func conversationSaved(_ id: String, configuration: String? = nil) -> Bool {
-        let directory = configuration ?? ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"]
-            ?? NSHomeDirectory() + "/.claude"
-        let projects = directory + "/projects"
+        let projects = claudeDirectory(configuration) + "/projects"
         guard let folders = try? FileManager.default.contentsOfDirectory(atPath: projects) else { return true }
         return folders.contains { FileManager.default.fileExists(atPath: "\(projects)/\($0)/\(id).jsonl") }
+    }
+
+    /// Whether a `claude` that runs the conversation `id` now keeps its records in this configuration directory: it
+    /// writes `sessions/<pid>.json` there from its start, before any turn, and removes it on exit. A role's shell may
+    /// set a `CLAUDE_CONFIG_DIR` the app does not have; then nothing is found, and `conversationSaved` says nothing
+    /// about that role (#576).
+    static func conversationRuns(_ id: String, configuration: String? = nil) -> Bool {
+        struct Record: Decodable { let sessionId: String; let pid: pid_t }
+        let sessions = claudeDirectory(configuration) + "/sessions"
+        guard let files = try? FileManager.default.contentsOfDirectory(atPath: sessions) else { return false }
+        return files.contains { file in
+            guard file.hasSuffix(".json"), let data = FileManager.default.contents(atPath: "\(sessions)/\(file)"),
+                  let record = try? JSONDecoder().decode(Record.self, from: data), record.sessionId == id, record.pid > 0
+            else { return false }
+            return kill(record.pid, 0) == 0 || errno == EPERM
+        }
+    }
+
+    private static func claudeDirectory(_ configuration: String?) -> String {
+        configuration ?? ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] ?? NSHomeDirectory() + "/.claude"
     }
 
     /// What the machine provides, replaceable in tests.
@@ -77,6 +95,8 @@ enum CrewLauncher {
         var claudeVersion: @Sendable () -> String? = { nil }
         /// Whether Claude saved the conversation with this id (it does at its first turn). True when that can't be told.
         var conversationSaved: @Sendable (_ id: String) -> Bool = { CrewLauncher.conversationSaved($0) }
+        /// Whether a `claude` running this conversation is seen where `conversationSaved` looks.
+        var conversationRuns: @Sendable (_ id: String) -> Bool = { CrewLauncher.conversationRuns($0) }
     }
 
     /// Runs `body`, giving any error from the crew's own helpers the words the Crew tab shows.

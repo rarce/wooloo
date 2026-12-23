@@ -125,6 +125,8 @@ extension CrewLauncher {
         run.skillInstalled = CrewPlanInputs.skillInstalled(root: root, host: tools.host)
         run.claude = environment.claude
 
+        // Asked while its claude still runs: only then can it be told where the role keeps its conversations.
+        run.readsItsConversations = tools.conversationRuns(conversation)
         if let stopped = try run.exitClaude(name: role, pane: terminal.address) { return (stopped, run.warnings) }
 
         // The shell is back: the role is stopped, and whatever happens now ends with it stopped. Anything that goes
@@ -186,7 +188,7 @@ extension CrewLauncher {
         terminal.write(paint)
         guard let frame = terminal.frame(), let cursor = frame.cursor else { return false }
         let cells = (0..<frame.rowCount).map { row in
-            (frame.rows[row] ?? []).map { PromptDraft.Cell(text: $0.text, faint: $0.style.contains(.faint), inverse: $0.style.contains(.inverse)) }
+            (frame.rows[row] ?? []).map { PromptDraft.Cell(text: $0.text, faint: $0.style.contains(.faint)) }
         }
         return PromptDraft.holdsOnlySuggestion(cells, cursorColumn: cursor.x, cursorRow: cursor.y)
     }

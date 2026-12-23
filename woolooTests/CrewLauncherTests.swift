@@ -47,6 +47,7 @@ final class CrewLauncherTests: XCTestCase {
             core.tracksShells = true
             // Never this Mac's own conversations: a test that needs one with no turn says so.
             self.tools.conversationSaved = { _ in true }
+            self.tools.conversationRuns = { _ in true }
         }
 
         var common: String { (try? CrewLauncherTests.git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"])) ?? "" }
@@ -2449,6 +2450,40 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertTrue(sent.last?.hasPrefix("claude --session-id \(session) -n fx-dev ") == true, "\(sent)")
         XCTAssertEqual(h.labels("fx-dev")?["crew.session"], session)
         XCTAssertTrue(report.warnings.contains { $0.contains("fx-dev had no turn yet") }, "\(report.warnings)")
+    }
+
+    /// #576: a role whose shell sets another CLAUDE_CONFIG_DIR keeps its conversations where wooloo does not look. No
+    /// transcript in wooloo's folder then says nothing, so no second conversation is started under the id.
+    func testARoleWhoseClaudeIsNotSeenInTheAppsFolderIsNotStartedAgain() throws {
+        let h = try startedOnAnOlderClaude()
+        let session = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        let apps = try makeDirectory()
+        try FileManager.default.createDirectory(atPath: apps + "/projects/-tmp-other", withIntermediateDirectories: true)
+        h.core.update { $0.lostConversations = [session] }
+        h.tools.conversationSaved = { CrewLauncher.conversationSaved($0, configuration: apps) }
+        h.tools.conversationRuns = { CrewLauncher.conversationRuns($0, configuration: apps) }
+        let report = try h.restart(["fx-dev"])
+        XCTAssertEqual(report.entries, [.init(role: "fx-dev", outcome: .couldNotResume(session))])
+        XCTAssertFalse(h.sent("fx-dev").dropFirst().contains { $0.contains("--session-id") }, "\(h.sent("fx-dev"))")
+    }
+
+    func testAClaudeIsSeenOnlyByALiveProcessOfThatConversation() throws {
+        let configuration = try makeDirectory()
+        XCTAssertFalse(CrewLauncher.conversationRuns("a", configuration: configuration), "no records")
+        let sessions = configuration + "/sessions"
+        try FileManager.default.createDirectory(atPath: sessions, withIntermediateDirectories: true)
+        func record(_ file: String, _ text: String) throws { try Data(text.utf8).write(to: URL(fileURLWithPath: "\(sessions)/\(file)")) }
+        let ended = Process()
+        ended.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try ended.run()
+        ended.waitUntilExit()
+        try record("1.json", "not JSON")
+        try record("2.json", #"{"sessionId":"a","pid":\#(ended.processIdentifier)}"#)
+        try record("3.json", #"{"sessionId":"b","pid":\#(getpid())}"#)
+        XCTAssertFalse(CrewLauncher.conversationRuns("a", configuration: configuration), "its process ended")
+        XCTAssertTrue(CrewLauncher.conversationRuns("b", configuration: configuration))
+        try record("4.json", #"{"sessionId":"a","pid":\#(getpid()),"more":1}"#)
+        XCTAssertTrue(CrewLauncher.conversationRuns("a", configuration: configuration))
     }
 
     /// Only a conversation Claude saved nowhere counts as none; what can't be told counts as saved.
