@@ -2615,6 +2615,37 @@ final class EditorMultiCursorTests: XCTestCase {
         XCTAssertEqual(selectionChanges, 1)
     }
 
+    /// #575: the popover of a note's icon points at the icon, at the top and scrolled, past wrapped lines.
+    func testTheNotePopoverPointsAtItsIcon() throws {
+        for (wraps, line) in [(false, 8), (false, 100), (true, 30)] {
+            let marks = EditorNoteMarksCoordinator()
+            let text = (1...200).map { "line \($0) " + String(repeating: "word ", count: $0 % 3 == 0 ? 40 : 1) }.joined(separator: "\n")
+            let (_, view) = try makeEditor(text: text, wrapLines: wraps, coordinators: [marks])
+            let window = try XCTUnwrap(view.window)
+            window.setFrameOrigin(NSPoint(x: 200, y: 300))
+            window.orderFrontRegardless()
+            defer { window.orderOut(nil) }
+            marks.marks = [EditorNoteMark(line: line, noteIDs: [UUID()])]
+            try settle(0.2)
+            // Scrolled twice: the first time lays out the lines above, which moves the line.
+            for _ in 0..<2 {
+                let top = try XCTUnwrap(view.layoutManager.textLineForIndex(line - 1)).yPos
+                view.scrollToVisible(NSRect(x: 0, y: max(top - 100, 0), width: 10, height: 250))
+                try settle(0.2)
+            }
+            let gutter = try XCTUnwrap(view.enclosingScrollView?.subviews.flatMap(\.subviews).compactMap { $0 as? GutterView }.first)
+            let icon = try XCTUnwrap(gutter.subviews.compactMap { $0 as? EditorNoteMarkView }.first)
+            XCTAssertFalse(icon.visibleRect.isEmpty, "line \(line) is in view")
+            let popover = EditorNoteMarkPopover.show(texts: ["a note"], more: 0, at: icon, openInTray: nil)
+            popover.animates = false
+            defer { popover.close() }
+            try settle(0.3)
+            let onScreen = window.convertToScreen(icon.convert(icon.bounds, to: nil))
+            let frame = try XCTUnwrap(popover.contentViewController?.view.window?.frame)
+            XCTAssertEqual(frame.midY, onScreen.midY, accuracy: 8, "line \(line), wraps \(wraps)")
+        }
+    }
+
     /// A caller's group (Revert Change, a reload from disk, Replace All) is an undo step of its own: it joins
     /// neither the edit before it nor the one typed after it, however close they are, and redo mirrors it.
     func testACallersUndoGroupIsAStepOfItsOwn() throws {

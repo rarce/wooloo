@@ -199,6 +199,23 @@ struct EditorNoteMarkPopover: View {
     let more: Int
     let openInTray: () -> Void
 
+    /// Shows the popover pointing at `mark`, the note's icon.
+    @discardableResult
+    static func show(texts: [String], more: Int, at mark: NSView, openInTray: (() -> Void)?) -> NSPopover {
+        let popover = NSPopover()
+        popover.behavior = .transient
+        let host = NSHostingController(rootView: EditorNoteMarkPopover(texts: texts, more: more, openInTray: { [weak popover] in
+            popover?.close()
+            openInTray?()
+        }))
+        popover.contentViewController = host
+        // Sized before it is placed. SwiftUI's controller says 320 by 320 until it is laid out, and AppKit keeps the top
+        // edge when the popover then shrinks, which left it above the icon by half the difference (#575).
+        popover.contentSize = host.sizeThatFits(in: NSSize(width: 1000, height: 1000))
+        popover.show(relativeTo: mark.bounds, of: mark, preferredEdge: .maxX)
+        return popover
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(texts.enumerated()), id: \.offset) { index, text in

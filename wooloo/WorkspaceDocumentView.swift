@@ -886,15 +886,7 @@ struct WorkspaceDocumentView: View {
     private func showNoteMark(_ mark: EditorNoteMark, from view: NSView) {
         guard let inbox = notes.inbox(context: noteContext) else { return }
         let summary = EditorNoteMarks.summary(of: inbox.notes.filter { mark.noteIDs.contains($0.id) })
-        let open = openNotes
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.contentViewController = NSHostingController(rootView: EditorNoteMarkPopover(
-            texts: summary.texts, more: summary.more, openInTray: { [weak popover] in
-                popover?.close()
-                open?()
-            }))
-        popover.show(relativeTo: view.bounds, of: view, preferredEdge: .maxX)
+        EditorNoteMarkPopover.show(texts: summary.texts, more: summary.more, at: view, openInTray: openNotes)
     }
 
     /// The editor's right-click item reads the command as it is when the menu opens.
