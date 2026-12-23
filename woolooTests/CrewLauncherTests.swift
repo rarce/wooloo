@@ -45,6 +45,8 @@ final class CrewLauncherTests: XCTestCase {
             self.tools = tools
             self.gitCalls = gitCalls
             core.tracksShells = true
+            // Never this Mac's own conversations: a test that needs one with no turn says so.
+            self.tools.conversationSaved = { _ in true }
         }
 
         var common: String { (try? CrewLauncherTests.git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"])) ?? "" }
@@ -2415,6 +2417,48 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(report.entries.map(\.role), ["fx-lead", "fx-dev"])
         XCTAssertEqual(report.entries.map(\.outcome), [.restarted(.init(2, 1, 70)), .restarted(.init(2, 1, 70))])
         for role in ["fx-lead", "fx-dev"] { XCTAssertEqual(h.sent(role).count, 3, role) }
+    }
+
+    /// A finished turn that was seen reads `idle` in wooloo and stays `done` in core, whose `if` is compared with its
+    /// own word: sending `if: idle` was always refused (0.6.0 Mac checks, 1.6).
+    func testARoleWhoseFinishedTurnWasSeenRestarts() throws {
+        let h = try startedOnAnOlderClaude()
+        let address = try XCTUnwrap(h.address("fx-dev"))
+        h.core.update { core in
+            core.facts[address]?["status"] = ["app": "claude-code", "state": "done"]
+            core.facts[address]?["turn"] = 3
+        }
+        _ = try h.connection.call("terminal.label", ["terminal": address, "labels": ["herdr.seen": "3"]],
+                                  as: CrewLauncher.Accepted.self)
+        XCTAssertEqual(try h.restart(["fx-dev"]).entries, [.init(role: "fx-dev", outcome: .restarted(.init(2, 1, 70)))])
+        let send = try XCTUnwrap(h.core.callsTo("terminal.send").last { $0.params["text"] as? String == "/exit" })
+        XCTAssertNil(send.params["if"], "core takes no `done`")
+    }
+
+    /// A role that never had a turn has no saved conversation: it comes back under the same id, as Bring Up does (0.6.0
+    /// Mac checks, 1.7).
+    func testARoleThatNeverHadATurnComesBackUnderTheSameId() throws {
+        let h = try startedOnAnOlderClaude()
+        let session = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        h.core.update { $0.lostConversations = [session] }
+        h.tools.conversationSaved = { _ in false }
+        let report = try h.restart(["fx-dev"])
+        XCTAssertEqual(report.entries, [.init(role: "fx-dev", outcome: .restarted(.init(2, 1, 70)))])
+        let sent = h.sent("fx-dev")
+        XCTAssertEqual(sent.count, 4, "launch, /exit, --resume and the start under the same id: \(sent)")
+        XCTAssertTrue(sent.last?.hasPrefix("claude --session-id \(session) -n fx-dev ") == true, "\(sent)")
+        XCTAssertEqual(h.labels("fx-dev")?["crew.session"], session)
+        XCTAssertTrue(report.warnings.contains { $0.contains("fx-dev had no turn yet") }, "\(report.warnings)")
+    }
+
+    /// Only a conversation Claude saved nowhere counts as none; what can't be told counts as saved.
+    func testAConversationCountsAsSavedInAnyFolderAndWhenItCannotBeTold() throws {
+        let configuration = try makeDirectory()
+        XCTAssertTrue(CrewLauncher.conversationSaved("a", configuration: configuration), "no projects to look in")
+        try FileManager.default.createDirectory(atPath: configuration + "/projects/-tmp-other", withIntermediateDirectories: true)
+        XCTAssertFalse(CrewLauncher.conversationSaved("a", configuration: configuration))
+        try Data().write(to: URL(fileURLWithPath: configuration + "/projects/-tmp-other/a.jsonl"))
+        XCTAssertTrue(CrewLauncher.conversationSaved("a", configuration: configuration))
     }
 
     func testARoleThatWorksOrAsksIsLeftAloneAndNothingIsTyped() throws {

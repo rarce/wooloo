@@ -43,6 +43,17 @@ enum CrewLauncher {
         var machineRead: TimeInterval = 2
     }
 
+    /// Claude keeps each conversation at `projects/<folder>/<id>.jsonl` of its configuration directory, from its first
+    /// turn on. Every folder is looked in: one saved from another folder exists all the same. True when the directory
+    /// can't be listed, so that what can't be told is never taken for "nothing there".
+    static func conversationSaved(_ id: String, configuration: String? = nil) -> Bool {
+        let directory = configuration ?? ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"]
+            ?? NSHomeDirectory() + "/.claude"
+        let projects = directory + "/projects"
+        guard let folders = try? FileManager.default.contentsOfDirectory(atPath: projects) else { return true }
+        return folders.contains { FileManager.default.fileExists(atPath: "\(projects)/\($0)/\(id).jsonl") }
+    }
+
     /// What the machine provides, replaceable in tests.
     struct Tools: Sendable {
         var host: CrewBoardHost
@@ -64,6 +75,8 @@ enum CrewLauncher {
         var clock: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
         /// The version of the `claude` a launch runs, noted on its terminal (`crew.claude_version`); nil notes nothing.
         var claudeVersion: @Sendable () -> String? = { nil }
+        /// Whether Claude saved the conversation with this id (it does at its first turn). True when that can't be told.
+        var conversationSaved: @Sendable (_ id: String) -> Bool = { CrewLauncher.conversationSaved($0) }
     }
 
     /// Runs `body`, giving any error from the crew's own helpers the words the Crew tab shows.

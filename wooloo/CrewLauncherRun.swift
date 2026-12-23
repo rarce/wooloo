@@ -347,7 +347,7 @@ extension CrewLauncher {
                                                            turn: turn, seen: labels["herdr.seen"].flatMap(UInt64.init))
                 return CrewRestart.Facts(live: state == nil || state == "live", shellPid: pid, foregroundPid: foreground?.pid,
                                          foregroundArgv: foreground?.argv ?? [], app: status?.app, state: effective?.state,
-                                         asking: needsYou, labels: labels)
+                                         coreState: status?.state, asking: needsYou, labels: labels)
             }
 
             /// The shell itself is in the foreground: nothing runs in it.
@@ -530,17 +530,9 @@ extension CrewLauncher {
                 // Claude looks for the id among the conversations of the folder it runs in, for `--resume` and for the
                 // refusal of a `--session-id` that is taken (2.1.354). So one that was saved from another folder is not
                 // touched, and this one, under the same id, is a second one.
-                try checkDirectories(of: name)
-                // Started anew, it has the prompt of now.
-                try notePrompt(of: name, conversation: conversation)
-                let anew = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args,
-                                           session: conversation, resume: false, message: manifest.startMessage(for: name))
-                var waiting = false
-                switch try launch(name: name, pane: pane, line: { anew }) {
-                case .reported(let blocked): waiting = blocked
-                case .silent: waiting = true
-                case .unread: warnUnread(name, pane)
-                case .exited: throw Failure(Self.exited(name, pane))
+                guard let waiting = try startAnew(name: name, pane: pane, prompt: prompt, args: args,
+                                                  conversationName: conversationName, conversation: conversation) else {
+                    throw Failure(Self.exited(name, pane))
                 }
                 warnings.append("\(name): session \(conversation) had no saved conversation in this folder; started a new one in \(pane)"
                     + (waiting ? ", where it waits for an answer" : ""))
@@ -549,10 +541,30 @@ extension CrewLauncher {
             remember(name: name, session: conversation)
         }
 
+        /// Starts `conversation` under its own id, with the prompt of now and the role's first message: for one that
+        /// `--resume` did not find. Whether it waits for an answer, or nil when `claude` exited at once.
+        private func startAnew(name: String, pane: String, prompt: String, args: [String], conversationName: String,
+                               conversation: String) throws -> Bool? {
+            try checkDirectories(of: name)
+            try notePrompt(of: name, conversation: conversation)
+            let line = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args,
+                                       session: conversation, resume: false, message: manifest.startMessage(for: name))
+            switch try launch(name: name, pane: pane, line: { line }) {
+            case .reported(let blocked): return blocked
+            case .silent: return true
+            case .unread:
+                warnUnread(name, pane)
+                return false
+            case .exited: return nil
+            }
+        }
+
         /// Resumes the conversation the role was launched with, as `resumeAgent` does, and **never** starts another: an
         /// unusable id is refused (the restart checks it before `/exit`), and a `--resume` that exits leaves the role
         /// stopped, with no `--session-id` line typed, because a new binary that cannot read the session would replace
-        /// the role's context with an empty one.
+        /// the role's context with an empty one. The one exception is a conversation that Claude never saved, which holds
+        /// nothing to replace (a role that had no turn): it is started under the same id, as Bring Up does, and Claude
+        /// refuses that id if it has it after all.
         private func restartAgent(name: String, pane: String, prompt: String, args: [String], session conversation: String) throws {
             try checkDirectories(of: name)
             guard CrewPlanSessions.validSession(conversation) else { throw Restart.CouldNotResume(session: conversation) }
@@ -566,7 +578,13 @@ extension CrewLauncher {
             case .reported(true), .silent:
                 warnings.append("\(name) resumed in \(pane) but waits for an answer; check that tab")
             case .unread: warnUnread(name, pane)
-            case .exited: throw Restart.CouldNotResume(session: conversation)
+            case .exited:
+                guard !tools.conversationSaved(conversation),
+                      let waiting = try startAnew(name: name, pane: pane, prompt: prompt, args: args,
+                                                  conversationName: conversationName, conversation: conversation)
+                else { throw Restart.CouldNotResume(session: conversation) }
+                warnings.append("\(name) had no turn yet; started its conversation again in \(pane)"
+                    + (waiting ? ", where it waits for an answer" : ""))
             }
             try recordVersion(name: name, pane: pane)
             remember(name: name, session: conversation)
