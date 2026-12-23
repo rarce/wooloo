@@ -324,11 +324,15 @@ enum ReviewNoteTargets {
 
     struct Choice: Equatable, Sendable {
         let paneID: String
-        /// The agent's name as Herdr shows it.
+        /// The agent's name among the Space's agents (`names(of:in:)`): its crew role, else what the sidebar calls it,
+        /// with its tab or pane where another has the same.
         let name: String
         let status: String?
         let why: Why
+        /// `name` with its long parts cut in the middle, when it has any.
+        var shortened: String? = nil
 
+        var shortName: String { shortened ?? name }
         var isBlocked: Bool { status == "blocked" }
     }
 
@@ -337,12 +341,12 @@ enum ReviewNoteTargets {
         guard let choice else { return "No agent here: use Copy" }
         let why: String
         switch choice.why {
-        case .crewRole(let role): why = "crew role \(role)"
+        case .crewRole(let role): why = choice.name == role ? "crew role" : "crew role \(role)"
         case .worktree: why = "in this worktree"
         case .lastFocused: why = "last focused"
         case .chosen: why = "chosen"
         }
-        return "To \(choice.name) (\(why))" + (choice.isBlocked ? ", waiting for an answer" : "")
+        return "To \(choice.shortName) (\(why))" + (choice.isBlocked ? ", waiting for an answer" : "")
     }
 
     struct Terminal: Equatable, Sendable {
@@ -374,13 +378,50 @@ enum ReviewNoteTargets {
         }
     }
 
-    private static func choice(_ found: (pane: HerdrPane, agent: HerdrAgent), _ why: Why) -> Choice {
-        Choice(paneID: found.pane.paneID, name: found.agent.displayName, status: found.agent.agentStatus, why: why)
+    /// What to call each agent of the Space, by pane, so that no two read the same: its crew role, else its name as the
+    /// sidebar shows it; then, for those that share one, the tab, and the pane where the tab does not tell them apart.
+    /// `limit` cuts each part, and they are told apart as cut.
+    static func names(in inputs: Inputs, limit: Int = .max) -> [String: String] {
+        let agents = agents(in: inputs)
+        func cut(_ text: String) -> String {
+            guard text.count > limit else { return text }
+            return "\(text.prefix(limit - limit / 3 - 1))…\(text.suffix(limit / 3))"
+        }
+        let base = Dictionary(agents.map { found in
+            (found.pane.paneID, cut(inputs.terminals.first { $0.address == found.pane.paneID }?.role ?? found.agent.displayName))
+        }, uniquingKeysWith: { first, _ in first })
+        // Herdr's numbered tab names read as "tab 2", as in the sidebar.
+        let tabs = Dictionary(agents.map { found in
+            let label = inputs.snapshot?.tabs.first { $0.tabID == found.pane.tabID }?.label ?? ""
+            return (found.pane.paneID, cut(label.allSatisfy(\.isNumber) && !label.isEmpty ? "tab \(label)" : label))
+        }, uniquingKeysWith: { first, _ in first })
+        var names = base.reduce(into: [String: String]()) { result, entry in
+            let others = base.filter { $0.value == entry.value && $0.key != entry.key }.map(\.key)
+            guard !others.isEmpty else { result[entry.key] = entry.value; return }
+            let tab = tabs[entry.key] ?? ""
+            let tells = !tab.isEmpty && !others.contains { tabs[$0] == tab }
+            result[entry.key] = "\(entry.value) · \(tells ? tab : entry.key)"
+        }
+        // Someone's own name may read as another's with its tab: the pane, which no two share, settles it.
+        let repeated = Set(Dictionary(grouping: names.values, by: { $0 }).filter { $0.value.count > 1 }.keys)
+        for (pane, name) in names where repeated.contains(name) { names[pane] = "\(name) · \(pane)" }
+        return names
+    }
+
+    /// The parts of a name that are longer than this are cut where the button and its menu show it.
+    static let shownNameLimit = 32
+
+    private static func choice(_ found: (pane: HerdrPane, agent: HerdrAgent), _ why: Why, in inputs: Inputs) -> Choice {
+        let pane = found.pane.paneID
+        let name = names(in: inputs)[pane] ?? found.agent.displayName
+        let short = names(in: inputs, limit: shownNameLimit)[pane] ?? name
+        return Choice(paneID: pane, name: name, status: found.agent.agentStatus, why: why,
+                      shortened: short == name ? nil : short)
     }
 
     /// Every live agent of the Space, for the menu that picks another for one send.
     static func candidates(_ inputs: Inputs) -> [Choice] {
-        agents(in: inputs).map { choice($0, .chosen) }
+        agents(in: inputs).map { choice($0, .chosen, in: inputs) }
     }
 
     static func choose(_ inputs: Inputs) -> Choice? {
@@ -391,7 +432,7 @@ enum ReviewNoteTargets {
             let panes = Set(live.map(\.pane.paneID))
             let claiming = inputs.terminals.filter { $0.role == role.name && panes.contains($0.address) }
             if claiming.count == 1, let found = live.first(where: { $0.pane.paneID == claiming[0].address }) {
-                return choice(found, .crewRole(role.name))
+                return choice(found, .crewRole(role.name), in: inputs)
             }
         }
         // 2. An agent whose pane is in this worktree: a pane belongs to the innermost known worktree holding it.
@@ -408,10 +449,10 @@ enum ReviewNoteTargets {
             }
             return key(left) < key(right)
         }
-        if let first = ranked.first { return choice(first.element, .worktree) }
+        if let first = ranked.first { return choice(first.element, .worktree, in: inputs) }
         // 3. The Space's last focused agent that is still there.
         for paneID in inputs.focusHistory {
-            if let found = live.first(where: { $0.pane.paneID == paneID }) { return choice(found, .lastFocused) }
+            if let found = live.first(where: { $0.pane.paneID == paneID }) { return choice(found, .lastFocused, in: inputs) }
         }
         return nil
     }

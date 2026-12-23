@@ -1,4 +1,5 @@
 import WoolooTerminalEngine
+import os
 import XCTest
 @testable import wooloo
 
@@ -246,6 +247,110 @@ final class HerdrStoreCoreTests: XCTestCase {
         await waitUntil("surface") { store.surface?.paneIDs == ["t1"] }
         await waitUntil("input ready") { store.inputReady }
         XCTAssertTrue(store.findsInTerminal)
+    }
+
+    /// #575: a herdr-core connection that is down names what is not answering, not a Herdr socket.
+    func testADownCoreConnectionNamesTheCoreAndItsSession() async throws {
+        let fails = OSAllocatedUnfairLock(initialState: false)
+        HerdrStore.makeCoreBackend = { [core] session, _ in
+            CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in
+                if fails.withLock({ $0 }) { throw CoreProtocolError.closed }
+                return core!.connect()
+            })
+        }
+        fails.withLock { $0 = true }
+        store.connect(toCore: "wooloo-ui-test")
+        await waitUntil("down") { store.errorMessage != nil }
+        let detail = try XCTUnwrap(store.connectionDetail)
+        XCTAssertFalse(detail.contains("herdr.sock"), detail)
+        XCTAssertTrue(detail.hasPrefix("herdr-core session “wooloo-ui-test” on this Mac is not answering."), detail)
+        XCTAssertTrue(detail.contains("\nenv -u HC_SOCKET HC_SESSION=wooloo-ui-test hc server start\n"), detail)
+
+        fails.withLock { $0 = false }
+        await waitUntil("back") { store.isConnected }
+        XCTAssertNil(store.connectionDetail, "nothing is down")
+
+        // A Herdr connection keeps naming its socket.
+        store.connect(to: "wooloo-ui-test", startImmediately: false)
+        XCTAssertEqual(store.connectionDetail, store.socketPath)
+        XCTAssertTrue(store.socketPath.hasSuffix("herdr.sock"))
+    }
+
+    /// The command is pasted into a shell, where HC_SOCKET would win over the session. A stopped session gives the same
+    /// way out as one that does not answer. The store takes no session name with a space or a quote; the command is made
+    /// to survive one all the same.
+    func testTheAdvisedCommandReachesItsSessionInAShell() async throws {
+        let stopped = OSAllocatedUnfairLock(initialState: false)
+        HerdrStore.makeCoreBackend = { [core] session, _ in
+            CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in
+                if stopped.withLock({ $0 }) { throw HerdrSocketError.notRunning(path: "core", reason: "gone") }
+                throw CoreProtocolError.closed
+            })
+        }
+        /// What `hc` would be given: the line run by a shell, with `hc` swapped for a program that prints it.
+        func reached(_ line: some StringProtocol) throws -> String {
+            let shell = Process()
+            shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+            shell.arguments = ["-c", String(line).replacingOccurrences(
+                of: " hc server start", with: " /bin/sh -c 'printf %s \"${HC_SOCKET-none}|$HC_SESSION\"'")]
+            shell.environment = ["HC_SOCKET": "/another", "HC_SESSION": "another", "PATH": "/usr/bin:/bin"]
+            let output = Pipe()
+            shell.standardOutput = output
+            try shell.run()
+            shell.waitUntilExit()
+            return String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
+        for isStopped in [false, true] {
+            stopped.withLock { $0 = isStopped }
+            store.connect(toCore: "wooloo-ui-test")
+            await waitUntil("down") { store.errorMessage != nil && store.isServerStopped == isStopped }
+            let detail = try XCTUnwrap(store.connectionDetail)
+            XCTAssertEqual(detail.contains("is not answering"), !isStopped, detail)
+            XCTAssertEqual(detail.hasPrefix("Waiting for "), isStopped, detail)
+            let line = try XCTUnwrap(detail.split(separator: "\n").first { $0.contains(" hc server start") }, detail)
+            XCTAssertEqual(try reached(line), "none|wooloo-ui-test")
+            store.stop()
+        }
+        for name in ["my core", "it's", "$(false); `false`"] {
+            XCTAssertEqual(try reached(CrewMachines.command("server start", session: name)), "none|\(name)")
+        }
+    }
+
+    /// #575: with a document in front the terminals are not attached, so no screen of theirs arrives. That is not
+    /// connecting; a terminal stream that has not answered is.
+    func testAHiddenTerminalPanelSaysConnectingOnlyWhileTheStreamIsNot() async throws {
+        let fails = OSAllocatedUnfairLock(initialState: false)
+        HerdrStore.makeCoreBackend = { [core] session, _ in
+            CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in
+                if fails.withLock({ $0 }) { throw CoreProtocolError.closed }
+                return core!.connect()
+            })
+        }
+        store.requiresSurfaceForInput = true
+        let window = ObjectIdentifier(self)
+        // As a window restored with a document tab in front.
+        store.setTerminalPanelVisible(false, in: window)
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected && store.selectedPaneID != nil }
+        await waitUntil("the stream answered") { !store.showsTerminalConnecting(panelVisible: false) }
+        XCTAssertFalse(store.inputReady, "no screen arrives for a hidden panel")
+        XCTAssertTrue(core.callsTo("terminal.attach").isEmpty)
+        XCTAssertTrue(store.showsTerminalConnecting(panelVisible: true), "shown, it waits for its screen")
+
+        // The stream is lost and can't come back: that is said with the panel hidden too.
+        fails.withLock { $0 = true }
+        store.setPresentationActive(false)
+        store.setPresentationActive(true)
+        await waitUntil("said") { store.showsTerminalConnecting(panelVisible: false) }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(store.showsTerminalConnecting(panelVisible: false))
+
+        fails.withLock { $0 = false }
+        store.setTerminalPanelVisible(true, in: window)
+        await waitUntil("ready") { store.inputReady }
+        XCTAssertFalse(store.showsTerminalConnecting(panelVisible: true))
     }
 
     /// Keys can reach a watching pane before the window's activation does: they are kept and

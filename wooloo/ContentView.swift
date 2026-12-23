@@ -254,7 +254,13 @@ private struct DestinationContentView: View {
         .overlay { HerdrToastStack(notifier: notifier) }
         .overlay { InactiveWindowOverlay(background: theme.contentBackground) }
         .background { TerminalHostObserver(store: herdr, theme: theme).id(herdr.contextID).frame(width: 0, height: 0) }
-        .background { WorkspaceDiskComparisonPresenter(store: documentStore).frame(width: 0, height: 0) }
+        .background {
+            // Outside the window's environment above, so its sheet is given the theme as the others are: it drew in the
+            // default dark theme whatever the window's (#575).
+            WorkspaceDiskComparisonPresenter(store: documentStore).frame(width: 0, height: 0)
+                .environment(\.woolooTheme, theme)
+                .environment(\.woolooTypography, textScale)
+        }
         .background { WorkspaceSessionWindowGuard(store: documentStore).frame(width: 0, height: 0) }
     }
 
@@ -971,7 +977,7 @@ private struct DestinationContentView: View {
             Spacer()
             if !herdr.isConnected {
                 Text("Disconnected").foregroundStyle(theme.warning)
-            } else if !herdr.inputReady && (herdr.backendKind != .core || herdr.selectedPaneID != nil) {
+            } else if herdr.showsTerminalConnecting(panelVisible: terminalVisible) {
                 Text("Connecting terminal…").foregroundStyle(theme.warning)
             }
             Button { window.showsFilesSidebar.toggle() } label: {
@@ -1008,11 +1014,19 @@ private struct DestinationContentView: View {
             .onChange(of: window.showsSearchTab) { _, _ in commands.prunePanels() }
     }
 
+    /// What the main panel shows: its own terminals, or a document or Search in their place.
+    private var mainPanelShows: PanelContent {
+        let layout = commands.panelLayout
+        return commands.mainPanelContent.flatMap { layout.contains($0) ? nil : $0 } ?? .main
+    }
+
+    private var terminalVisible: Bool { (herdr.isConnected || !documents.isEmpty) && mainPanelShows == .main }
+
     private var mainContent: some View {
         let layout = commands.panelLayout
-        let mainShows = commands.mainPanelContent.flatMap { layout.contains($0) ? nil : $0 } ?? .main
+        let mainShows = mainPanelShows
         let hasPanels = herdr.isConnected || !documents.isEmpty
-        let terminalVisible = hasPanels && mainShows == .main
+        let terminalVisible = terminalVisible
         return VStack(spacing: 0) {
             if hasPanels {
                 PanelLayoutView(layout: layout, mainShows: mainShows, drop: panelDrop,
@@ -2510,7 +2524,8 @@ private struct DestinationContentView: View {
     private var connectionState: some View {
         if herdr.backendKind == .core, herdr.isServerStopped {
             ContentUnavailableView("Disconnected", systemImage: "network.slash",
-                                   description: Text("Waiting for herdr-core session “\(herdr.sessionName)” to restart."))
+                                   description: Text(herdr.connectionDetail ?? ""))
+                .textSelection(.enabled)
         } else if managesRuntime && herdr.machine == nil && herdr.isServerStopped {
             VStack(spacing: 8) {
                 Image(systemName: "power")
@@ -2568,9 +2583,14 @@ private struct DestinationContentView: View {
                 .font(.system(size: typography.body))
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 440)
-            Text(herdr.socketPath)
-                .font(.system(size: typography.caption, design: .monospaced))
-                .textSelection(.enabled)
+            if let detail = herdr.connectionDetail {
+                Text(detail)
+                    // A socket is a path; herdr-core's line is prose.
+                    .font(.system(size: typography.caption, design: herdr.backendKind == .core ? .default : .monospaced))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 440)
+                    .textSelection(.enabled)
+            }
         }
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
