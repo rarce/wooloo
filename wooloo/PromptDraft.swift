@@ -23,13 +23,13 @@ enum PromptDraft {
     struct Cell: Equatable, Sendable {
         var text: String
         var faint: Bool
-        var inverse: Bool
     }
 
     /// Whether the prompt box of a painted screen holds nothing but Claude's suggestion for the next prompt, which it draws
     /// faint in an empty prompt with the cursor at its start (2.1.356). Typed text is never faint, and typing moves the
-    /// cursor off the start: both must agree, so that no draft is ever taken for a suggestion. The cell under the cursor
-    /// may be inverse, as a drawn cursor is. Anything else is not a suggestion, a box with side borders included.
+    /// cursor off the start: both must agree, so that no draft is ever taken for a suggestion. Claude shows the terminal's
+    /// own cursor there and draws none in a cell (2.1.351 to 2.1.357, focused or not), so every cell of the text is faint.
+    /// Anything else is not a suggestion, a box with side borders included.
     static func holdsOnlySuggestion(_ rows: [[Cell]], cursorColumn: Int, cursorRow: Int) -> Bool {
         guard let box = box(in: rows.map { $0.map { $0.text.isEmpty ? " " : $0.text }.joined() }) else { return false }
         let first = box.lines.lowerBound + 1
@@ -40,7 +40,8 @@ enum PromptDraft {
         for row in first..<(box.lines.upperBound - 1) {
             for (column, cell) in rows[row].enumerated() where !(row == first && column == 0) {
                 if cell.text.allSatisfy(\.isWhitespace) { continue }
-                if cell.faint { suggested = true } else if !(cell.inverse && row == first && column == start) { return false }
+                guard cell.faint else { return false }
+                suggested = true
             }
         }
         return suggested

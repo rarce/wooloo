@@ -244,6 +244,8 @@ final class CrewRestartTests: XCTestCase {
         XCTAssertFalse(holds(suggestion.replacingOccurrences(of: "\u{1b}[117;3H", with: "\u{1b}[117;6H")))
         // Typed text with a faint completion after it, and a paint cut short.
         XCTAssertFalse(holds(suggestion.replacingOccurrences(of: "\u{1b}[2myes", with: "ye\u{1b}[2ms")))
+        // #576: a cell under the cursor that is not faint counts as typed, inverse or not: no Claude measured draws one.
+        XCTAssertFalse(holds(suggestion.replacingOccurrences(of: "\u{1b}[2myes", with: "\u{1b}[7my\u{1b}[0m\u{1b}[2mes")))
         XCTAssertFalse(holds(String(suggestion.prefix(suggestion.count / 2))))
         XCTAssertFalse(holds(""))
     }

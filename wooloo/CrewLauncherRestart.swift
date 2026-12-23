@@ -188,7 +188,7 @@ extension CrewLauncher {
         terminal.write(paint)
         guard let frame = terminal.frame(), let cursor = frame.cursor else { return false }
         let cells = (0..<frame.rowCount).map { row in
-            (frame.rows[row] ?? []).map { PromptDraft.Cell(text: $0.text, faint: $0.style.contains(.faint), inverse: $0.style.contains(.inverse)) }
+            (frame.rows[row] ?? []).map { PromptDraft.Cell(text: $0.text, faint: $0.style.contains(.faint)) }
         }
         return PromptDraft.holdsOnlySuggestion(cells, cursorColumn: cursor.x, cursorRow: cursor.y)
     }
