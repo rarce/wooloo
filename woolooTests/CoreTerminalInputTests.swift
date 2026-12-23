@@ -320,6 +320,66 @@ final class CoreTerminalInputTests: XCTestCase {
         }
     }
 
+    /// #574: Ghostty reports ⌃- and ⌃[ as `CSI u` to a program that asked for no keyboard protocol, so undo in a shell
+    /// and ESC never arrived. The names come from key events, where `-` may be on any key (Latin American: key code 44).
+    func testControlMinusAndControlBracketSendTheControlByteUntilTheProgramAsksForAProtocol() throws {
+        func name(_ characters: String, keyCode: UInt16, _ flags: NSEvent.ModifierFlags = .control) throws -> String {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+                                                       context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                                                       isARepeat: false, keyCode: keyCode))
+            return try XCTUnwrap(TerminalKeyInput.name(for: event))
+        }
+        let minus = try name("-", keyCode: 27), latin = try name("-", keyCode: 44), bracket = try name("[", keyCode: 33)
+        let optionMinus = try name("-", keyCode: 27, [.control, .option]), optionBracket = try name("[", keyCode: 33, [.control, .option])
+
+        let legacy = try terminal()
+        XCTAssertEqual(legacy.encodeKey(minus), Data([0x1f]))
+        XCTAssertEqual(legacy.encodeKey(latin), Data([0x1f]))
+        XCTAssertEqual(legacy.encodeKey(bracket), Data([0x1b]))
+        XCTAssertEqual(legacy.encodeKey(optionMinus), Data([0x1b, 0x1f]))
+        XCTAssertEqual(legacy.encodeKey(optionBracket), Data([0x1b, 0x1b]))
+
+        for flags in [1, 31] {
+            let kitty = try terminal("\u{1b}[>\(flags)u")
+            XCTAssertEqual(text(kitty.encodeKey(minus)), "\u{1b}[45;5u", "flags \(flags)")
+            XCTAssertEqual(text(kitty.encodeKey(bracket)), "\u{1b}[91;5u", "flags \(flags)")
+            kitty.write(Data("\u{1b}[<u".utf8))
+            XCTAssertEqual(kitty.encodeKey(minus), Data([0x1f]), "the protocol is off again")
+        }
+
+        // Esc is its own key, and ⌥[ is the layout's text, not a named key.
+        XCTAssertEqual(legacy.encodeKey("esc"), Data([0x1b]))
+        XCTAssertEqual(text(try terminal("\u{1b}[>1u").encodeKey("esc")), "\u{1b}[27u")
+        let option = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .option, timestamp: 0, windowNumber: 0,
+                                                    context: nil, characters: "“", charactersIgnoringModifiers: "[",
+                                                    isARepeat: false, keyCode: 33))
+        XCTAssertNil(TerminalKeyInput.name(for: option))
+
+        let modifyOtherKeys = try terminal("\u{1b}[>4;2m")
+        XCTAssertEqual(text(modifyOtherKeys.encodeKey(minus)), "\u{1b}[27;5;45~")
+        XCTAssertEqual(text(modifyOtherKeys.encodeKey(bracket)), "\u{1b}[27;5;91~")
+    }
+
+    /// #574 on a Herdr connection, where the server encodes the key: ⌃- and ⌃⌥- carry "_" as their generated text, which
+    /// has its encoder send ^_ to a program with no keyboard protocol. Everything else carries none. The bytes are what
+    /// Herdr 0.9.5 was measured with; what it then writes to the program cannot be checked without a server.
+    func testHerdrIsGivenTheTextOfControlMinus() {
+        func wire(_ key: UInt8, modifiers: UInt8, text: [UInt8]) -> Data {
+            // ClientShellPaneInput of one key: pane, count, Key, Char, the character, modifiers, Press, repeat,
+            // no shifted codepoint, the generated text, tracks release, no physical key, no Windows record.
+            Data([13, 5] + Array("w1:p1".utf8) + [1, 0, 15, key, modifiers, 0, 1, 0] + text + [1, 0, 0])
+        }
+        func sent(_ name: String) -> Data? { SurfaceWriter.paneInput(paneID: "w1:p1", event: .key(name)) }
+        let underscore: [UInt8] = [1, 1, UInt8(ascii: "_")], none: [UInt8] = [0]
+        XCTAssertEqual(sent("ctrl+-"), wire(UInt8(ascii: "-"), modifiers: 2, text: underscore))
+        XCTAssertEqual(sent("ctrl+alt+-"), wire(UInt8(ascii: "-"), modifiers: 6, text: underscore))
+        XCTAssertEqual(sent("ctrl+shift+-"), wire(UInt8(ascii: "-"), modifiers: 3, text: none))
+        XCTAssertEqual(sent("alt+-"), wire(UInt8(ascii: "-"), modifiers: 4, text: none))
+        XCTAssertEqual(sent("ctrl+_"), wire(UInt8(ascii: "_"), modifiers: 2, text: none))
+        XCTAssertEqual(sent("ctrl+["), wire(UInt8(ascii: "["), modifiers: 2, text: none))
+        XCTAssertEqual(sent("ctrl+/"), wire(UInt8(ascii: "/"), modifiers: 2, text: none))
+    }
+
     /// As in Ghostty: ⌘C reaches a program only under the kitty keyboard protocol.
     func testCommandCEncodesOnlyUnderTheKittyKeyboardProtocol() throws {
         let emulator = try terminal()
