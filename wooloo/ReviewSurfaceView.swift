@@ -987,14 +987,16 @@ struct ReviewSurfaceView: View {
                 ReviewFindBar(session: session)
                 Divider()
             }
-            HStack(spacing: 0) {
-                if showsList {
-                    ReviewFileList(session: session, onOpenFile: onOpenFile, undoIsFocused: isFocused)
-                        .frame(width: ReviewFileListLayout.clamped(listWidth))
-                    listDivider
+            GeometryReader { geometry in
+                HStack(spacing: 0) {
+                    if showsList {
+                        ReviewFileList(session: session, onOpenFile: onOpenFile, undoIsFocused: isFocused)
+                            .frame(width: ReviewFileListLayout.shown(listWidth, in: geometry.size.width))
+                        listDivider
+                    }
+                    // The strip floats over the top of the diff, so a message never moves the line being read (#417 N16).
+                    content.overlay(alignment: .top) { messageStrip }
                 }
-                // The strip floats over the top of the diff, so a message never moves the line being read (#417 N16).
-                content.overlay(alignment: .top) { messageStrip }
             }
         }
         .background(theme.contentBackground)
@@ -1092,8 +1094,25 @@ struct ReviewSurfaceView: View {
             .accessibilityIdentifier("review-message-strip")
     }
 
+    /// How far the toolbar has had to give up to fit (#583): each step drops or shortens what matters least, so that
+    /// nothing is cut by the edge.
+    private enum HeaderFit: Int, CaseIterable, Comparable {
+        case full, shortPosition, noPosition, shortCounts, menus, narrow
+        static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+    }
+
     private var header: some View {
-        HStack(spacing: 10) {
+        ViewThatFits(in: .horizontal) {
+            ForEach(HeaderFit.allCases, id: \.self) { headerRow($0) }
+        }
+        .font(.system(size: typography.body))
+        .padding(.horizontal, 10).frame(height: typography.metric(34))
+    }
+
+    private func headerRow(_ fit: HeaderFit) -> some View {
+        HStack(spacing: fit < .narrow ? 10 : 6) {
+            let name = worktrees.first { $0.path == ReviewWorktrees.normalized(session.root) }?.label
+                ?? (session.root as NSString).lastPathComponent
             Menu {
                 ForEach(worktrees) { worktree in
                     Button { onSwitchWorktree(worktree.path) } label: {
@@ -1101,40 +1120,41 @@ struct ReviewSurfaceView: View {
                     }
                 }
             } label: {
-                Label(worktrees.first { $0.path == ReviewWorktrees.normalized(session.root) }?.label
-                      ?? (session.root as NSString).lastPathComponent, systemImage: "arrow.triangle.branch")
+                Label(Self.shortened(name, to: fit < .narrow ? 28 : 14), systemImage: "arrow.triangle.branch")
             }
             .menuStyle(.borderlessButton).fixedSize()
             .disabled(worktrees.count < 2)
-            Picker("Scope", selection: Binding(get: { session.scope }, set: { session.select($0) })) {
+            .help(name)
+            let scope = Picker("Scope", selection: Binding(get: { session.scope }, set: { session.select($0) })) {
                 ForEach(ReviewScope.allCases) { scope in
                     Text(scope.title).tag(scope).disabled(scope == .branch && session.branchNote != nil)
                 }
             }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .labelsHidden().fixedSize()
             .help(session.branchNote ?? "")
-            Spacer()
-            if let position = session.position {
-                ViewThatFits(in: .horizontal) {
-                    Text(position.text).fixedSize()
-                    Text(position.shortText).fixedSize()
-                }
-                .monospacedDigit().foregroundStyle(theme.subtext).lineLimit(1).help(position.text)
+            if fit < .menus { scope.pickerStyle(.segmented) } else { scope.pickerStyle(.menu) }
+            Spacer(minLength: 0)
+            if fit < .noPosition, let position = session.position {
+                Text(fit == .full ? position.text : position.shortText).fixedSize()
+                    .monospacedDigit().foregroundStyle(theme.subtext).help(position.text)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(position.accessibilityText)
                     .accessibilityIdentifier("review-position")
             }
             let summary = session.summary
-            if summary.total > 0 {
-                Text("\(summary.viewed) of \(summary.total) viewed").foregroundStyle(theme.subtext)
+            if summary.total > 0, fit < .narrow {
+                Text(fit < .shortCounts ? "\(summary.viewed) of \(summary.total) viewed" : "\(summary.viewed)/\(summary.total)")
+                    .fixedSize().foregroundStyle(theme.subtext)
+                    .help("\(summary.viewed) of \(summary.total) viewed")
+                    .accessibilityLabel("\(summary.viewed) of \(summary.total) viewed")
                     .accessibilityIdentifier("review-viewed-counter")
             }
-            if session.options.ignoresWhitespace, let hidden = session.whitespace.summary {
-                Text(hidden).foregroundStyle(theme.subtext).accessibilityIdentifier("review-whitespace-summary")
+            if fit < .shortCounts, session.options.ignoresWhitespace, let hidden = session.whitespace.summary {
+                Text(hidden).fixedSize().foregroundStyle(theme.subtext).accessibilityIdentifier("review-whitespace-summary")
             }
-            ReviewNoteButton(session: session, notes: session.notes)
-            viewOptions
-            if session.scope == .unstaged {
+            ReviewNoteButton(session: session, notes: session.notes).fixedSize()
+            viewOptions(offersStageAll: fit >= .menus)
+            if session.scope == .unstaged, fit < .menus {
                 Button("Stage All Viewed") { session.stageAllViewed() }.fixedSize()
                     .disabled(!session.canStageAllViewed).buttonStyle(.borderless)
                     .help(session.canStageAllViewed ? "Stage the files marked as viewed" : "Mark files as viewed to stage them together")
@@ -1143,12 +1163,15 @@ struct ReviewSurfaceView: View {
             Button { session.refresh(manual: true) } label: { Image(systemName: "arrow.clockwise") }
                 .help("Refresh Review").buttonStyle(.borderless)
         }
-        .font(.system(size: typography.body))
-        .padding(.horizontal, 10).frame(height: typography.metric(34))
+    }
+
+    /// `text` cut in the middle to `limit` characters.
+    private static func shortened(_ text: String, to limit: Int) -> String {
+        text.count > limit ? "\(text.prefix(limit - limit / 3 - 1))…\(text.suffix(limit / 3))" : text
     }
 
     /// The reading options in one menu (#417 N7): layout, wrapping and whitespace, and what the list and the diff show.
-    private var viewOptions: some View {
+    private func viewOptions(offersStageAll: Bool) -> some View {
         Menu {
             Picker("Layout", selection: $mode) {
                 Text("Unified").tag(DiffDisplayMode.unified)
@@ -1166,6 +1189,11 @@ struct ReviewSurfaceView: View {
             Toggle("Show File List", isOn: $showsList)
             Toggle("Only Files Not Viewed", isOn: Binding(get: { session.showsOnlyNotViewed },
                                                           set: { _ in session.toggleShowsOnlyNotViewed() }))
+            // Here while the toolbar has no room for its button.
+            if offersStageAll, session.scope == .unstaged {
+                Divider()
+                Button("Stage All Viewed") { session.stageAllViewed() }.disabled(!session.canStageAllViewed)
+            }
         } label: {
             Image(systemName: session.showsOnlyNotViewed || session.options.ignoresWhitespace || (effectiveMode.map { $0 != mode } ?? false)
                   ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")

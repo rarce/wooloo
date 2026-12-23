@@ -67,13 +67,14 @@ struct ReviewFileList: View {
             .accessibilityLabel(viewed ? "Viewed" : "Not viewed")
             Text(Self.statusLetter(file)).font(.system(size: typography.caption, design: .monospaced))
                 .foregroundStyle(theme.subtext).frame(width: 12)
-            Text((file.path as NSString).lastPathComponent).lineLimit(1).strikethrough(struck)
-            Text((file.path as NSString).deletingLastPathComponent).lineLimit(1).truncationMode(.head)
-                .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
+            // The folder gives way before the name (#583).
+            Text((file.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle).strikethrough(struck)
+                .layoutPriority(1)
+            folderLabel((file.path as NSString).deletingLastPathComponent)
             Spacer(minLength: 4)
             if let counts = file.counts {
-                Text("+\(counts.additions)").foregroundStyle(theme.diffAdded)
-                Text("−\(counts.deletions)").foregroundStyle(theme.diffRemoved)
+                Text("+\(counts.additions)").foregroundStyle(theme.diffAdded).fixedSize()
+                Text("−\(counts.deletions)").foregroundStyle(theme.diffRemoved).fixedSize()
             }
         }
         .font(.system(size: typography.body))
@@ -93,6 +94,16 @@ struct ReviewFileList: View {
         }
     }
 
+    /// The folder in what the name leaves: whole, else its last part, else nothing, rather than a stub of a letter.
+    private func folderLabel(_ folder: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            Text(folder).fixedSize()
+            if folder.contains("/") { Text("…/" + (folder as NSString).lastPathComponent).fixedSize() }
+            Color.clear.frame(width: 0, height: 0)
+        }
+        .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
+    }
+
     /// One letter for the file's state in the scope shown.
     static func statusLetter(_ file: ReviewFileEntry) -> String {
         if file.isUntracked { return "U" }
@@ -110,6 +121,15 @@ enum ReviewFileListLayout {
     static let maximumWidth = 520.0
 
     static func clamped(_ width: Double) -> Double { min(max(width, minimumWidth), maximumWidth) }
+
+    /// The diff is left at least this much while the list can still give way (#583).
+    static let diffWidth = 320.0
+
+    /// The width the list takes of `available`: the chosen one, less where the diff beside it would be too narrow to
+    /// name its files.
+    static func shown(_ chosen: Double, in available: Double) -> Double {
+        min(clamped(chosen), max(minimumWidth, available - diffWidth))
+    }
 }
 
 /// "File 3 of 22 · Change 2 of 4": where the reader is in the review (#417 N5). The file counts among the listed

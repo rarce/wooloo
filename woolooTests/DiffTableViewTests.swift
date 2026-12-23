@@ -52,6 +52,106 @@ final class DiffTableViewTests: XCTestCase {
         (0..<count).map { String(repeating: "word\($0 % 7) ", count: 1 + ($0 * 5) % 40) }
     }
 
+    // MARK: #583, names that stay readable and actions only on the active change
+
+    private struct Actions: DiffActions {
+        func availability(of action: DiffAction, for target: DiffTarget) -> DiffActionAvailability { .available }
+        func offersButton(_ action: DiffAction, for target: DiffTarget) -> Bool { action == .stage || action == .discard }
+        func perform(_ action: DiffAction, on target: DiffTarget) async throws {}
+    }
+
+    func testAHeadersPathGivesUpItsFolderBeforeItsNameAndNeverReadsLikeAnotherName() {
+        func shown(_ path: String, among names: Set<String>, _ width: Int) -> String {
+            DiffRowLabels.headerPath(path, names: names, width: Double(width), measure: { Double($0.count) })
+        }
+        let path = "wooloo/Sources/Review/README.md"
+        XCTAssertEqual(shown(path, among: ["README.md"], 40), path)
+        XCTAssertEqual(shown(path, among: ["README.md"], 20), "…/Review/README.md")
+        XCTAssertEqual(shown(path, among: ["README.md"], 12), "README.md", "the folder gives way first")
+        // Names that a middle cut would make alike, down to a width that holds little of them.
+        let names: Set<String> = ["ReviewNoteModel.swift", "ReviewNoteMarks.swift", "ReviewNoteTray.swift",
+                                  "README.md", "workflow.swift", "word.swift", "aaaaXbbbb.txt", "aaaaYbbbb.txt"]
+        for width in [20, 16, 14, 12] {
+            let texts = names.map { shown("dir/" + $0, among: names, width) }
+            XCTAssertEqual(Set(texts).count, names.count, "\(width): \(texts.sorted())")
+            XCTAssertTrue(texts.allSatisfy { $0.count <= width }, "\(width): \(texts.sorted())")
+        }
+        XCTAssertEqual(shown("a/same.swift", among: ["same.swift"], 10), "same.swift", "the same name may read the same")
+    }
+
+    /// The diff at 1000×700 with both sidebars open is about 300 points wide.
+    func testAt300PointsTwoFilesReadDifferentlyWithAndWithoutTheirButtons() throws {
+        let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
+        let paths = ["wooloo/ReviewNoteModelAndTargets.swift", "wooloo/ReviewNoteMarksAndTargets.swift"]
+        let names = Set(paths.map { ($0 as NSString).lastPathComponent })
+        for active in [false, true] {
+            var shown: [String] = []
+            for path in paths {
+                let file = try XCTUnwrap(ParsedDiff("diff --git a/\(path) b/\(path)\n--- a/\(path)\n+++ b/\(path)\n@@ -1 +1 @@\n-x\n+y\n").files.first)
+                let header = DiffFileHeaderView(frame: NSRect(x: 0, y: 0, width: 300, height: 28))
+                header.configure(file: file, path: path, showsStatus: true, collapsed: false, typography: WoolooTypography(),
+                                 palette: DiffPalette(theme: theme), names: names)
+                header.configureActions([.init(action: .stage, enabled: true, reason: nil, subject: "f"),
+                                         .init(action: .discard, enabled: true, reason: nil, subject: "f")],
+                                        font: .systemFont(ofSize: 11), palette: DiffPalette(theme: theme)) { _ in }
+                header.isActive = active
+                header.layoutSubtreeIfNeeded()
+                let bitmap = try XCTUnwrap(header.bitmapImageRepForCachingDisplay(in: header.bounds))
+                header.cacheDisplay(in: header.bounds, to: bitmap)
+                shown.append(header.shownPath)
+                XCTAssertEqual(header.toolTip, path)
+            }
+            XCTAssertNotEqual(shown[0], shown[1], "active \(active): \(shown)")
+            XCTAssertFalse(shown.contains { $0.hasPrefix("wooloo/") }, "the folder went first: \(shown)")
+        }
+    }
+
+    func testAChangesButtonsShowOnlyUnderThePointerOrTheSelectionAndRowsKeepTheirHeight() throws {
+        var content = try content(patch([String](repeating: "line", count: 3)))
+        content.diff = ParsedDiff("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-x\n+y\n@@ -20 +20 @@\n-p\n+q\n")
+        content.items = DiffRows.build(content.diff, mode: .unified, inputs: DiffRowInputs())
+        let table = makeTable(content, width: 500)
+        table.actions = Actions()
+        table.table.reloadData()
+        table.layoutSubtreeIfNeeded()
+        let headers = table.items.indices.filter { table.items[$0].id.kind == .hunkHeader }
+        XCTAssertEqual(headers.count, 2)
+        func bar(_ row: Int) throws -> NSView {
+            let view = try XCTUnwrap(table.table.view(atColumn: 0, row: row, makeIfNecessary: true))
+            return try XCTUnwrap(view.subviews.first { $0 is DiffActionBar })
+        }
+        func shown() throws -> [Bool] { try ([0] + headers).map { try !bar($0).isHidden } }
+        let heights = table.heightList
+        XCTAssertEqual(try shown(), [false, false, false])
+        // The pointer on a line of the first change shows that change's, not the file's or the other's.
+        table.hover(row: headers[0] + 1)
+        XCTAssertEqual(try shown(), [false, true, false])
+        table.hover(row: 0)
+        XCTAssertEqual(try shown(), [true, false, false])
+        table.hover(row: nil)
+        // The keyboard's selection counts.
+        XCTAssertTrue(table.selectChange(forward: true))
+        XCTAssertTrue(table.selectChange(forward: true))
+        XCTAssertEqual(try shown(), [true, false, true])
+        table.clearSelection()
+        XCTAssertEqual(try shown(), [false, false, false])
+        XCTAssertEqual(table.heightList, heights)
+        // Assistive technology has every change's actions, buttons or not.
+        for row in headers {
+            let view = try XCTUnwrap(table.table.rowView(atRow: row, makeIfNecessary: true) as? DiffTableRowView)
+            let names = view.accessibilityCustomActions()?.map(\.name) ?? []
+            XCTAssertTrue(names.contains { $0.hasPrefix("Stage") } && names.contains { $0.hasPrefix("Discard") }
+                          && names.contains { $0.hasPrefix("Add Note") }, "\(names)")
+        }
+    }
+
+    func testTheFileListGivesWayWhereTheDiffWouldBeTooNarrow() {
+        XCTAssertEqual(ReviewFileListLayout.shown(240, in: 990), 240)
+        XCTAssertEqual(ReviewFileListLayout.shown(240, in: 550), 230)
+        XCTAssertEqual(ReviewFileListLayout.shown(240, in: 400), 160, "never under its minimum")
+        XCTAssertEqual(ReviewFileListLayout.shown(520, in: 700), 380)
+    }
+
     /// #397: in an unwrapped diff wider than the viewport, the headers keep their counts and buttons in the
     /// visible width, and follow a horizontal scroll.
     func testHeadersStayInTheVisibleWidthOfAWideDiff() throws {

@@ -508,6 +508,11 @@ final class DiffFileHeaderView: NSView {
     private let viewedButton = NSButton()
     /// "Fold": hides the file's revealed unchanged lines again (#417 F8), while it has some.
     private let foldButton = NSButton()
+    /// The pointer is on the header or the selection in its file: only then are Stage and Discard shown (#583).
+    var isActive = true { didSet { if isActive != oldValue { updateActions() } } }
+    private var offersActions = false
+    /// The names of the review's files, which this header's must not read like.
+    private var names: Set<String> = []
     var onFoldContext: (() -> Void)? {
         didSet { needsLayout = true; needsDisplay = true }
     }
@@ -516,6 +521,8 @@ final class DiffFileHeaderView: NSView {
     var onToggleViewed: (() -> Void)? {
         didSet { needsLayout = true; needsDisplay = true }
     }
+    /// What the last drawing showed of the path.
+    private(set) var shownPath = ""
     private var showsViewedButton: Bool { onToggleViewed != nil && decoration.canMarkViewed }
 
     override var isFlipped: Bool { true }
@@ -525,7 +532,12 @@ final class DiffFileHeaderView: NSView {
     func configureActions(_ items: [DiffActionBar.Item], font: NSFont, palette: DiffPalette, onPress: @escaping (DiffAction) -> Void) {
         actionBar.configure(items, font: font, palette: palette)
         actionBar.onPress = onPress
-        actionBar.isHidden = items.isEmpty
+        offersActions = !items.isEmpty
+        updateActions()
+    }
+
+    private func updateActions() {
+        actionBar.isHidden = !offersActions || !isActive
         needsLayout = true
         needsDisplay = true
     }
@@ -559,7 +571,9 @@ final class DiffFileHeaderView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     func configure(file: DiffFile, path: String, showsStatus: Bool, collapsed: Bool, typography: WoolooTypography, palette: DiffPalette,
-                   decoration: DiffFileDecoration = DiffFileDecoration()) {
+                   decoration: DiffFileDecoration = DiffFileDecoration(), names: Set<String> = []) {
+        self.names = names
+        toolTip = path
         self.decoration = decoration
         self.file = file
         self.path = path
@@ -626,13 +640,18 @@ final class DiffFileHeaderView: NSView {
         }
         // A hunkless file shows its last extended-header line, but not the `index <hash>..<hash>` one.
         if let note = decoration.banner ?? file.note ?? (file.hunks.isEmpty ? file.notes.last(where: { !$0.hasPrefix("index ") }) : nil) {
-            let width = min(size(note, body).width, max(0, band.width / 3))
+            // The name comes first: the note gets what the name leaves, up to a third of the row.
+            let spare = right - (band.minX + 26) - size((path as NSString).lastPathComponent, semibold).width - 16
+            let width = min(size(note, body).width, max(0, band.width / 3), max(40, spare))
             draw(note, in: CGRect(x: right - width, y: y, width: width, height: bounds.height - y), font: body, color: palette.muted)
             right -= width + 8
         }
         var left = band.minX + 26
-        let pathWidth = min(size(path, semibold).width, max(40, right - left - 40))
-        draw(path, in: CGRect(x: left, y: y, width: pathWidth, height: bounds.height - y), font: semibold,
+        let shown = DiffRowLabels.headerPath(path, names: names, width: Double(max(0, right - left)),
+                                             measure: { Double(ceil(size($0, semibold).width)) })
+        shownPath = shown
+        let pathWidth = min(ceil(size(shown, semibold).width), max(0, right - left))
+        draw(shown, in: CGRect(x: left, y: y, width: pathWidth, height: bounds.height - y), font: semibold,
              color: decoration.struckOut ? palette.muted : palette.text, truncation: .byTruncatingMiddle, struck: decoration.struckOut)
         left += pathWidth + 8
         if showsStatus, let status = file.status, right - left > 20 {
@@ -656,6 +675,9 @@ final class DiffHunkHeaderView: NSView {
     private var font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     private var palette: DiffPalette?
     private let actionBar = DiffActionBar()
+    /// The pointer or the selection is on this change: only then are its buttons shown (#583). The row keeps its height.
+    var isActive = true { didSet { if isActive != oldValue { updateActions() } } }
+    private var offersActions = false
 
     override var isFlipped: Bool { true }
     override func isAccessibilityElement() -> Bool { false }
@@ -671,7 +693,12 @@ final class DiffHunkHeaderView: NSView {
     func configureActions(_ items: [DiffActionBar.Item], font: NSFont, palette: DiffPalette, onPress: @escaping (DiffAction) -> Void) {
         actionBar.configure(items, font: font, palette: palette)
         actionBar.onPress = onPress
-        actionBar.isHidden = items.isEmpty
+        offersActions = !items.isEmpty
+        updateActions()
+    }
+
+    private func updateActions() {
+        actionBar.isHidden = !offersActions || !isActive
         needsLayout = true
         needsDisplay = true
     }

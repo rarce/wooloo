@@ -3,6 +3,53 @@ import Foundation
 /// What VoiceOver reads for a row of the diff table (epic #385, #388). Foundation-only so the strings
 /// are tested without a table; the table puts them on its row views.
 enum DiffRowLabels {
+    /// What a file's header shows of `path` in `width`, so that two files of a review read the same only when they have
+    /// the same name (#583): the folder gives way first, then the name is cut where no other name reads alike. `names`
+    /// are the names of the review's files; `measure` is the drawn width of a string.
+    static func headerPath(_ path: String, names: Set<String>, width: Double, measure: (String) -> Double) -> String {
+        if measure(path) <= width { return path }
+        let parts = path.split(separator: "/").map(String.init)
+        guard let name = parts.last else { return path }
+        if parts.count > 2, measure("…/\(parts[parts.count - 2])/\(name)") <= width { return "…/\(parts[parts.count - 2])/\(name)" }
+        if measure(name) <= width { return name }
+        let letters = Array(name)
+        let others = names.subtracting([name]).map(Array.init)
+        /// Whether another name, cut the same way around `middle`, would read as this one.
+        func readsAlike(_ head: Int, _ middle: ArraySlice<Character>, _ tail: Int) -> Bool {
+            others.contains { other in
+                guard other.count >= head + tail + middle.count, other.prefix(head) == letters.prefix(head),
+                      other.suffix(tail) == letters.suffix(tail) else { return false }
+                return middle.isEmpty || String(other.dropFirst(head).dropLast(tail)).contains(String(middle))
+            }
+        }
+        // The most letters kept, split between both ends, the end first as it tells more (the extension, "Tests").
+        for kept in stride(from: letters.count - 1, to: 1, by: -1) {
+            let half = kept / 2
+            for offset in 0..<kept {
+                let head = half + (offset.isMultiple(of: 2) ? offset / 2 : -(offset + 1) / 2)
+                guard head >= 1, head < kept else { continue }
+                let text = String(letters.prefix(head)) + "…" + String(letters.suffix(kept - head))
+                if measure(text) <= width, !readsAlike(head, [], kept - head) { return text }
+            }
+        }
+        // They differ only far from both ends: show the start, the part that differs and the extension.
+        let dot = letters.lastIndex(of: ".") ?? letters.endIndex
+        let tail = letters.count - dot
+        for length in 1..<max(letters.count - tail, 2) {
+            for start in 1..<max(letters.count - tail - length, 1) {
+                let middle = letters[start..<start + length]
+                let text = String(letters.prefix(1)) + "…" + String(middle) + "…" + String(letters.suffix(tail))
+                if measure(text) <= width, !readsAlike(1, middle, tail) { return text }
+            }
+        }
+        // No room to tell them apart: both ends of the name.
+        for kept in stride(from: letters.count - 1, to: 1, by: -1) {
+            let text = String(letters.prefix(kept / 2)) + "…" + String(letters.suffix(kept - kept / 2))
+            if measure(text) <= width { return text }
+        }
+        return name
+    }
+
     /// A line's text is cut here so a minified line does not become a minute of speech.
     static let textLimit = 200
 
