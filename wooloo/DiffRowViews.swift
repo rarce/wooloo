@@ -514,17 +514,25 @@ final class DiffFileHeaderView: NSView {
     /// The names of the review's files, which this header's must not read like.
     private var names: Set<String> = []
     var onFoldContext: (() -> Void)? {
-        didSet { needsLayout = true; needsDisplay = true }
+        didSet { plan = nil; needsLayout = true; needsDisplay = true }
     }
     private var showsFoldButton: Bool { onFoldContext != nil && decoration.contextRevealed }
     var onToggle: () -> Void = {}
     var onToggleViewed: (() -> Void)? {
-        didSet { needsLayout = true; needsDisplay = true }
+        didSet { plan = nil; needsLayout = true; needsDisplay = true }
     }
-    /// What the last drawing showed of the path, and for what.
-    private(set) var shownPath = ""
-    private struct ShownKey: Equatable { var path: String; var width: Double; var size: CGFloat; var names: Set<String> }
-    private var shownKey: ShownKey?
+    /// What gets drawn in the room the row has, kept between drawings: a scroll draws the same header again and again.
+    private struct Plan {
+        var band: CGRect
+        var compact = false
+        var showsCounts = true
+        var noteWidth: CGFloat = 0
+        var path = ""
+        var distinct = true
+    }
+    private var plan: Plan?
+    /// What the header shows of the path.
+    var shownPath: String { currentPlan().path }
     private var showsViewedButton: Bool { onToggleViewed != nil && decoration.canMarkViewed }
 
     override var isFlipped: Bool { true }
@@ -540,6 +548,7 @@ final class DiffFileHeaderView: NSView {
 
     private func updateActions() {
         actionBar.isHidden = !offersActions || !isActive
+        plan = nil
         needsLayout = true
         needsDisplay = true
     }
@@ -583,6 +592,7 @@ final class DiffFileHeaderView: NSView {
         self.collapsed = collapsed
         self.typography = typography
         self.palette = palette
+        plan = nil
         disclosure.image = NSImage(systemSymbolName: collapsed ? "chevron.right" : "chevron.down", accessibilityDescription: nil)
         disclosure.contentTintColor = palette.muted
         let viewed = decoration.viewed
@@ -607,6 +617,7 @@ final class DiffFileHeaderView: NSView {
         let viewedSpace = showsViewedButton ? Self.viewedWidth : 0
         // Clear of the overlay scroller, which takes the last ~15 points of the row.
         viewedButton.frame = CGRect(x: band.maxX - 14 - 18, y: (bounds.height - 18) / 2, width: 18, height: 18)
+        actionBar.isCompact = currentPlan().compact
         let width = actionBar.isHidden ? 0 : actionBar.contentWidth
         actionBar.frame = CGRect(x: band.maxX - 10 - (viewedSpace > 0 ? viewedSpace + 8 : 0) - width, y: 0, width: width, height: bounds.height)
         foldButton.isHidden = !showsFoldButton
@@ -627,42 +638,102 @@ final class DiffFileHeaderView: NSView {
         let semibold = NSFont.systemFont(ofSize: typography.body, weight: .semibold)
         func size(_ text: String, _ font: NSFont) -> CGSize { (text as NSString).size(withAttributes: [.font: font]) }
         let y = (bounds.height - size("Ag", body).height) / 2
-        let band = visibleBand
-        var right = band.maxX - 10 - (showsViewedButton ? Self.viewedWidth + 8 : 0) - (actionBar.isHidden ? 0 : actionBar.contentWidth + 8)
+        let plan = currentPlan()
+        let band = plan.band
+        var right = band.maxX - 10 - (showsViewedButton ? Self.viewedWidth + 8 : 0)
+            - (actionBar.isHidden ? 0 : (plan.compact ? actionBar.compactWidth : actionBar.fullWidth) + 8)
             - (showsFoldButton ? foldButtonWidth + 8 : 0)
-        // A file with no changed lines to count (binary, too large, a submodule or LFS pointer bump, a rename or mode
-        // change alone) shows its banner, not "+0 −0" (#435).
-        let (additions, deletions) = DiffFileDecoration.shownCounts(file: file, decoration: decoration)
-        let counts = additions == 0 && deletions == 0 && file.hunks.isEmpty
-            ? [] : [("−\(deletions)", palette.removed), ("+\(additions)", palette.added)]
-        for (text, color) in counts {
-            let width = size(text, body).width
-            (text as NSString).draw(at: CGPoint(x: right - width, y: y), withAttributes: [.font: body, .foregroundColor: color])
-            right -= width + 8
+        if plan.showsCounts {
+            for (text, color) in counts(file, palette) {
+                let width = size(text, body).width
+                (text as NSString).draw(at: CGPoint(x: right - width, y: y), withAttributes: [.font: body, .foregroundColor: color])
+                right -= width + 8
+            }
         }
-        // A hunkless file shows its last extended-header line, but not the `index <hash>..<hash>` one.
-        if let note = decoration.banner ?? file.note ?? (file.hunks.isEmpty ? file.notes.last(where: { !$0.hasPrefix("index ") }) : nil) {
-            // The name comes first: the note gets what the name leaves, up to a third of the row.
-            let spare = right - (band.minX + 26) - size((path as NSString).lastPathComponent, semibold).width - 16
-            let width = min(size(note, body).width, max(0, band.width / 3), max(40, spare))
-            draw(note, in: CGRect(x: right - width, y: y, width: width, height: bounds.height - y), font: body, color: palette.muted)
-            right -= width + 8
+        if plan.noteWidth > 0, let note = note(file) {
+            draw(note, in: CGRect(x: right - plan.noteWidth, y: y, width: plan.noteWidth, height: bounds.height - y),
+                 font: body, color: palette.muted)
+            right -= plan.noteWidth + 8
         }
         var left = band.minX + 26
-        // Kept between drawings: a scroll draws the header again with the same path in the same room.
-        let room = Double(max(0, right - left))
-        let key = ShownKey(path: path, width: room, size: typography.body, names: names)
-        let shown = shownKey == key ? shownPath : DiffRowLabels.headerPath(path, names: names, width: room,
-                                                                          measure: { Double(ceil(size($0, semibold).width)) })
-        shownKey = key
-        shownPath = shown
-        let pathWidth = min(ceil(size(shown, semibold).width), max(0, right - left))
-        draw(shown, in: CGRect(x: left, y: y, width: pathWidth, height: bounds.height - y), font: semibold,
+        let pathWidth = min(ceil(size(plan.path, semibold).width), max(0, right - left))
+        draw(plan.path, in: CGRect(x: left, y: y, width: pathWidth, height: bounds.height - y), font: semibold,
              color: decoration.struckOut ? palette.muted : palette.text, truncation: .byTruncatingMiddle, struck: decoration.struckOut)
         left += pathWidth + 8
         if showsStatus, let status = file.status, right - left > 20 {
             draw(status, in: CGRect(x: left, y: y, width: right - left, height: bounds.height - y), font: body, color: palette.muted)
         }
+    }
+
+    /// A file with no changed lines to count (binary, too large, a submodule or LFS pointer bump, a rename or mode
+    /// change alone) shows its banner, not "+0 −0" (#435).
+    private func counts(_ file: DiffFile, _ palette: DiffPalette) -> [(String, NSColor)] {
+        let (additions, deletions) = DiffFileDecoration.shownCounts(file: file, decoration: decoration)
+        return additions == 0 && deletions == 0 && file.hunks.isEmpty
+            ? [] : [("−\(deletions)", palette.removed), ("+\(additions)", palette.added)]
+    }
+
+    /// A hunkless file shows its last extended-header line, but not the `index <hash>..<hash>` one.
+    private func note(_ file: DiffFile) -> String? {
+        decoration.banner ?? file.note ?? (file.hunks.isEmpty ? file.notes.last(where: { !$0.hasPrefix("index ") }) : nil)
+    }
+
+    /// The name comes first (#583). Where it would read like another file's, the counts go; where the buttons of the
+    /// active header still leave it no room, they become one "…" menu. Of the ways that tell the names apart, one that
+    /// keeps the name as it was before the buttons showed is taken first.
+    private func currentPlan() -> Plan {
+        let band = visibleBand
+        if let plan, plan.band == band { return plan }
+        guard let file, let palette else { return Plan(band: band) }
+        let body = NSFont.systemFont(ofSize: typography.body)
+        let semibold = NSFont.systemFont(ofSize: typography.body, weight: .semibold)
+        func width(_ text: String, _ font: NSFont) -> CGFloat { ceil((text as NSString).size(withAttributes: [.font: font]).width) }
+        let name = (path as NSString).lastPathComponent
+        let edge = band.maxX - 10 - (showsViewedButton ? Self.viewedWidth + 8 : 0) - (showsFoldButton ? foldButtonWidth + 8 : 0)
+        let countsWidth = counts(file, palette).reduce(0) { $0 + width($1.0, body) + 8 }
+        let left = band.minX + 26
+        /// `keeping` is what the header showed without the buttons: it stays where it fits, so hovering changes no name.
+        func attempt(bar: CGFloat, compact: Bool, showsCounts: Bool, keeping: String? = nil) -> Plan {
+            var plan = Plan(band: band, compact: compact, showsCounts: showsCounts)
+            var right = edge - (bar > 0 ? bar + 8 : 0) - (showsCounts ? countsWidth : 0)
+            if let note = note(file) {
+                // The note gets what the name leaves, up to a third of the row.
+                let spare = right - left - width(name, semibold) - 16
+                let wanted = min(width(note, body), max(0, band.width / 3), max(showsCounts ? 40 : 0, spare))
+                if wanted >= 30 {
+                    plan.noteWidth = wanted
+                    right -= wanted + 8
+                }
+            }
+            let room = max(0, right - left)
+            if let keeping, width(keeping, semibold) <= room {
+                (plan.path, plan.distinct) = (keeping, true)
+                return plan
+            }
+            let cut = DiffRowLabels.headerCut(path, names: names, width: Double(room), measure: { Double(width($0, semibold)) })
+            (plan.path, plan.distinct) = (cut.text, cut.distinct)
+            return plan
+        }
+        var rest = attempt(bar: 0, compact: false, showsCounts: true)
+        if !rest.distinct {
+            let bare = attempt(bar: 0, compact: false, showsCounts: false)
+            if bare.distinct { rest = bare }
+        }
+        var chosen = rest
+        if !actionBar.isHidden {
+            var tried: [Plan] = []
+            var kept: Plan?
+            for (bar, compact, showsCounts) in [(actionBar.fullWidth, false, true), (actionBar.fullWidth, false, false),
+                                                (actionBar.compactWidth, true, false)] {
+                let next = attempt(bar: bar, compact: compact, showsCounts: showsCounts,
+                                   keeping: rest.distinct ? rest.path : nil)
+                tried.append(next)
+                if next.distinct, next.path.hasSuffix(name) || next.path == rest.path { kept = next; break }
+            }
+            chosen = kept ?? tried.first(where: \.distinct) ?? tried[tried.count - 1]
+        }
+        plan = chosen
+        return chosen
     }
 
     private func draw(_ text: String, in rect: CGRect, font: NSFont, color: NSColor, truncation: NSLineBreakMode = .byTruncatingTail,

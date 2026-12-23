@@ -80,6 +80,54 @@ final class DiffTableViewTests: XCTestCase {
     }
 
     /// The diff at 1000×700 with both sidebars open is about 300 points wide.
+    /// The diff at the 850 pt window with both sidebars is 237 pt wide.
+    func testAt237PointsTheNameWinsOverTheCountsAndTheButtons() throws {
+        let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
+        let paths = ["wooloo/ReviewNoteModel.swift", "wooloo/ReviewNoteMarks.swift"]
+        let names = Set(paths.map { ($0 as NSString).lastPathComponent })
+        for width in [237.0, 300, 700] {
+            var shown: [Bool: [String]] = [:]
+            for path in paths {
+                let file = try XCTUnwrap(ParsedDiff("diff --git a/\(path) b/\(path)\n--- a/\(path)\n+++ b/\(path)\n@@ -1 +1 @@\n-x\n+y\n").files.first)
+                let header = DiffFileHeaderView(frame: NSRect(x: 0, y: 0, width: width, height: 28))
+                // As in Review, with the viewed mark, which takes its room.
+                header.configure(file: file, path: path, showsStatus: true, collapsed: false, typography: WoolooTypography(),
+                                 palette: DiffPalette(theme: theme), decoration: DiffFileDecoration(canMarkViewed: true), names: names)
+                var pressed: [DiffAction] = []
+                header.configureActions([.init(action: .stage, enabled: true, reason: nil, subject: "f"),
+                                         .init(action: .discard, enabled: true, reason: nil, subject: "f")],
+                                        font: .systemFont(ofSize: 11), palette: DiffPalette(theme: theme)) { pressed.append($0) }
+                header.onToggleViewed = {}
+                let bar = try XCTUnwrap(header.subviews.compactMap { $0 as? DiffActionBar }.first)
+                for active in [false, true] {
+                    header.isActive = active
+                    header.layoutSubtreeIfNeeded()
+                    shown[active, default: []].append(header.shownPath)
+                    XCTAssertEqual(header.frame.height, 28)
+                }
+                XCTAssertEqual(bar.isCompact, width < 700, "\(width) \(shown)")
+                XCTAssertEqual(bar.subviews.filter { !$0.isHidden }.count, bar.isCompact ? 1 : 2, "\(width)")
+                if bar.isCompact {
+                    let menu = bar.actionsMenu()
+                    XCTAssertEqual(menu.items.map(\.title), ["Stage", "Discard"])
+                    XCTAssertEqual(menu.items.map { $0.accessibilityLabel() }, ["Stage f", "Discard f"])
+                    XCTAssertEqual(menu.items[1].attributedTitle?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor,
+                                   DiffPalette(theme: theme).removed)
+                    menu.performActionForItem(at: 1)
+                    XCTAssertEqual(pressed, [.discard])
+                }
+            }
+            for active in [false, true] {
+                XCTAssertNotEqual(shown[active]?[0], shown[active]?[1], "\(width) active \(active): \(shown)")
+            }
+            // Hovering cuts no name anew: at most a path gives way to the whole name.
+            for (rest, hovered) in zip(shown[false] ?? [], shown[true] ?? []) {
+                XCTAssertTrue(rest == hovered || rest.hasSuffix("/" + hovered), "\(width): \(rest) -> \(hovered)")
+            }
+            if width == 700 { XCTAssertEqual(shown[false], shown[true], "nothing to cut, so hovering changes no name") }
+        }
+    }
+
     func testAt300PointsTwoFilesReadDifferentlyWithAndWithoutTheirButtons() throws {
         let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
         let paths = ["wooloo/ReviewNoteModelAndTargets.swift", "wooloo/ReviewNoteMarksAndTargets.swift"]

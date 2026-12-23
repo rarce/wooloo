@@ -7,11 +7,19 @@ enum DiffRowLabels {
     /// the same name (#583): the folder gives way first, then the name is cut where no other name reads alike. `names`
     /// are the names of the review's files; `measure` is the drawn width of a string.
     static func headerPath(_ path: String, names: Set<String>, width: Double, measure: (String) -> Double) -> String {
-        if measure(path) <= width { return path }
+        headerCut(path, names: names, width: width, measure: measure).text
+    }
+
+    /// `headerPath`, saying whether what it shows reads like no other file's name.
+    static func headerCut(_ path: String, names: Set<String>, width: Double,
+                          measure: (String) -> Double) -> (text: String, distinct: Bool) {
+        if measure(path) <= width { return (path, true) }
         let parts = path.split(separator: "/").map(String.init)
-        guard let name = parts.last else { return path }
-        if parts.count > 2, measure("…/\(parts[parts.count - 2])/\(name)") <= width { return "…/\(parts[parts.count - 2])/\(name)" }
-        if measure(name) <= width { return name }
+        guard let name = parts.last else { return (path, true) }
+        if parts.count > 2, measure("…/\(parts[parts.count - 2])/\(name)") <= width {
+            return ("…/\(parts[parts.count - 2])/\(name)", true)
+        }
+        if measure(name) <= width { return (name, true) }
         let letters = Array(name)
         let others = names.subtracting([name]).map(Array.init)
         /// Whether another name, cut the same way around `middle`, would read as this one.
@@ -37,7 +45,7 @@ enum DiffRowLabels {
                 let head = half + (offset.isMultiple(of: 2) ? offset / 2 : -(offset + 1) / 2)
                 guard head >= 1, head < kept else { continue }
                 let text = cut(head, kept - head)
-                if measure(text) <= width, !readsAlike(head, [], kept - head) { return text }
+                if measure(text) <= width, !readsAlike(head, [], kept - head) { return (text, true) }
             }
         }
         // They differ only far from both ends: show the start, the part that differs and the extension.
@@ -48,11 +56,11 @@ enum DiffRowLabels {
                 let middle = letters[start..<start + length]
                 guard !readsAlike(1, middle, tail) else { continue }
                 let text = String(letters.prefix(1)) + "…" + String(middle) + "…" + String(letters.suffix(tail))
-                if measure(text) <= width { return text }
+                if measure(text) <= width { return (text, true) }
             }
         }
         // No room to tell them apart: both ends of the name.
-        return cut(low / 2, low - low / 2)
+        return (cut(low / 2, low - low / 2), false)
     }
 
     /// A line's text is cut here so a minified line does not become a minute of speech.
