@@ -23,31 +23,36 @@ enum DiffRowLabels {
             }
         }
         // The most letters kept, split between both ends, the end first as it tells more (the extension, "Tests").
-        for kept in stride(from: letters.count - 1, to: 1, by: -1) {
+        func cut(_ head: Int, _ tail: Int) -> String { String(letters.prefix(head)) + "…" + String(letters.suffix(tail)) }
+        // How many letters fit cut in the middle, found by halves: a header is drawn again and again while it scrolls,
+        // so not every length and split is measured. Lengths far under it tell no more names apart than these.
+        var low = 1, high = letters.count - 1
+        while low < high {
+            let kept = (low + high + 1) / 2
+            if measure(cut(kept / 2, kept - kept / 2)) <= width { low = kept } else { high = kept - 1 }
+        }
+        for kept in stride(from: min(low + 2, letters.count - 1), to: max(low - 4, 1), by: -1) {
             let half = kept / 2
             for offset in 0..<kept {
                 let head = half + (offset.isMultiple(of: 2) ? offset / 2 : -(offset + 1) / 2)
                 guard head >= 1, head < kept else { continue }
-                let text = String(letters.prefix(head)) + "…" + String(letters.suffix(kept - head))
+                let text = cut(head, kept - head)
                 if measure(text) <= width, !readsAlike(head, [], kept - head) { return text }
             }
         }
         // They differ only far from both ends: show the start, the part that differs and the extension.
         let dot = letters.lastIndex(of: ".") ?? letters.endIndex
         let tail = letters.count - dot
-        for length in 1..<max(letters.count - tail, 2) {
+        for length in 1..<max(min(letters.count - tail, low), 2) {
             for start in 1..<max(letters.count - tail - length, 1) {
                 let middle = letters[start..<start + length]
+                guard !readsAlike(1, middle, tail) else { continue }
                 let text = String(letters.prefix(1)) + "…" + String(middle) + "…" + String(letters.suffix(tail))
-                if measure(text) <= width, !readsAlike(1, middle, tail) { return text }
+                if measure(text) <= width { return text }
             }
         }
         // No room to tell them apart: both ends of the name.
-        for kept in stride(from: letters.count - 1, to: 1, by: -1) {
-            let text = String(letters.prefix(kept / 2)) + "…" + String(letters.suffix(kept - kept / 2))
-            if measure(text) <= width { return text }
-        }
-        return name
+        return cut(low / 2, low - low / 2)
     }
 
     /// A line's text is cut here so a minified line does not become a minute of speech.

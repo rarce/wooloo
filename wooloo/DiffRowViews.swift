@@ -521,8 +521,10 @@ final class DiffFileHeaderView: NSView {
     var onToggleViewed: (() -> Void)? {
         didSet { needsLayout = true; needsDisplay = true }
     }
-    /// What the last drawing showed of the path.
+    /// What the last drawing showed of the path, and for what.
     private(set) var shownPath = ""
+    private struct ShownKey: Equatable { var path: String; var width: Double; var size: CGFloat; var names: Set<String> }
+    private var shownKey: ShownKey?
     private var showsViewedButton: Bool { onToggleViewed != nil && decoration.canMarkViewed }
 
     override var isFlipped: Bool { true }
@@ -647,8 +649,12 @@ final class DiffFileHeaderView: NSView {
             right -= width + 8
         }
         var left = band.minX + 26
-        let shown = DiffRowLabels.headerPath(path, names: names, width: Double(max(0, right - left)),
-                                             measure: { Double(ceil(size($0, semibold).width)) })
+        // Kept between drawings: a scroll draws the header again with the same path in the same room.
+        let room = Double(max(0, right - left))
+        let key = ShownKey(path: path, width: room, size: typography.body, names: names)
+        let shown = shownKey == key ? shownPath : DiffRowLabels.headerPath(path, names: names, width: room,
+                                                                          measure: { Double(ceil(size($0, semibold).width)) })
+        shownKey = key
         shownPath = shown
         let pathWidth = min(ceil(size(shown, semibold).width), max(0, right - left))
         draw(shown, in: CGRect(x: left, y: y, width: pathWidth, height: bounds.height - y), font: semibold,
