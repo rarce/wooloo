@@ -125,6 +125,8 @@ extension CrewLauncher {
         run.skillInstalled = CrewPlanInputs.skillInstalled(root: root, host: tools.host)
         run.claude = environment.claude
 
+        // Asked while its claude still runs: only then can it be told where the role keeps its conversations.
+        run.readsItsConversations = tools.conversationRuns(conversation)
         if let stopped = try run.exitClaude(name: role, pane: terminal.address) { return (stopped, run.warnings) }
 
         // The shell is back: the role is stopped, and whatever happens now ends with it stopped. Anything that goes
