@@ -87,9 +87,11 @@ final class EditorKeyClashTests: XCTestCase {
     }
 
     /// The overlaps that are known and decided: the keys' owners never have the keyboard together, because the view that has
-    /// it decides (the menu item of the other view is disabled or its key is never sent to it). Anything not listed is a clash.
+    /// it decides. Anything not listed is a clash. Disabling a menu item is not enough for two items to share a key (#573):
+    /// only one may be in the menu bar with it, or declare it at a time (`WoolooCommandItem.menuShortcut`).
     private let neverTogether: Set<Set<String>> = [
         // ⌘F: the editor's Find, a review tab's Find in Review, and the terminal's find belong to the view that has the keyboard.
+        // All three are menu items, so the menu declares the key on one at a time (`FindMenuKeyTests`).
         ["editor:editor_find", "review:review_find", "app:find_in_terminal"],
         // ⌘D: Split Right in a terminal, Add Next Occurrence in the editor's text.
         ["app:split_vertical", "editor:editor_select_next"],
@@ -157,5 +159,79 @@ final class EditorKeyClashTests: XCTestCase {
             let exempt = entry.chord.text == "⌃⌘d" && entry.owner == "editor:\(EditorCommand.selectPreviousOccurrence.rawValue)"
             XCTAssertTrue(exempt, "\(entry.chord) of \(entry.owner) is a key macOS keeps")
         }
+    }
+}
+
+/// ⌘F in the menu bar the app really builds (#573). Editor Find, Find in Review and Find in Terminal never apply together,
+/// but that does not let them share a key: of two menu items that declare one, SwiftUI takes it from one as it refreshes
+/// them, enabled or not. So one item declares ⌘F at a time.
+@MainActor
+final class FindMenuKeyTests: XCTestCase {
+    private var performed: [String] = []
+
+    override func tearDown() async throws {
+        TestHostCommands.shared.context = nil
+        try await Task.sleep(nanoseconds: 300_000_000)
+        refresh()
+    }
+
+    func testCommandFIsTheKeyOfTheFindThatApplies() async throws {
+        func editor(_ availability: inout WoolooCommandAvailability) {
+            availability.hasFileDocument = true
+            availability.editorActions = Set(EditorCommand.allCases.map(\.rawValue))
+        }
+        func review(_ availability: inout WoolooCommandAvailability) { availability.reviewActions = [ReviewCommand.find.rawValue] }
+        func terminal(_ availability: inout WoolooCommandAvailability) { availability.findsInTerminal = true }
+        let states: [(String, (inout WoolooCommandAvailability) -> Void, String, String?)] = [
+            ("a terminal at launch", terminal, "Find in Terminal…", "find_in_terminal"),
+            ("a file", editor, "Find…", EditorCommand.find.rawValue),
+            ("a terminal after a file", terminal, "Find in Terminal…", "find_in_terminal"),
+            ("a review", review, "Find in Review…", ReviewCommand.find.rawValue),
+            ("a terminal after a review", terminal, "Find in Terminal…", "find_in_terminal"),
+            ("a file after a terminal", editor, "Find…", EditorCommand.find.rawValue),
+            ("a review after a file", review, "Find in Review…", ReviewCommand.find.rawValue),
+            ("a file after a review", editor, "Find…", EditorCommand.find.rawValue),
+            // A terminal wooloo cannot search, say: the key stays on the disabled Find… and the menu does not take it.
+            ("nothing to find in", { _ in }, "Find…", nil),
+            ("a terminal again", terminal, "Find in Terminal…", "find_in_terminal")
+        ]
+        for (name, make, title, action) in states {
+            var availability = WoolooCommandAvailability(isConnected: true)
+            make(&availability)
+            performed = []
+            TestHostCommands.shared.context = WoolooCommandContext(
+                availability: availability, showsSidebar: true, showsFilesSidebar: true,
+                perform: { [weak self] in self?.performed.append($0) })
+            try await Task.sleep(nanoseconds: 300_000_000)
+            refresh()
+
+            XCTAssertEqual(try pressCommandF(), action != nil, name)
+            XCTAssertEqual(performed, action.map { [$0] } ?? [], name)
+            let holders = items(in: try XCTUnwrap(NSApp.mainMenu)).filter {
+                $0.keyEquivalent == "f" && $0.keyEquivalentModifierMask == .command
+            }
+            XCTAssertEqual(holders.map(\.title), [title], name)
+            for findable in ["Find…", "Find in Review…", "Find in Terminal…"] {
+                XCTAssertTrue(items(in: try XCTUnwrap(NSApp.mainMenu)).contains { $0.title == findable }, "\(name): \(findable)")
+            }
+        }
+    }
+
+    private func pressCommandF() throws -> Bool {
+        let key = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_F), keyDown: true))
+        key.flags = .maskCommand
+        return try XCTUnwrap(NSApp.mainMenu).performKeyEquivalent(with: try XCTUnwrap(NSEvent(cgEvent: key)))
+    }
+
+    /// SwiftUI brings a menu up to date when AppKit asks its delegate, as opening it does.
+    private func refresh(_ menu: NSMenu? = NSApp.mainMenu) {
+        guard let menu else { return }
+        menu.delegate?.menuNeedsUpdate?(menu)
+        menu.update()
+        for item in menu.items { refresh(item.submenu) }
+    }
+
+    private func items(in menu: NSMenu) -> [NSMenuItem] {
+        menu.items.flatMap { [$0] + ($0.submenu.map(items) ?? []) }
     }
 }

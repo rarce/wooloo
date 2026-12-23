@@ -31,6 +31,14 @@ struct WoolooApp: App {
     }
 }
 
+/// The command context unit tests give the menu bar, to see it as a window in that state shows it: a test run is not the
+/// active app, so no focused window hands the menu one.
+@MainActor
+final class TestHostCommands: ObservableObject {
+    static let shared = TestHostCommands()
+    @Published var context: WoolooCommandContext?
+}
+
 struct WoolooCommandContext {
     let availability: WoolooCommandAvailability
     let showsSidebar: Bool
@@ -52,7 +60,9 @@ extension FocusedValues {
 /// Menu bar commands; each item dispatches a shortcut action to the focused window. Titles,
 /// shortcuts and when they apply come from `WoolooCommandItem`, shared with the command palette.
 private struct WoolooCommands: Commands {
-    @FocusedValue(\.woolooCommands) private var context
+    @FocusedValue(\.woolooCommands) private var focused
+    @ObservedObject private var host = TestHostCommands.shared
+    private var context: WoolooCommandContext? { focused ?? (WoolooApp.isHostingTests ? host.context : nil) }
     /// App-wide, so the checkmark does not depend on the focused window.
     @AppStorage(EditorLineWrapping.storageKey) private var wrapsLines = false
 
@@ -211,7 +221,7 @@ private struct WoolooCommands: Commands {
         if let given = context?.availability.titles[action] { shown = given }
         if let title { shown = title }
         return Button(shown) { context?.perform(action) }
-            .keyboardShortcut(command?.shortcut)
+            .keyboardShortcut(command?.menuShortcut(context?.availability))
             .disabled(context.map { command?.isAvailable($0.availability) != true } ?? true)
     }
 }
