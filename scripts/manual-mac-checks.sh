@@ -52,9 +52,11 @@ stop_here() { echo "STOP: $*"; return 1; }
 test_git() { git -C "$1" -c user.name=test -c user.email=test@example.invalid "${@:2}"; }
 test_app_runs() { pgrep -f 'core-review.*MacOS/wooloo' > /dev/null; }
 herdr_session_exists() { herdr session list 2> /dev/null | grep -q "$SESSION"; }
+# With the release's pinned packages: left to resolve them, Xcode may build with others than the ones shipped.
 build() {
     (cd "$1" && xcodebuild -project wooloo.xcodeproj -scheme wooloo -configuration Debug -destination 'platform=macOS' \
-        -derivedDataPath build/core-review WOOLOO_APP_BUNDLE_IDENTIFIER=$ID build)
+        -derivedDataPath build/core-review WOOLOO_APP_BUNDLE_IDENTIFIER=$ID \
+        -disableAutomaticPackageResolution -skipPackageUpdates build)
 }
 
 # Core gives its terminals the ZDOTDIR of the shell that ran `hc server start`. Started by the app or
