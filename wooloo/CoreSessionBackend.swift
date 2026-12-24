@@ -596,7 +596,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                                                  displayAgent: displayName(of: terminal, status: status, paneTitle: paneTitles[address]),
                                                  agentStatus: state, stateLabels: nil, tokens: nil,
                                                  stateChangeSeq: terminal.turn ?? 0,
-                                                 pinned: terminal.labels["herdr.pinned"] == "1"))
+                                                 pinned: terminal.labels["herdr.pinned"] == "1",
+                                                 processID: terminal.foreground?.pid))
                     }
                 }
             }

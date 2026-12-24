@@ -128,7 +128,27 @@ extension CrewLauncher {
                 default: nil
                 }
             })
-            for step in plan.steps {
+            // The roles whose conversation was not to be started a second time: they hold up nobody else, and are told at the end.
+            var refused: [String] = []
+            do { try carryOut(plan, refused: &refused) } catch let error where !refused.isEmpty && !(error is CancellationError) {
+                throw failure(refused + [Self.describe(error)])
+            }
+            if !refused.isEmpty { throw failure(refused) }
+        }
+
+        /// The start's failure when it went on after leaving a role stopped. A failed start has no reply to carry its warnings, and
+        /// these are about roles that did start: one may have a new conversation, or wait for an answer.
+        private func failure(_ said: [String]) -> Failure {
+            func sentences(_ texts: [String]) -> String {
+                texts.map { $0.hasSuffix(".") ? $0 : $0 + "." }.joined(separator: " ")
+            }
+            var told = Set(said)
+            let others = warnings.filter { told.insert($0).inserted }
+            return Failure(sentences(said) + (others.isEmpty ? "" : " Also, from the rest of the start: " + sentences(others)))
+        }
+
+        private func carryOut(_ plan: CrewPlan, refused: inout [String]) throws {
+            for (index, step) in plan.steps.enumerated() {
                 try checkCancelled()
                 if skips(step) { continue }
                 switch step {
@@ -169,10 +189,29 @@ extension CrewLauncher {
                     if restarting {
                         try restartAgent(name: name, pane: try address(of: pane), prompt: prompt, args: args, session: session)
                     } else {
-                        try typing(to: name, in: pane) { try resumeAgent(name: name, pane: $0, prompt: prompt, args: args, session: session) }
+                        do {
+                            try typing(to: name, in: pane) { try resumeAgent(name: name, pane: $0, prompt: prompt, args: args, session: session) }
+                        } catch let refusal as SecondConversation {
+                            refused.append(refusal.message)
+                            if name == remote.hub { refused += abandonRemoteRoles(in: plan.steps[(index + 1)...], hub: name) }
+                        }
                     }
                 case .writeSchema(let path): try write(path, CrewBoardSchema.generate(CrewBoardSchema.Input(manifest)))
                 case .seedStatus(let path): try write(path, CrewBoardSchema.seed(writer: manifest.board.writer, now: tools.now()))
+                }
+            }
+        }
+
+        /// Gives up the roles on machines that `steps` would still start: the `hub` they call back is stopped. What is said of each.
+        private func abandonRemoteRoles(in steps: ArraySlice<CrewPlanStep>, hub: String) -> [String] {
+            steps.compactMap { step in
+                switch step {
+                case .startAgent(_, let name, _, _, _), .resumeAgent(_, let name, _, _, _):
+                    guard let machine = remote.hosts.machine(of: name) else { return nil }
+                    remote.abandoned.insert(name)
+                    remote.toPlace.removeAll { $0 == name }
+                    return "\(name) was not started on \(machine), because it calls back \(hub)."
+                default: return nil
                 }
             }
         }
@@ -530,8 +569,9 @@ extension CrewLauncher {
                 // `claude --resume` exits when it has no such conversation: the agent died before its first message was
                 // saved, or never ran. Start that conversation instead, with the first message that a new one is given.
                 // Claude looks for the id among the conversations of the folder it runs in, for `--resume` and for the
-                // refusal of a `--session-id` that is taken (2.1.354). So one that was saved from another folder is not
-                // touched, and this one, under the same id, is a second one.
+                // refusal of a `--session-id` that is taken (2.1.354). So one that was saved from another folder would not
+                // be touched, and this one, under the same id, would be a second one: it is looked for first.
+                try refuseASecondConversation(of: name, pane: pane, conversation: conversation)
                 guard let waiting = try startAnew(name: name, pane: pane, prompt: prompt, args: args,
                                                   conversationName: conversationName, conversation: conversation) else {
                     throw Failure(Self.exited(name, pane))
@@ -541,6 +581,31 @@ extension CrewLauncher {
             }
             try recordVersion(name: name, pane: pane)
             remember(name: name, session: conversation)
+        }
+
+        /// Why a role was left stopped instead of given a second conversation. Unlike any other failure, it does not stop the
+        /// start of the other roles (`execute`).
+        private struct SecondConversation: Error { let message: String }
+
+        /// Throws `SecondConversation`, with what the person can do, when `conversation` is saved or that can't be told; nothing
+        /// is typed then.
+        ///
+        /// Two cases can't be told from here and start as if it was never saved (#576): a role whose shell sets another
+        /// `CLAUDE_CONFIG_DIR`, which the app does not see, and a role on a machine, of which this Mac's folder says
+        /// nothing, so it is not read.
+        private func refuseASecondConversation(of name: String, pane: String, conversation: String) throws {
+            guard !isRemote(name) else { return }
+            let why: String
+            switch tools.savedConversation(conversation) {
+            case .notFound, .noProjects: return
+            case .saved(let folder):
+                why = "its conversation \(conversation) is saved in \(folder)"
+            case .unreadable:
+                why = "whether its conversation \(conversation) is saved could not be checked, because Claude's projects folder cannot be read"
+            }
+            throw SecondConversation(message: "claude --resume ended in \(pane), and \(why). No new conversation was started and \(name) is stopped; see that tab. "
+                + "To go on with the conversation, run claude --resume \(conversation) in the folder it was started from. To leave it, "
+                + "press Bring Up and choose Start a new conversation for \(name).")
         }
 
         /// Starts `conversation` under its own id, with the prompt of now and the role's first message: for one that
@@ -1011,6 +1076,8 @@ extension CrewLauncher.Run {
         guard !remote.abandoned.isEmpty else { return false }
         switch step {
         case .createRemoteTab(_, _, let label, _): return remote.abandoned.contains(label)
+        // Its old terminal is ended only for a new one.
+        case .dropRemoteTab(let replacement): return remote.abandoned.contains(replacement.role)
         case .writePrompt(let name, _), .startAgent(_, let name, _, _, _), .resumeAgent(_, let name, _, _, _):
             return remote.abandoned.contains(name)
         default: return false

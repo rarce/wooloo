@@ -47,7 +47,8 @@ final class CrewLauncherTests: XCTestCase {
             core.tracksShells = true
             // Never this Mac's own conversations: a test that needs one with no turn says so.
             self.tools.conversationSaved = { _ in true }
-            self.tools.conversationRuns = { _ in true }
+            self.tools.savedConversation = { _ in .saved(folder: "/claude/projects/-elsewhere") }
+            self.tools.conversationRuns = { _, _ in true }
         }
 
         var common: String { (try? CrewLauncherTests.git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"])) ?? "" }
@@ -404,6 +405,7 @@ final class CrewLauncherTests: XCTestCase {
         let session = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
         gone(h)
         h.core.update { $0.lostConversations = [session] }
+        h.tools.savedConversation = { _ in .notFound }
         let reply = try h.previewAndStart()
         XCTAssertEqual(h.sent("fx-lead"), [
             "claude --resume \(session) -n fx-lead --append-system-prompt-file \(h.root)/.herdr/prompts/fx-lead.txt "
@@ -412,6 +414,120 @@ final class CrewLauncherTests: XCTestCase {
                 + "--effort high --permission-mode auto \(Self.firstMessage)"], "a new conversation has the first message of one")
         XCTAssertEqual(reply.warnings, ["fx-lead: session \(session) had no saved conversation in this folder; started a new one in \(try XCTUnwrap(h.address("fx-lead")))"])
         XCTAssertEqual(reply.instances.count, 2)
+    }
+
+    /// #576: a conversation that is saved, or that may be, is never doubled under its id. The role stays stopped, and the
+    /// person can choose a new one.
+    func testAConversationThatIsSavedOrMayBeIsNotStartedAnewByBringUp() throws {
+        let cases: [(CrewLauncher.SavedConversation, String)] = [
+            (.saved(folder: "/claude/projects/-tmp-other"), " is saved in /claude/projects/-tmp-other."),
+            (.unreadable, " could not be checked, because Claude's projects folder cannot be read."),
+        ]
+        for (saved, words) in cases {
+            let h = try harness()
+            _ = try h.previewAndStart()
+            let session = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+            gone(h)
+            h.core.update { $0.lostConversations = [session] }
+            h.tools.savedConversation = { _ in saved }
+            XCTAssertThrowsError(try h.previewAndStart()) {
+                let text = $0.localizedDescription
+                XCTAssertTrue(text.contains(words), text)
+                XCTAssertTrue(text.contains("run claude --resume \(session) in the folder it was started from"), text)
+                XCTAssertTrue(text.contains("choose Start a new conversation for fx-lead"), text)
+            }
+            XCTAssertEqual(h.sent("fx-lead").count, 1, "only the --resume: \(h.sent("fx-lead"))")
+            // The choice the message names is there, and it starts another conversation.
+            let action = try XCTUnwrap(h.plan().actions.first { $0.role == "fx-lead" })
+            XCTAssertTrue(CrewPlanWords.canStartFresh(action, roles: ["fx-lead", "fx-dev"], chosen: []), action.action)
+            _ = try h.start(freshRoles: ["fx-lead"])
+            let last = try XCTUnwrap(h.sent("fx-lead").last)
+            XCTAssertTrue(last.hasPrefix("claude --session-id "), last)
+            XCTAssertFalse(last.contains(session), last)
+        }
+    }
+
+    /// #576: one press starts every role it can, and tells every one it left stopped.
+    func testRolesLeftStoppedForASavedConversationDoNotHoldUpTheOthers() throws {
+        let h = try harness(manifest: fixtureManifest() + "\n[[roles]]\nname = \"fx-two\"\nprompt = \"Two.\"\n")
+        _ = try h.previewAndStart()
+        let sessions = try ["fx-lead", "fx-dev"].map { try XCTUnwrap(h.labels($0)?["crew.session"]) }
+        gone(h)
+        h.core.update { $0.lostConversations = Set(sessions) }
+        XCTAssertThrowsError(try h.previewAndStart()) {
+            let text = $0.localizedDescription
+            for (role, session) in zip(["fx-lead", "fx-dev"], sessions) {
+                XCTAssertTrue(text.contains("its conversation \(session) is saved in"), text)
+                XCTAssertTrue(text.contains("choose Start a new conversation for \(role)."), text)
+            }
+            XCTAssertTrue(text.hasSuffix("Up now: fx-two."), text)
+        }
+        XCTAssertEqual(["fx-lead", "fx-dev", "fx-two"].map { h.sent($0).count }, [1, 1, 1])
+        // Each keeps its conversation, and both choices.
+        for (role, session) in zip(["fx-lead", "fx-dev"], sessions) { XCTAssertEqual(h.labels(role)?["crew.session"], session) }
+        let actions = try h.plan().actions
+        XCTAssertEqual(actions.map(\.action), ["resume", "resume", "running"])
+        XCTAssertTrue(actions.prefix(2).allSatisfy { CrewPlanWords.canStartFresh($0, roles: ["fx-lead", "fx-dev", "fx-two"], chosen: []) })
+        XCTAssertEqual(try h.start(freshRoles: ["fx-lead", "fx-dev"]).instances.count, 3, "one press starts both anew")
+    }
+
+    /// What the start did with the other roles is told too: the next plan only says that they run.
+    func testTheWarningsOfTheOtherRolesAreToldWithTheRoleLeftStopped() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"]), dev = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        gone(h)
+        h.core.update { $0.lostConversations = [lead, dev] }
+        h.tools.savedConversation = { $0 == lead ? .saved(folder: "/claude/projects/-tmp-other") : .notFound }
+        XCTAssertThrowsError(try h.previewAndStart()) {
+            let text = $0.localizedDescription
+            XCTAssertTrue(text.contains("choose Start a new conversation for fx-lead. Also, from the rest of the start: "
+                + "fx-dev: session \(dev) had no saved conversation in this folder; started a new one in "), text)
+            XCTAssertEqual(text.components(separatedBy: "had no saved conversation").count, 2, "once: \(text)")
+            XCTAssertTrue(text.hasSuffix(". Up now: fx-dev."), text)
+        }
+        XCTAssertTrue(h.sent("fx-dev").last?.hasPrefix("claude --session-id \(dev) ") == true, "\(h.sent("fx-dev"))")
+    }
+
+    /// Any other failure after it still stops the start, and says both; a cancellation says neither.
+    func testAFailureAfterARoleLeftStoppedStopsTheStart() throws {
+        for cancelled in [false, true] {
+            let h = try harness(manifest: fixtureManifest() + "\n[[roles]]\nname = \"fx-two\"\nprompt = \"Two.\"\n")
+            _ = try h.previewAndStart()
+            let session = try XCTUnwrap(h.labels("fx-lead")?["crew.session"]), before = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+            gone(h)
+            h.tools.savedConversation = { $0 == session ? .saved(folder: "/claude/projects/-tmp-other") : .notFound }
+            let cancellation = ProcessCancellation()
+            h.cancellation = cancellation
+            h.core.update { core in
+                core.lostConversations = [session, before]
+                core.overrides["terminal.label"] = { params in
+                    guard (params["labels"] as? [String: Any])?["crew.agent"] as? String == "fx-two" else { return [:] as [String: Any] }
+                    if cancelled { cancellation.cancel() }
+                    return cancelled ? [:] as [String: Any] : nil
+                }
+            }
+            XCTAssertThrowsError(try h.previewAndStart()) {
+                if cancelled { return XCTAssertTrue($0 is CancellationError, "\($0)") }
+                let text = $0.localizedDescription
+                XCTAssertTrue(text.contains("choose Start a new conversation for fx-lead. could not start fx-two in "), text)
+                XCTAssertTrue(text.contains(" Also, from the rest of the start: fx-dev: session \(before) had no saved conversation"), text)
+            }
+            XCTAssertEqual(h.sent("fx-two"), [])
+        }
+    }
+
+    /// #576: a Mac where Claude has no projects folder yet saved nothing, so nothing holds the start.
+    func testAConversationIsStartedAnewWhereClaudeHasNoProjectsFolder() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        let session = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+        gone(h)
+        h.core.update { $0.lostConversations = [session] }
+        let configuration = try makeDirectory()
+        h.tools.savedConversation = { CrewLauncher.savedConversation($0, configuration: configuration) }
+        _ = try h.previewAndStart()
+        XCTAssertTrue(h.sent("fx-lead").last?.hasPrefix("claude --session-id \(session) ") == true, "\(h.sent("fx-lead"))")
     }
 
     func testAFreshPlanCreatesInsteadOfResuming() throws {
@@ -2150,6 +2266,7 @@ final class CrewLauncherTests: XCTestCase {
             XCTAssertEqual(h.labels(role)?["crew.agent"], role)
             let session = try XCTUnwrap(h.labels(role)?["crew.session"])
             h.core.update { $0.lostConversations = [session] }
+            h.tools.savedConversation = { _ in .notFound }
 
             let plan = try h.plan()
             XCTAssertEqual(plan.actions.first { $0.role == role }?.action, "resume")
@@ -2254,6 +2371,7 @@ final class CrewLauncherTests: XCTestCase {
         coreRestarted(h)
         let session = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
         h.core.update { $0.lostConversations = [session] }
+        h.tools.savedConversation = { _ in .notFound }
         _ = try h.start()
         let resume = try resumeLine(h, "fx-dev")
         XCTAssertEqual(h.sent("fx-dev"), [try restoring(h, "fx-dev"), try check(h, "fx-dev"), resume, try check(h, "fx-dev"), resume.replacingOccurrences(of: "--resume", with: "--session-id") + " " + Self.firstMessage])
@@ -2331,6 +2449,60 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(h.sent("fx-dev").count, 1, "its own shell is still there")
         XCTAssertTrue(h.sent("fx-dev").last?.hasPrefix("claude --resume ") == true, "\(h.sent("fx-dev"))")
         XCTAssertEqual(h.runs().count, 2)
+    }
+
+    /// #576: this Mac's Claude folder says nothing of a role on a machine, so it is not read.
+    func testARoleOnAMachineIsStartedAnewWithoutReadingThisMacsConversations() throws {
+        let h = try remoteStarted()
+        let session = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        h.core.update { core in
+            core.type("/exit", into: "build-box/t2")
+            core.sent = [:]
+            core.lostConversations = [session]
+        }
+        let asked = Locked<[String]>([])
+        h.tools.savedConversation = { id in asked.withValue { $0.append(id) }; return .saved(folder: "/claude/projects/-here") }
+        _ = try startRemote(h, planAgain(h))
+        XCTAssertEqual(asked.withValue { $0 }, [])
+        XCTAssertTrue(h.sent("fx-dev").last?.hasPrefix("claude --session-id \(session) ") == true, "\(h.sent("fx-dev"))")
+    }
+
+    /// #576: a role on a machine calls the hub back, so it waits for the hub, in its own terminal if it has one.
+    func testARoleOnAMachineIsNotStartedWhenItsHubWasLeftStopped() throws {
+        for hubGone in [false, true] {
+            let h = try remoteStarted()
+            let session = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+            h.screen("fx-dev", Self.emptyPrompt)
+            h.core.update { core in
+                core.type("/exit", into: "t1")
+                if !hubGone { core.type("/exit", into: "build-box/t2") }
+                core.sent = [:]
+                core.lostConversations = [session]
+            }
+            // The plan then replaces the role's terminal, whose hub is no more.
+            if hubGone { _ = try h.connection.call("terminal.kill", ["terminal": "t1"], as: CrewLauncher.Accepted.self) }
+            let plan = try planAgain(h)
+            XCTAssertEqual(plan.actions.map(\.action), ["resume", "resume"])
+            XCTAssertEqual(plan.steps?.contains { $0.hasPrefix("replace fx-dev on build-box") }, hubGone)
+            let conversation = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+            XCTAssertThrowsError(try startRemote(h, plan)) {
+                let text = $0.localizedDescription
+                XCTAssertTrue(text.contains("choose Start a new conversation for fx-lead. "
+                    + "fx-dev was not started on build-box, because it calls back fx-lead."), text)
+            }
+            // A new terminal is made for it before the hub is resumed, as the plan orders them; nothing is typed there.
+            let waiting = try XCTUnwrap(liveAddress(h, "fx-dev"))
+            XCTAssertEqual(waiting == "build-box/t2", !hubGone)
+            XCTAssertEqual(h.core.lock.withLock { h.core.sent[waiting] ?? [] }, [])
+            // Once the hub is up, it goes on with its own conversation.
+            let again = try CrewPlanner.planReply(root: h.root, appSpace: nil, fresh: false, freshRoles: ["fx-lead"], session: "crew-test",
+                                                  on: h.connection, host: h.tools.host,
+                                                  hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: h.runtime)))
+            XCTAssertEqual(again.actions.map(\.action), ["new", "resume"])
+            _ = try startRemote(h, again, freshRoles: ["fx-lead"])
+            XCTAssertEqual(liveAddress(h, "fx-dev"), waiting)
+            XCTAssertTrue(h.core.lock.withLock { h.core.sent[waiting] ?? [] }.last?.hasPrefix("claude --resume \(conversation) ") == true)
+        }
     }
 
     func testALaunchNotesTheVersionAndThePidOfItsClaude() throws {
@@ -2461,7 +2633,7 @@ final class CrewLauncherTests: XCTestCase {
         try FileManager.default.createDirectory(atPath: apps + "/projects/-tmp-other", withIntermediateDirectories: true)
         h.core.update { $0.lostConversations = [session] }
         h.tools.conversationSaved = { CrewLauncher.conversationSaved($0, configuration: apps) }
-        h.tools.conversationRuns = { CrewLauncher.conversationRuns($0, configuration: apps) }
+        h.tools.conversationRuns = { CrewLauncher.conversationRuns($0, front: $1, configuration: apps) }
         let report = try h.restart(["fx-dev"])
         XCTAssertEqual(report.entries, [.init(role: "fx-dev", outcome: .couldNotResume(session))])
         XCTAssertFalse(h.sent("fx-dev").dropFirst().contains { $0.contains("--session-id") }, "\(h.sent("fx-dev"))")
@@ -2469,7 +2641,8 @@ final class CrewLauncherTests: XCTestCase {
 
     func testAClaudeIsSeenOnlyByALiveProcessOfThatConversation() throws {
         let configuration = try makeDirectory()
-        XCTAssertFalse(CrewLauncher.conversationRuns("a", configuration: configuration), "no records")
+        let own = UInt64(getpid())
+        XCTAssertFalse(CrewLauncher.conversationRuns("a", front: own, configuration: configuration), "no records")
         let sessions = configuration + "/sessions"
         try FileManager.default.createDirectory(atPath: sessions, withIntermediateDirectories: true)
         func record(_ file: String, _ text: String) throws { try Data(text.utf8).write(to: URL(fileURLWithPath: "\(sessions)/\(file)")) }
@@ -2480,10 +2653,44 @@ final class CrewLauncherTests: XCTestCase {
         try record("1.json", "not JSON")
         try record("2.json", #"{"sessionId":"a","pid":\#(ended.processIdentifier)}"#)
         try record("3.json", #"{"sessionId":"b","pid":\#(getpid())}"#)
-        XCTAssertFalse(CrewLauncher.conversationRuns("a", configuration: configuration), "its process ended")
-        XCTAssertTrue(CrewLauncher.conversationRuns("b", configuration: configuration))
+        XCTAssertFalse(CrewLauncher.conversationRuns("a", front: own, configuration: configuration), "its process ended")
+        XCTAssertTrue(CrewLauncher.conversationRuns("b", front: own, configuration: configuration))
         try record("4.json", #"{"sessionId":"a","pid":\#(getpid()),"more":1}"#)
-        XCTAssertTrue(CrewLauncher.conversationRuns("a", configuration: configuration))
+        XCTAssertTrue(CrewLauncher.conversationRuns("a", front: own, configuration: configuration))
+        XCTAssertFalse(CrewLauncher.conversationRuns("a", front: nil, configuration: configuration), "nothing known in front")
+        XCTAssertFalse(CrewLauncher.conversationRuns("a", front: 1, configuration: configuration), "another program is in front")
+        // #576: a record left behind, whose pid another live program has now (1 always runs).
+        try record("5.json", #"{"sessionId":"c","pid":1}"#)
+        XCTAssertFalse(CrewLauncher.conversationRuns("c", front: own, configuration: configuration), "a reused pid")
+    }
+
+    /// The restart asks about the program in front in the role's own terminal.
+    func testARestartAsksWhetherTheProgramInFrontRunsTheConversation() throws {
+        let h = try startedOnAnOlderClaude()
+        let address = try XCTUnwrap(h.address("fx-dev"))
+        let front = h.core.lock.withLock { ((h.core.facts[address]?["foreground"] as? [String: Any])?["pid"] as? Int).map(UInt64.init) }
+        XCTAssertNotNil(front)
+        let asked = Locked<[UInt64?]>([])
+        h.tools.conversationRuns = { _, pid in asked.withValue { $0.append(pid) }; return true }
+        _ = try h.restart(["fx-dev"])
+        XCTAssertEqual(asked.withValue { $0 }, [front])
+    }
+
+    func testWhereAConversationIsSavedIsToldApartFromWhatCannotBeRead() throws {
+        let configuration = try makeDirectory()
+        func saved() -> CrewLauncher.SavedConversation { CrewLauncher.savedConversation("a", configuration: configuration) }
+        XCTAssertEqual(saved(), .noProjects)
+        let projects = configuration + "/projects", other = projects + "/-tmp-other", locked = projects + "/-tmp-locked"
+        for folder in [other, locked] { try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true) }
+        try Data().write(to: URL(fileURLWithPath: projects + "/a-file"))
+        XCTAssertEqual(saved(), .notFound)
+        defer { chmod(projects, 0o755); chmod(locked, 0o755) }
+        chmod(locked, 0)
+        XCTAssertEqual(saved(), .unreadable, "it may be in the folder that can't be read")
+        try Data().write(to: URL(fileURLWithPath: other + "/a.jsonl"))
+        XCTAssertEqual(saved(), .saved(folder: other), "found, whatever else can't be read")
+        chmod(projects, 0)
+        XCTAssertEqual(saved(), .unreadable)
     }
 
     /// Only a conversation Claude saved nowhere counts as none; what can't be told counts as saved.
@@ -2697,10 +2904,10 @@ extension CrewLauncherTests {
     }
 
     /// A start as the Crew sheet makes it once the person accepted both the Claude options and the machine's access.
-    private func startRemote(_ h: Harness, _ plan: CrewReply, accepting: Bool = true) throws -> CrewReply {
+    private func startRemote(_ h: Harness, _ plan: CrewReply, accepting: Bool = true, freshRoles: Set<String> = []) throws -> CrewReply {
         try CrewLauncher.start(root: h.root, space: "space-1", appSpace: nil, preview: plan.preview, revision: nil,
                                acceptedOptions: plan.claude?.fingerprint, acceptedRemote: accepting ? plan.consentsFingerprint : nil,
-                               freshRoles: [], on: h.connection, hc: "/usr/local/bin/hc", session: "crew-test", crewCLI: h.cli,
+                               freshRoles: freshRoles, on: h.connection, hc: "/usr/local/bin/hc", session: "crew-test", crewCLI: h.cli,
                                runtimeRoot: h.runtime, cancellation: nil, tools: h.tools)
     }
 
