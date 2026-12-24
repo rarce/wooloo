@@ -151,7 +151,7 @@ final class CoreConnectionTests: XCTestCase {
         server.closeChannel(channel)
         wait(for: [ended], timeout: 5)
         XCTAssertEqual(events.first?.type, "created")
-        XCTAssertGreaterThan(server.credits[channel] ?? 0, 0)
+        XCTAssertGreaterThan(core.lock.withLock { server.credits[channel] ?? 0 }, 0)
     }
 
     /// Core sends an attach's replay right after the reply, and the reader may handle it before
@@ -175,7 +175,7 @@ final class CoreConnectionTests: XCTestCase {
         connection.route(channel: probe.channel, onData: { _ in probed.fulfill() }, onClose: {})
         server.send(Data("p".utf8), on: probe.channel)
         wait(for: [probed], timeout: 5)
-        XCTAssertNil(server.credits[attached.channel], "Bytes nobody took yet are not credited, so Core holds the rest")
+        XCTAssertNil(core.lock.withLock { server.credits[attached.channel] }, "Bytes nobody took yet are not credited, so Core holds the rest")
 
         var received = Data()
         var order: [String] = []
@@ -188,8 +188,8 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(connection.presentationBytesReceived, 13)
         XCTAssertEqual(order, ["replay ", "100x30", "screen"], "A resize applies between the bytes around it")
         let deadline = Date().addingTimeInterval(5)
-        while (server.credits[attached.channel] ?? 0) < 13, Date() < deadline { usleep(10_000) }
-        XCTAssertEqual(server.credits[attached.channel], 13, "Handed-over bytes are credited")
+        while core.lock.withLock({ server.credits[attached.channel] ?? 0 }) < 13, Date() < deadline { usleep(10_000) }
+        XCTAssertEqual(core.lock.withLock { server.credits[attached.channel] }, 13, "Handed-over bytes are credited")
         server.send(Data(" new".utf8), on: attached.channel)
         wait(for: [more], timeout: 5)
         XCTAssertEqual(String(decoding: received, as: UTF8.self), "replay screen new")
