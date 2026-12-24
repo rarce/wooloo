@@ -80,7 +80,8 @@ python3 scripts/linux_logic_tests.py --list               # what it runs, and wh
 ```
 
 It needs Swift (tried with 6.4) and Git. It copies the sources that need no Apple framework into a package under
-`build/linux-logic`, builds it and runs the tests, with a home and temporary folders of their own. It says which
+`build/linux-logic`, builds it and runs the tests, with a home and temporary folders of their own and
+without `claude`, `codex`, `herdr` or `gh` in `PATH`. It says which
 files and tests it left out and why: views, the terminal and the editor among them. **It only finds mistakes earlier:
 the macOS jobs above are what a change is accepted on.**
 

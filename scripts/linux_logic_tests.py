@@ -13,6 +13,7 @@ what a change is accepted on.
 import argparse
 from collections import Counter, namedtuple
 from concurrent.futures import ThreadPoolExecutor
+import ctypes
 import fcntl
 import hashlib
 import os
@@ -24,6 +25,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -35,8 +37,13 @@ TESTS = "woolooTests"
 SHARDS = 6
 # Tests given to a process at a time: few enough that the shards end together and that a crash costs little.
 BATCH = 8
-# Seconds a test may take.
+# Seconds a test may take: then its process is stopped, and it fails.
 PATIENCE = 120
+# Programs the tests do not find.
+HIDDEN = {"claude", "codex", "herdr", "gh"}
+# How the script calls itself to run a test process (`supervise`), and what that says last.
+SUPERVISE = "--supervise"
+ENDED = "linux-logic: the test process ended with status "
 
 IMPORT = re.compile(r"^(?:@\w+(?:\(\w+\))?\s+)*import\s+(?:(?:struct|class|enum|protocol|func|var|let|typealias)\s+)?(\w+)",
                     re.M)
@@ -75,7 +82,8 @@ class Failure(Exception):
     """The run cannot give a result."""
 
 
-Generated = namedtuple("Generated", "files left_out_files left_out_tests tests")
+# `tests_in_left_out_files` counts them: such a file is not read further.
+Generated = namedtuple("Generated", "files left_out_files left_out_tests tests tests_in_left_out_files")
 Outcome = namedtuple("Outcome", "status seconds detail")
 
 
@@ -261,7 +269,8 @@ def generate(plan, app, tests, stand_ins, temporary):
         files[f"{TESTS}/{name}"] = text.replace("/private/tmp", temporary)
     return Generated(files, {**{f"wooloo/{name}": why for name, why in left_out_app.items()},
                              **{f"{TESTS}/{name}": why for name, why in left_out_test_files.items()}},
-                     left_out_tests, sorted(set(owners) - set(plan.TESTS_EXCLUDED)))
+                     left_out_tests, sorted(set(owners) - set(plan.TESTS_EXCLUDED)),
+                     sum(len(test_methods(original_tests[name])) for name in left_out_test_files))
 
 
 def read_sources(folder):
@@ -343,6 +352,17 @@ def environment(inherited, home, temporary):
             "TMPDIR": f"{temporary}/"}
 
 
+def tools(folder, path):
+    """A PATH with the programs of `path` but not the person's agents: a test that finds one would run it for real."""
+    folder.mkdir()
+    for place in path.split(os.pathsep):
+        # Relative entries mean nothing from the tests' folders.
+        for program in os.scandir(place) if os.path.isabs(place) and os.path.isdir(place) else ():
+            if program.name not in HIDDEN and not os.path.lexists(folder / program.name) and os.access(program.path, os.X_OK):
+                (folder / program.name).symlink_to(program.path)
+    return str(folder)
+
+
 def matching_tests(tests, wanted):
     """The tests named by `wanted` (Class or Class/test), or all of them. Failure for a name that matches none."""
     if not wanted:
@@ -371,62 +391,134 @@ def parse_results(output):
     return found
 
 
+def adopt_orphans():
+    """What is orphaned below this process becomes its child, not the session's, so `end_children` misses nothing: Linux's
+    Foundation starts each program in a group of its own, and some start a session."""
+    if sys.platform == "linux":
+        set_child_subreaper = 36
+        if ctypes.CDLL(None, use_errno=True).prctl(set_child_subreaper, 1, 0, 0, 0):
+            raise Failure(f"orphans cannot be adopted: {os.strerror(ctypes.get_errno())}")
+
+
+def descendants(root):
+    """The processes below `root` that have not ended."""
+    if os.path.isdir("/proc/self"):
+        rows = []
+        for name in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                text = Path("/proc", name, "stat").read_text(errors="replace")
+            except OSError:  # It ended.
+                continue
+            state, parent = text.rpartition(")")[2].split()[:2]
+            rows.append((int(name), int(parent), state))
+    else:
+        with subprocess.Popen(["ps", "-axo", "pid=,ppid=,stat="], stdout=subprocess.PIPE, text=True) as ps:
+            rows = [(int(pid), int(parent), state) for pid, parent, state in map(str.split, ps.stdout) if int(pid) != ps.pid]
+    children = {}
+    for pid, parent, state in rows:
+        if not state.startswith("Z"):
+            children.setdefault(parent, []).append(pid)
+    found, left = [], [root]
+    while left:
+        below = children.get(left.pop(), [])
+        found += below
+        left += below
+    return found
+
+
+def end_children(patience=10):
+    """Kills everything below this process and waits until nothing is left. Failure when something stays alive."""
+    began = time.monotonic()
+    while True:
+        try:
+            while os.waitpid(-1, os.WNOHANG)[0]:
+                pass
+        except ChildProcessError:
+            return
+        alive = descendants(os.getpid())
+        if alive and time.monotonic() - began > patience:
+            raise Failure(f"processes {alive} cannot be stopped")
+        for pid in alive:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass  # It has just ended, which macOS may answer with the second. What has not is found again above.
+        time.sleep(0.01)
+
+
+def supervise(command):
+    """Runs a test process, ends all it left behind, and says how it ended, as the last line."""
+    adopt_orphans()
+
+    def stop(_number, _frame):
+        end_children()
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    status = subprocess.Popen(command, start_new_session=True).wait()
+    end_children()
+    os.write(1, f"\n{ENDED}{status}\n".encode())
+
+
 def output_of(process, patience):
-    """What the process and its children write until it ends, and how it ended. It is killed after `patience` seconds
-    without a word: each test says when it starts and ends."""
-    output, heard, ended = b"", time.monotonic(), None
+    """What a supervised test process writes until it ends, and its status: None when it was stopped because no test
+    started or ended for `patience` seconds."""
+    output, heard, late = b"", time.monotonic(), False
     descriptor = process.stdout.fileno()
     while True:
-        ready, _, _ = select.select([descriptor], [], [], 0.2)
-        if ready:
+        if select.select([descriptor], [], [], 0.2)[0]:
             if not (chunk := os.read(descriptor, 1 << 16)):
                 break
-            output, heard = output + chunk, time.monotonic()
-        elif ended:
-            break
-        elif process.poll() is not None or time.monotonic() - heard > patience:
-            ended = f"it said nothing for {patience} s" if process.returncode is None else "the process ended"
-            # Its children too, which may hold the pipe.
-            end_group(process)
-    end_group(process)
-    status = process.wait()
-    return output.decode(errors="replace"), ended if ended and "said" in ended else f"the process ended with status {status}"
+            output += chunk
+            if b"Test Case '" in output[-len(chunk) - 16:]:
+                heard = time.monotonic()
+        silent = time.monotonic() - heard
+        if silent > patience and not late:
+            late = True
+            process.terminate()
+        elif silent > patience + 30:
+            raise Failure("a test process cannot be stopped")
+    ended_well = process.wait() == 0
+    text, found, status = output.decode(errors="replace").rpartition(f"\n{ENDED}")
+    if not ended_well or not (found or late):
+        raise Failure(f"a test process was lost, or something it started cannot be stopped:\n{status[-2000:]}")
+    if late:
+        return text if found else status, None
+    return text, int(status)
 
 
-RUNNING = set()
+STARTING = threading.Lock()
+STOPPED = threading.Event()
 
 
 def stop_everything(number, folder):
-    """An interrupted run leaves no test and no folder behind."""
-    for process in list(RUNNING):
-        end_group(process)
+    """An interrupted run leaves no process and no folder behind."""
+    for each in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(each, signal.SIG_IGN)
+    with STARTING:  # Nothing starts from here on.
+        STOPPED.set()
     try:
+        end_children()
         remove(folder)
-    except OSError as error:  # A test that was being started may still write; the next run deletes it.
-        print(f"{folder} is left: {error}", file=sys.stderr)
+    except (Failure, OSError) as error:
+        print(f"error: the run was not cleaned up ({folder}): {error}", file=sys.stderr, flush=True)
     os._exit(128 + number)
-
-
-def end_group(process):
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
 
 
 def run_batch(command, tests, env, folder, patience=PATIENCE):
     """The outcome of each test, with a new process for the rest when one crashes or hangs."""
     outcomes, left = {}, list(tests)
     while left:
-        process = subprocess.Popen([*command, ",".join(f"{TESTS}.{test}" for test in left)], env=env, cwd=folder,
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   start_new_session=True)
-        RUNNING.add(process)
-        try:
-            with process.stdout:
-                output, ended = output_of(process, patience)
-        finally:
-            RUNNING.discard(process)
+        with STARTING:
+            if STOPPED.is_set():
+                break
+            process = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), SUPERVISE, *command,
+                                        ",".join(f"{TESTS}.{test}" for test in left)], env=env, cwd=folder,
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                       start_new_session=True)
+        with process.stdout:
+            output, status = output_of(process, patience)
+        ended = f"no test ended for {patience} s" if status is None else f"the process ended with status {status}"
         results = {name: outcome for name, outcome in parse_results(output).items() if name in left}
         outcomes.update(results)
         left = [test for test in left if test not in results]
@@ -438,6 +530,12 @@ def run_batch(command, tests, env, folder, patience=PATIENCE):
         elif not results:
             # Nothing started: running them again would say the same. They stay without a result.
             break
+        elif left or status != any(outcome.status == "failed" for outcome in results.values()):
+            # Each test ended well, but not the process: a class's tearDown, or work that a test left running.
+            last = list(results)[-1]
+            tail = "\n".join(output[output.rfind("Test Case '"):].splitlines()[1:12])
+            outcomes[last] = Outcome("failed", results[last].seconds, "\n".join(filter(None, (
+                results[last].detail, f"{ended} after this test, of those it ran: {', '.join(results)}", tail))))
     return outcomes
 
 
@@ -459,6 +557,8 @@ def run(command, tests, shards, folder, products, inherited, say=print):
             except queue.Empty:
                 return
             found = run_batch(command, batch, env, products)
+            if STOPPED.is_set():
+                return
             outcomes.update(found)
             for test, outcome in found.items():
                 if outcome.status == "failed":
@@ -482,6 +582,14 @@ def grouped(reasons):
     for name, reason in reasons.items():
         groups.setdefault(reason, []).append(name)
     return sorted(groups.items(), key=lambda item: (-len(item[1]), item[0]))
+
+
+def excluded(generated):
+    """How much of the tests is not covered here."""
+    apart, whole = len(generated.left_out_tests), generated.tests_in_left_out_files
+    files = sum(name.startswith(f"{TESTS}/") for name in generated.left_out_files)
+    return (f"{apart + whole} tests excluded ({whole} in {files} test files left out, {apart} in the others), "
+            f"and {len(generated.left_out_files) - files} app files")
 
 
 def exclusions(generated):
@@ -512,7 +620,7 @@ def summary(selected, outcomes, generated):
         lines.append("No test passed, which is not a success.")
     lines.append(f"{'OK' if good else 'FAILED'}: {len(selected)} selected, {count['passed']} passed, "
                  f"{count['failed']} failed, {count['skipped']} skipped, {len(missing)} without a result; "
-                 f"{len(generated.left_out_tests)} tests and {len(generated.left_out_files)} files excluded")
+                 f"{excluded(generated)}")
     return "\n".join(lines), good
 
 
@@ -560,6 +668,10 @@ def main(argv=None):
             print("Another run of this checkout is in progress; waiting for it.", flush=True)
             fcntl.flock(lock, fcntl.LOCK_EX)
         try:
+            # From here on there may be something to stop: the compilers too.
+            adopt_orphans()
+            for number in (signal.SIGINT, signal.SIGTERM):
+                signal.signal(number, lambda number, _frame: stop_everything(number, folder))
             generated = generate(plan, read_sources(ROOT / "wooloo"), read_sources(ROOT / TESTS),
                                  read_stand_ins(STAND_INS), str(folder / "p"))
             write(generated.files, BUILD / "package")
@@ -576,14 +688,14 @@ def main(argv=None):
             remove(folder)
             folder.mkdir(mode=0o700)
             (folder / "p").mkdir()
-            for number in (signal.SIGINT, signal.SIGTERM):
-                signal.signal(number, lambda number, _frame: stop_everything(number, folder))
             try:
                 began = time.monotonic()
-                outcomes = run([str(runner)], selected, args.shards, folder, products, os.environ,
+                inherited = {**os.environ, "PATH": tools(folder / "bin", os.environ["PATH"])}
+                outcomes = run([str(runner)], selected, args.shards, folder, products, inherited,
                                say=lambda text: print(text, flush=True))
                 print(f"Ran in {time.monotonic() - began:.0f} s")
             finally:
+                end_children()
                 remove(folder)
         except (PlanError, Failure) as error:
             print(f"error: {error}", file=sys.stderr)
@@ -595,4 +707,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(supervise(sys.argv[2:]) if sys.argv[1:2] == [SUPERVISE] else main())

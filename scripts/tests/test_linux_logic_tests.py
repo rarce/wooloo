@@ -1,11 +1,16 @@
 import contextlib
 import io
+import os
 from pathlib import Path
+import signal
+import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import linux_logic_tests as linux
@@ -76,6 +81,11 @@ class GenerateTests(unittest.TestCase):
         made = generate(app={"Model.swift": MODEL, "View.swift": VIEW})
         self.assertNotIn("wooloo/View.swift", made.files)
         self.assertEqual(made.left_out_files, {"wooloo/View.swift": "imports SwiftUI"})
+
+    def test_the_tests_of_a_test_file_that_is_left_out_are_counted(self):
+        made = generate(tests={"ModelTests.swift": TESTS, "ViewTests.swift": "import SwiftUI\n" + TESTS})
+        self.assertEqual(made.left_out_files, {"woolooTests/ViewTests.swift": "imports SwiftUI"})
+        self.assertEqual(made.tests_in_left_out_files, 3)
 
     def test_an_import_nobody_declared_stops_the_run(self):
         self.fails("wooloo/New.swift: imports NewKit", app={"New.swift": "import NewKit\n"})
@@ -196,24 +206,51 @@ class SelectionTests(unittest.TestCase):
 
 # A test binary: `crash` ends the process, `hang` never ends, `lost` ends it before any test starts.
 BINARY = textwrap.dedent("""\
-    import os, sys, time
+    import atexit, os, subprocess, sys, time
+    status = 0
     for name in sys.argv[1].split(","):
         test = name.removeprefix("woolooTests.").replace("/", ".")
         if "lost" in test: os._exit(0)
         print(f"Test Case '{test}' started at now", flush=True)
         if "crash" in test: print("Fatal error: boom", flush=True); os._exit(4)
-        if "hang" in test: time.sleep(60)
+        if "leaves" in test or "child" in test:
+            # In a session of its own, as nothing but its parent tells whose it is.
+            child = subprocess.Popen(["sleep", "60"], start_new_session=True, stdout=subprocess.DEVNULL)
+            with open(os.environ["PIDS"], "a") as pids: print(child.pid, file=pids)
+        if "hang" in test or "child" in test: time.sleep(60)
+        while "noisy" in test: print("tick", flush=True); time.sleep(0.05)
+        if "aborts_later" in test: atexit.register(os.abort)
         if "skip" in test: print(f"/x.swift:1: {test} : Test skipped - needs a Mac")
         if "fail" in test: print(f"/x.swift:3: error: {test} : XCTAssertTrue failed - {os.environ.get('HOME')}")
-        status = "skipped" if "skip" in test else "failed" if "fail" in test else "passed"
-        print(f"Test Case '{test}' {status} (0.25 seconds)", flush=True)
+        result = "skipped" if "skip" in test else "failed" if "fail" in test else "passed"
+        print(f"Test Case '{test}' {result} (0.25 seconds)", flush=True)
+        if result == "failed" or "teardown" in test: status = 1
+        if "between" in test: os._exit(0)
+    sys.exit(status)
     """)
+
+
+def gone(pid):
+    # One orphaned where nobody adopts it is there until the system has waited for it.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.01)
+    return False
 
 
 class RunTests(unittest.TestCase):
     def batch(self, *names, patience=30):
         with tempfile.TemporaryDirectory() as folder:
-            return linux.run_batch([sys.executable, "-c", BINARY], [f"A/{name}" for name in names], {"HOME": "/h"}, folder, patience)
+            pids = Path(folder, "pids")
+            pids.touch()
+            found = linux.run_batch([sys.executable, "-c", BINARY], [f"A/{name}" for name in names],
+                                    {"HOME": "/h", "PATH": os.environ["PATH"], "PIDS": str(pids)}, folder, patience)
+            self.started = [int(pid) for pid in pids.read_text().split()]
+            return found
 
     def test_each_outcome_is_read_with_its_reason(self):
         found = self.batch("test_ok", "test_skip", "test_fail")
@@ -230,8 +267,97 @@ class RunTests(unittest.TestCase):
 
     def test_a_test_that_hangs_fails_and_the_rest_still_run(self):
         found = self.batch("test_hang", "test_after", patience=1)
-        self.assertIn("said nothing for 1 s during this test", found["A/test_hang"].detail)
+        self.assertIn("no test ended for 1 s during this test", found["A/test_hang"].detail)
         self.assertEqual(found["A/test_after"].status, "passed")
+
+    def test_a_test_that_never_stops_writing_fails(self):
+        self.assertIn("no test ended for 1 s", self.batch("test_noisy", patience=1)["A/test_noisy"].detail)
+
+    def test_a_process_that_ends_badly_after_its_last_test_fails(self):
+        for name, status in (("test_teardown", 1), ("test_aborts_later", -signal.SIGABRT)):
+            found = self.batch("test_ok", name)
+            self.assertEqual((found["A/test_ok"].status, found[f"A/{name}"].status), ("passed", "failed"))
+            self.assertIn(f"the process ended with status {status} after this test, of those it ran: A/test_ok, A/{name}",
+                          found[f"A/{name}"].detail)
+
+    def test_a_process_that_ends_between_two_tests_fails_and_the_rest_still_run(self):
+        found = self.batch("test_between", "test_after")
+        self.assertIn("status 0 after this test", found["A/test_between"].detail)
+        self.assertEqual(found["A/test_after"].status, "passed")
+
+    @unittest.skipUnless(sys.platform == "linux", "only Linux, where the script runs, lets it adopt orphans")
+    def test_what_a_test_left_running_ends_with_its_process(self):
+        self.assertEqual(self.batch("test_leaves")["A/test_leaves"].status, "passed")
+        self.assertEqual([gone(pid) for pid in self.started], [True])
+
+    def test_what_a_hanging_test_started_ends_with_it(self):
+        self.assertEqual(self.batch("test_child", patience=1)["A/test_child"].status, "failed")
+        self.assertEqual([gone(pid) for pid in self.started], [True])
+
+    def interrupted(self, body, children, number):
+        """Runs `body` with a `folder`, sends it the signal when `children` have started, and checks what is left."""
+        script = textwrap.dedent("""\
+            import os, signal, subprocess, sys, types
+            from pathlib import Path
+            sys.path.insert(0, sys.argv[1])
+            import linux_logic_tests as linux
+            folder, path, pids, binary = Path(sys.argv[2]), *sys.argv[3:]
+            """) + textwrap.dedent(body)
+        with tempfile.TemporaryDirectory() as outside:
+            folder, pids = Path(outside, "run"), Path(outside, "pids")
+            folder.mkdir()
+            process = subprocess.Popen([sys.executable, "-c", script, str(Path(linux.__file__).parent), str(folder),
+                                        os.environ["PATH"], str(pids), BINARY], stdout=subprocess.DEVNULL)
+            deadline = time.monotonic() + 20
+            while (not pids.exists() or pids.read_text().count("\n") < children) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            process.send_signal(number)
+            self.assertEqual(process.wait(20), 128 + number)
+            self.assertEqual([gone(int(pid)) for pid in pids.read_text().split()], [True] * children)
+            return sorted(path.name for path in Path(outside).iterdir())
+
+    def test_an_interrupted_run_leaves_no_process_and_no_folder(self):
+        for number in (signal.SIGTERM, signal.SIGINT):
+            left = self.interrupted("""\
+                linux.adopt_orphans()
+                for number in (signal.SIGINT, signal.SIGTERM):
+                    signal.signal(number, lambda number, _frame: linux.stop_everything(number, folder))
+                linux.environment = lambda *_: {"PATH": path, "PIDS": pids}
+                tests = [f"A/test_child{i}" for i in range(3 * linux.BATCH)]
+                linux.run([sys.executable, "-c", binary], tests, 3, folder, folder, {})
+                """, 3, number)
+            self.assertEqual(left, ["pids"])
+
+    def test_an_interrupted_build_leaves_no_compiler(self):
+        for number in (signal.SIGTERM, signal.SIGINT):
+            self.interrupted("""\
+                def build(package):
+                    compiler = subprocess.Popen(["sleep", "60"], start_new_session=True)
+                    with open(pids, "a") as file: print(compiler.pid, file=file)
+                    compiler.wait()
+                # A checkout of its own, so that a real run of this one is left alone.
+                linux.ROOT, linux.BUILD, linux.build = folder / "checkout", folder / "build", build
+                linux.generate = lambda *_: types.SimpleNamespace(files={})
+                linux.write = lambda *_: None
+                linux.shutil.which = lambda _: "/usr/bin/swift"
+                if sys.platform != "linux":
+                    linux.adopt_orphans = lambda: None
+                    sys.platform = "linux"
+                linux.main([])
+                """, 1, number)
+
+    def test_a_refused_kill_counts_only_when_the_process_has_ended(self):
+        # What macOS answers for one that has ended and was not waited for.
+        with mock.patch.object(linux.os, "kill", side_effect=PermissionError):
+            ended = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.3)"])
+            linux.end_children()
+            alive = subprocess.Popen(["sleep", "60"])
+            with self.assertRaisesRegex(linux.Failure, rf"processes \[{alive.pid}\] cannot be stopped"):
+                linux.end_children(patience=0.2)
+        linux.end_children()
+        for process in (ended, alive):
+            process.wait()
+            self.assertTrue(gone(process.pid))
 
     def test_tests_that_never_start_get_no_result(self):
         self.assertEqual(self.batch("test_lost", "test_other"), {})
@@ -244,6 +370,17 @@ class RunTests(unittest.TestCase):
         self.assertEqual(sorted(found), sorted(names))
         self.assertEqual(len(said), 1)
 
+    def test_the_tests_find_every_program_but_the_persons_agents(self):
+        with tempfile.TemporaryDirectory() as outside:
+            first, second = Path(outside, "first"), Path(outside, "second")
+            for path in (first / "git", first / "claude", second / "git", second / "gh", second / "sed", second / "readme"):
+                path.parent.mkdir(exist_ok=True)
+                path.write_text("")
+                path.chmod(0o644 if path.name == "readme" else 0o755)
+            path = linux.tools(Path(outside, "bin"), f"{first}:relative::{outside}/none:{second}")
+            self.assertEqual({link.name: os.readlink(link) for link in Path(path).iterdir()},
+                             {"git": f"{first}/git", "sed": f"{second}/sed"})
+
     def test_a_test_sees_nothing_of_the_session_it_runs_in(self):
         inherited = {"PATH": "/bin", "HOME": "/home/me", "HERDR_SOCKET": "x", "CLAUDE_CONFIG_DIR": "x", "WOOLOO_METRICS_FILE": "x",
                      "SSH_AUTH_SOCK": "x", "XDG_CONFIG_HOME": "/home/me/.config", "GIT_DIR": "x"}
@@ -254,7 +391,8 @@ class RunTests(unittest.TestCase):
 
 
 class SummaryTests(unittest.TestCase):
-    made = linux.Generated({}, {"wooloo/View.swift": "imports SwiftUI"}, {"A/testMac": linux.BEHIND_IF}, [])
+    made = linux.Generated({}, {"wooloo/View.swift": "imports SwiftUI", "woolooTests/ViewTests.swift": "imports SwiftUI"},
+                           {"A/testMac": linux.BEHIND_IF}, [], 7)
     passed, failed = linux.Outcome("passed", 1, ""), linux.Outcome("failed", 1, "")
     skipped = linux.Outcome("skipped", 1, "needs a Mac")
 
@@ -269,8 +407,9 @@ class SummaryTests(unittest.TestCase):
         text, _ = linux.summary(["A/a", "A/b", "A/c"], {"A/a": self.passed, "A/b": self.skipped}, self.made)
         self.assertIn("needs a Mac: A/b", text)
         self.assertIn("Selected but gave no result (1):\n  A/c", text)
-        self.assertIn("3 selected, 1 passed, 0 failed, 1 skipped, 1 without a result; 1 tests and 1 files excluded", text)
-        self.assertIn("imports SwiftUI: wooloo/View.swift", linux.exclusions(self.made))
+        self.assertIn("3 selected, 1 passed, 0 failed, 1 skipped, 1 without a result; "
+                      "8 tests excluded (7 in 1 test files left out, 1 in the others), and 1 app files", text)
+        self.assertIn("imports SwiftUI: wooloo/View.swift, woolooTests/ViewTests.swift", linux.exclusions(self.made))
         self.assertIn(f"{linux.BEHIND_IF}: A/testMac", linux.exclusions(self.made))
 
 

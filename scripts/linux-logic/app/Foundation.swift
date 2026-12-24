@@ -50,15 +50,18 @@ func ignoreSIGPIPE() -> Bool {
 
 extension NSDictionary {
     /// On Linux the one for `[AnyHashable: Any]` finds a nested dictionary or array different from itself. This overload
-    /// is what the sources get for the `[String: Any]` they compare.
+    /// is what the sources get for the `[String: Any]` they compare. Strings are equal by their UTF-16, as Apple's are:
+    /// Swift's `==` takes a composed and a decomposed "é" for the same.
     func isEqual(to other: [String: Any]) -> Bool {
         func same(_ a: Any, _ b: Any) -> Bool {
             if let a = a as? [String: Any], let b = b as? [String: Any] {
-                return a.count == b.count && a.allSatisfy { key, value in b[key].map { same(value, $0) } ?? false }
+                return a.count == b.count && a.allSatisfy { key, value in
+                    b.index(forKey: key).map { b[$0].key.utf16.elementsEqual(key.utf16) && same(value, b[$0].value) } ?? false
+                }
             }
             if let a = a as? [Any], let b = b as? [Any] { return a.count == b.count && zip(a, b).allSatisfy(same) }
             if a is NSNull || b is NSNull { return a is NSNull && b is NSNull }
-            if let a = a as? String, let b = b as? String { return a == b }
+            if let a = a as? String, let b = b as? String { return a.utf16.elementsEqual(b.utf16) }
             if let a = a as? NSNumber, let b = b as? NSNumber { return a == b }
             return false
         }
