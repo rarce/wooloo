@@ -338,6 +338,34 @@ enum ReviewNoteTargets {
         var isBlocked: Bool { status == "blocked" }
     }
 
+    /// The agent the person was last shown in each pane, so that another one that started there is not taken for it when the
+    /// target is read again. It outlives the moment in which the pane has no agent.
+    struct Shown: Equatable, Sendable {
+        private var agents: [String: HerdrAgent.Identity] = [:]
+
+        /// `target` is shown now, or nobody is; `live` are the panes of the Space that have an agent.
+        mutating func show(_ target: HerdrAgent.Identity?, live: Set<String>) {
+            guard let target else { return }
+            // The target is another pane though the earlier one still has its agent: that one is not what the person waits for.
+            agents = agents.filter { $0.key == target.paneID || !live.contains($0.key) }
+            // One whose program was not known yet is known better now.
+            if let known = agents[target.paneID], known.processID != nil || !known.isSame(as: target) { return }
+            agents[target.paneID] = target
+        }
+
+        /// Whether `target` is another agent than the one shown in its pane.
+        func isReplaced(by target: HerdrAgent.Identity) -> Bool {
+            agents[target.paneID].map { !$0.isSame(as: target) } ?? false
+        }
+
+        /// The person was told of `target`.
+        mutating func told(of target: HerdrAgent.Identity?) {
+            if let target { agents[target.paneID] = target }
+        }
+
+        mutating func forget() { agents = [:] }
+    }
+
     /// What the tray and the editor's notes popover say of who a send goes to: "To Claude (in this worktree)".
     static func line(for choice: Choice?) -> String {
         guard let choice else { return "No agent here: use Copy" }

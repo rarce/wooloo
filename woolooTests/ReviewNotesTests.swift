@@ -1271,6 +1271,80 @@ final class ReviewNoteSessionTests: XCTestCase {
         session.close()
     }
 
+    /// A context whose agents, by pane, have the pids the closure says, in full and in cheap reads. p1 had focus last.
+    private func pidContext(_ recorder: Recorder, pids: @escaping () -> [(pane: String, pid: Int64)]) throws -> ReviewNoteSendContext {
+        func inputs() -> ReviewNoteTargets.Inputs {
+            let now = pids()
+            var snapshot = try? NoteFixture.snapshot(panes: now.map { ($0.pane, "/elsewhere") })
+            for (index, agent) in now.enumerated() { snapshot?.agents[index].processID = agent.pid }
+            var inputs = ReviewNoteTargets.Inputs(snapshot: snapshot, workspaceID: "w1", worktree: "/not-a-pane-dir")
+            inputs.focusHistory = ["p1", "p2"]
+            return inputs
+        }
+        return ReviewNoteSendContext(
+            read: { .init(inputs: inputs(), label: "repo") },
+            deliver: { message, agent in
+                recorder.messages.append(message)
+                recorder.panes.append(agent.map { "\($0.paneID) \($0.processID ?? 0)" })
+                return .pasted(agent: "claude")
+            },
+            copy: { recorder.copied.append($0) },
+            refreshLive: { _ in inputs() })
+    }
+
+    /// #576: the tray, and the editor's popover, refresh the target by themselves while they are open, so by the time Send is
+    /// pressed the target may already be the new agent.
+    func testAnOpenTrayThatFollowedTheNewAgentStillSendsItNothingOnTheFirstPress() async throws {
+        try edit([5: "X5"])
+        let after: [(String, [[(pane: String, pid: Int64)]])] = [
+            ("replaced between two refreshes", [[("p1", 8)]]),
+            ("no agent for a moment", [[], [("p1", 8)]]),
+            ("another pane's agent for a moment", [[("p2", 9)], [("p1", 8), ("p2", 9)]]),
+        ]
+        for (name, moments) in after {
+            let session = try await openSession()
+            if session.notes.notes.isEmpty { try addNote(session, on: "X5") }
+            let recorder = Recorder()
+            var pids: [(pane: String, pid: Int64)] = [("p1", 7)]
+            session.noteContext = try pidContext(recorder) { pids }
+            await session.refreshNoteTarget()
+            for moment in moments {
+                pids = moment
+                await session.refreshNoteTarget(full: false)
+            }
+            await session.sendNotes()
+            XCTAssertEqual(recorder.panes, [], name)
+            XCTAssertEqual(session.notes.notes.count, 1, name)
+            XCTAssertTrue(session.noteStatus?.contains("is another agent now, in the same pane; press Send again") == true,
+                          "\(name): \(session.noteStatus ?? "")")
+            await session.sendNotes()
+            XCTAssertEqual(recorder.panes, ["p1 8"], name)
+            XCTAssertTrue(session.notes.notes.isEmpty, name)
+            session.close()
+        }
+    }
+
+    /// Picking a target, or a send that went out, is what the person knows of who is there: nothing is refused for an older agent.
+    func testAnOlderAgentIsForgottenOnceThePersonPicksATargetOrSends() async throws {
+        try edit([5: "X5"])
+        let session = try await openSession()
+        try addNote(session, on: "X5")
+        let recorder = Recorder()
+        var pids: [(pane: String, pid: Int64)] = [("p1", 7), ("p2", 9)]
+        session.noteContext = try pidContext(recorder) { pids }
+        await session.refreshNoteTarget()
+        pids = [("p1", 8), ("p2", 9)]
+        await session.chooseNoteTarget("p1")
+        await session.sendNotes()
+        XCTAssertEqual(recorder.panes, ["p1 8"])
+        session.restoreLastSentNotes()
+        pids = [("p1", 10), ("p2", 9)]
+        await session.refreshNoteTarget()
+        await session.sendNotes()
+        XCTAssertEqual(recorder.panes, ["p1 8", "p1 10"])
+        session.close()
+    }
+
     func testTheOpenTraysCheapRefreshReadsNoGitManifestOrTerminalsAndFollowsTheStore() async throws {
         try edit([5: "X5"])
         let session = try await openSession()

@@ -74,7 +74,15 @@ final class ReviewSession: ObservableObject {
     /// What the last send or copy said, until the next one.
     @Published var noteStatus: String?
     /// What the window gives the notes: set by the review tab.
-    var noteContext: ReviewNoteSendContext? { didSet { cachedNoteInputs = nil } }
+    var noteContext: ReviewNoteSendContext? {
+        didSet {
+            cachedNoteInputs = nil
+            // Another connection or Space: its panes are others, whatever their ids.
+            if oldValue?.identity != noteContext?.identity { shownNoteAgents.forget() }
+        }
+    }
+    /// The agents that were shown as the target, which a refresh does not replace (`sendNotes`).
+    var shownNoteAgents = ReviewNoteTargets.Shown()
     /// The inputs of the last full look at the window, which cheap refreshes update in place.
     var cachedNoteInputs: ReviewNoteTargets.Inputs?
     private var noteSubscription: AnyCancellable?

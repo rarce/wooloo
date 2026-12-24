@@ -232,6 +232,14 @@ extension ReviewSession {
             chosenPane = nil
             noteTarget = ReviewNoteTargets.choose(inputs)
         }
+        shownNoteAgents.show(noteTarget?.agent, live: Set(noteCandidates.map(\.paneID)))
+    }
+
+    /// The person picks who the next send goes to; nil leaves it to the rules.
+    func chooseNoteTarget(_ paneID: String?) async {
+        chosenPane = paneID
+        shownNoteAgents.forget()
+        await refreshNoteTarget(full: false)
     }
 
     /// Resolves the chosen notes (all by default) in their own scopes, builds the message and pastes it into the
@@ -241,9 +249,10 @@ extension ReviewSession {
         guard let noteContext, !notes.isSending else { return }
         // The button names who it sends to: look again first, and when that changed, say so and send nothing, so
         // the notes never go to an agent the person did not see named.
-        let shown = noteTarget
+        let shown = noteTarget?.paneID
         await refreshNoteTarget()
-        guard noteTarget?.paneID == shown?.paneID else {
+        guard noteTarget?.paneID == shown else {
+            shownNoteAgents.told(of: noteTarget?.agent)
             noteStatus = noteTarget.map { "The target changed to \($0.shortName); press Send again" }
                 ?? "The agent is gone: there is no one to send to. Use Copy."
             return
@@ -252,7 +261,9 @@ extension ReviewSession {
             noteStatus = "There is no agent here: use Copy."
             return
         }
-        if let before = shown?.agent, !agent.isSame(as: before) {
+        // The button may read the same, and an open tray has already refreshed to the new agent.
+        if shownNoteAgents.isReplaced(by: agent) {
+            shownNoteAgents.told(of: agent)
             noteStatus = "\(target.shortName) is another agent now, in the same pane; press Send again"
             return
         }
@@ -268,8 +279,11 @@ extension ReviewSession {
             outcome = .pasted(agent: target.shortName)
             notes.finishSend(pasted: true)
             chosenPane = nil
+            shownNoteAgents.forget()
         } else {
             notes.finishSend(pasted: false)
+            // What the status says now: the next send is for the one that is there.
+            if outcome == .clipboard(.agentReplaced) { shownNoteAgents.forget() }
         }
         noteStatus = outcome.message
         AccessibilityNotification.Announcement(outcome.message).post()
@@ -401,11 +415,10 @@ struct ReviewNoteTray: View {
         HStack(spacing: 6) {
             Text(targetText).foregroundStyle(.secondary).lineLimit(1).help(session.noteTarget?.name ?? "")
             Menu {
-                Button("Default") { session.chosenPane = nil; Task { await session.refreshNoteTarget(full: false) } }
+                Button("Default") { Task { await session.chooseNoteTarget(nil) } }
                 ForEach(session.noteCandidates, id: \.paneID) { candidate in
                     Button(candidate.shortName + (candidate.isBlocked ? " (waiting for an answer)" : "")) {
-                        session.chosenPane = candidate.paneID
-                        Task { await session.refreshNoteTarget(full: false) }
+                        Task { await session.chooseNoteTarget(candidate.paneID) }
                     }
                     .help(candidate.name)
                 }
