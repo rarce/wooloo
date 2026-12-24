@@ -71,6 +71,24 @@ changes, since a pull request does not run it. Keep the macOS tests, complete-co
 ad-hoc signature intact. Compiled products are deliberately not cached: the audit, which the quick
 check and the full verification both run, requires fresh compilation evidence for the migrated files.
 
+### Testing the logic on Linux
+
+```sh
+python3 scripts/linux_logic_tests.py                      # every test it can run
+python3 scripts/linux_logic_tests.py CrewLauncherTests CoreConnectionTests/testAWorktreeCheckoutHasOneSpace
+python3 scripts/linux_logic_tests.py --list               # what it runs, and what it leaves out and why
+```
+
+It needs Swift (tried with 6.4) and Git. It copies the sources that need no Apple framework into a package under
+`build/linux-logic`, builds it and runs the tests, with a home and temporary folders of their own and
+without `claude`, `codex`, `herdr` or `gh` in `PATH`. It says which
+files and tests it left out and why: views, the terminal and the editor among them. **It only finds mistakes earlier:
+the macOS jobs above are what a change is accepted on.**
+
+`scripts/linux_logic_plan.py` declares everything it changes or leaves out, and `scripts/linux-logic` holds the
+stand-ins for what Linux lacks. When a source changes under one of those entries the run stops and names it; when a
+source starts to need something of Apple's the build fails there. Update the plan, not the source.
+
 ## Code
 
 - Swift with four-space indentation, following the existing SwiftUI style: `UpperCamelCase` types, `lowerCamelCase` members, descriptive names such as `WorkspaceRepositoryView`.

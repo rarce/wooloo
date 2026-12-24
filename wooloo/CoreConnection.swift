@@ -276,7 +276,12 @@ final class CoreConnection: @unchecked Sendable {
         transport.close()
     }
 
-    func close() { transport.close() }
+    /// Counts as closed from here on, so that nobody takes it for an open one until the thread that reads the transport
+    /// sees its end. That thread's `finish` still ends the waiting calls and the streams, once.
+    func close() {
+        lock.withLock { ended = true }
+        transport.close()
+    }
 
     /// Closes a stream that will never be routed, such as one whose attach failed after Core
     /// opened it, and drops what it sent or still sends.

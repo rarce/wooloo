@@ -151,7 +151,7 @@ final class CoreConnectionTests: XCTestCase {
         server.closeChannel(channel)
         wait(for: [ended], timeout: 5)
         XCTAssertEqual(events.first?.type, "created")
-        XCTAssertGreaterThan(server.credits[channel] ?? 0, 0)
+        XCTAssertGreaterThan(core.lock.withLock { server.credits[channel] ?? 0 }, 0)
     }
 
     /// Core sends an attach's replay right after the reply, and the reader may handle it before
@@ -175,7 +175,7 @@ final class CoreConnectionTests: XCTestCase {
         connection.route(channel: probe.channel, onData: { _ in probed.fulfill() }, onClose: {})
         server.send(Data("p".utf8), on: probe.channel)
         wait(for: [probed], timeout: 5)
-        XCTAssertNil(server.credits[attached.channel], "Bytes nobody took yet are not credited, so Core holds the rest")
+        XCTAssertNil(core.lock.withLock { server.credits[attached.channel] }, "Bytes nobody took yet are not credited, so Core holds the rest")
 
         var received = Data()
         var order: [String] = []
@@ -188,8 +188,8 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(connection.presentationBytesReceived, 13)
         XCTAssertEqual(order, ["replay ", "100x30", "screen"], "A resize applies between the bytes around it")
         let deadline = Date().addingTimeInterval(5)
-        while (server.credits[attached.channel] ?? 0) < 13, Date() < deadline { usleep(10_000) }
-        XCTAssertEqual(server.credits[attached.channel], 13, "Handed-over bytes are credited")
+        while core.lock.withLock({ server.credits[attached.channel] ?? 0 }) < 13, Date() < deadline { usleep(10_000) }
+        XCTAssertEqual(core.lock.withLock { server.credits[attached.channel] }, 13, "Handed-over bytes are credited")
         server.send(Data(" new".utf8), on: attached.channel)
         wait(for: [more], timeout: 5)
         XCTAssertEqual(String(decoding: received, as: UTF8.self), "replay screen new")
@@ -1052,6 +1052,49 @@ final class CoreConnectionTests: XCTestCase {
         watcher.cancel()
         wait(for: [stopped], timeout: 5)
         XCTAssertEqual(seen.snapshots.map { $0.tabs.map(\.tabID) }, [["tab-t1"], ["tab-t1", "tab-t2"]])
+    }
+
+    /// The thread that reads a transport may learn of its end long after `close()`. Nobody may take the connection for an
+    /// open one in between, and what waits on it still ends once.
+    func testAConnectionIsClosedAsSoonAsCloseReturns() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        core.heldReplies = ["terminal.list"]
+        let transport = LateEndTransport(core.connect())
+        let connection = CoreConnection(transport: transport)
+        try connection.open()
+        defer { transport.letItEnd() }
+        let attached = try connection.call("terminal.attach", ["terminal": "t1"], as: CoreAttachResult.self)
+        let streamEnded = expectation(description: "the stream ended")
+        streamEnded.assertForOverFulfill = true
+        connection.route(channel: attached.channel, onData: { _ in }, onClose: {
+            connection.close() // from a callback, too
+            streamEnded.fulfill()
+        })
+        let callEnded = expectation(description: "the waiting call ended")
+        Thread {
+            do {
+                _ = try connection.callRaw("terminal.list", timeout: 30)
+                XCTFail("Nothing answered it")
+            } catch CoreProtocolError.closed {} catch { XCTFail("\(error)") }
+            callEnded.fulfill()
+        }.start()
+        let deadline = Date().addingTimeInterval(5)
+        while !core.lock.withLock({ core.calls.contains { $0.method == "terminal.list" } }), Date() < deadline { usleep(1_000) }
+
+        connection.close()
+        XCTAssertTrue(connection.isClosed)
+        connection.close()
+        XCTAssertThrowsError(try connection.callRaw("terminal.get", timeout: 30)) { error in
+            guard case CoreProtocolError.closed = error else { return XCTFail("\(error)") }
+        }
+        var lateRoute = 0
+        connection.route(channel: 99, onData: { _ in }, onClose: { lateRoute += 1 })
+        XCTAssertEqual(lateRoute, 1, "A stream routed on a closed connection ends at once")
+
+        transport.letItEnd()
+        wait(for: [streamEnded, callEnded], timeout: 5)
+        XCTAssertEqual(lateRoute, 1)
     }
 
     func testClosingTheEventSubscriptionDisconnectsTheWatcher() throws {
@@ -2150,4 +2193,23 @@ extension CoreConnectionTests {
         connection.retireInput(generation: secondGeneration)
         XCTAssertEqual(connection.retiredInputGenerationCount, 0)
     }
+}
+
+/// A transport whose end reaches the thread that reads it only when the test says so.
+private final class LateEndTransport: CoreTransport, @unchecked Sendable {
+    private let server: FakeCoreServer
+    private let end = DispatchSemaphore(value: 0)
+
+    init(_ server: FakeCoreServer) { self.server = server }
+
+    func letItEnd() { end.signal() }
+
+    func read() throws -> Data {
+        let data = try server.read()
+        if data.isEmpty { end.wait() }
+        return data
+    }
+
+    func write(_ data: Data) throws { try server.write(data) }
+    func close() { server.close() }
 }
