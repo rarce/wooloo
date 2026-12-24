@@ -622,6 +622,45 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         await check.value
     }
 
+    /// GNU's and BusyBox's `realpath` succeed when only the last component is missing, unlike macOS's.
+    private func useRealpathThatAcceptsAMissingName() throws {
+        try sandbox.write(["shims/realpath": """
+            #!/bin/sh
+            PATH=/bin:/usr/bin
+            [ -e "$1" ] && exec realpath "$1"
+            folder=$(realpath "$(dirname "$1")") && [ -d "$folder" ] || exit 1
+            printf '%s\\n' "${folder%/}/$(basename "$1")"
+            """], in: ".")
+        try sandbox.sh("chmod 755 shims/realpath")
+    }
+
+    /// A Space whose folder is gone, or is no folder any more, says nothing about its files.
+    func testDiskVersionsOfASpaceThatIsGoneAreUnknownWhateverRealpathAnswers() throws {
+        try sandbox.write(["file": "x\n"], in: ".")
+        for shim in [false, true] {
+            if shim { try useRealpathThatAcceptsAMissingName() }
+            for space in ["missing-space", "file"] {
+                XCTAssertEqual(WorkspaceFiles.diskVersions(["a.txt", "sub/b.txt"], at: remote(space)), [:], "\(space), shim: \(shim)")
+            }
+        }
+    }
+
+    /// Reading or saving a file that was deleted says so, instead of only that a command failed.
+    func testAFileThatIsGoneIsNamedWhateverRealpathAnswers() throws {
+        try sandbox.repository("repo")
+        let version = WorkspaceFiles.gitBlobHash(Data("one\n".utf8))
+        for shim in [false, true] {
+            if shim { try useRealpathThatAcceptsAMissingName() }
+            for attempt in [{ _ = try WorkspaceFiles.readData("missing.txt", at: self.remote("repo"), limit: 100) },
+                            { _ = try WorkspaceFiles.save("two\n", path: "missing.txt", expectedVersion: version, at: self.remote("repo")) }] {
+                XCTAssertThrowsError(try attempt(), "shim: \(shim)") { error in
+                    XCTAssertTrue(error.localizedDescription.contains("missing.txt: No such file or directory"), error.localizedDescription)
+                }
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: sandbox.path("repo/missing.txt")))
+        }
+    }
+
     func testRemoteReadRefusesFilesOutsideTheSpace() throws {
         try sandbox.repository("repo")
         try sandbox.write(["secret.txt": "secret\n"], in: ".")
