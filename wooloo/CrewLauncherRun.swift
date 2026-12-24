@@ -131,9 +131,20 @@ extension CrewLauncher {
             // The roles whose conversation was not to be started a second time: they hold up nobody else, and are told at the end.
             var refused: [String] = []
             do { try carryOut(plan, refused: &refused) } catch let error where !refused.isEmpty && !(error is CancellationError) {
-                throw Failure((refused + [Self.describe(error)]).joined(separator: " "))
+                throw failure(refused + [Self.describe(error)])
             }
-            if !refused.isEmpty { throw Failure(refused.joined(separator: " ")) }
+            if !refused.isEmpty { throw failure(refused) }
+        }
+
+        /// The start's failure when it went on after leaving a role stopped. A failed start has no reply to carry its warnings, and
+        /// these are about roles that did start: one may have a new conversation, or wait for an answer.
+        private func failure(_ said: [String]) -> Failure {
+            func sentences(_ texts: [String]) -> String {
+                texts.map { $0.hasSuffix(".") ? $0 : $0 + "." }.joined(separator: " ")
+            }
+            var told = Set(said)
+            let others = warnings.filter { told.insert($0).inserted }
+            return Failure(sentences(said) + (others.isEmpty ? "" : " Also, from the rest of the start: " + sentences(others)))
         }
 
         private func carryOut(_ plan: CrewPlan, refused: inout [String]) throws {

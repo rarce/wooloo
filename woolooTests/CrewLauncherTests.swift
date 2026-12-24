@@ -471,19 +471,38 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(try h.start(freshRoles: ["fx-lead", "fx-dev"]).instances.count, 3, "one press starts both anew")
     }
 
+    /// What the start did with the other roles is told too: the next plan only says that they run.
+    func testTheWarningsOfTheOtherRolesAreToldWithTheRoleLeftStopped() throws {
+        let h = try harness()
+        _ = try h.previewAndStart()
+        let lead = try XCTUnwrap(h.labels("fx-lead")?["crew.session"]), dev = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
+        gone(h)
+        h.core.update { $0.lostConversations = [lead, dev] }
+        h.tools.savedConversation = { $0 == lead ? .saved(folder: "/claude/projects/-tmp-other") : .notFound }
+        XCTAssertThrowsError(try h.previewAndStart()) {
+            let text = $0.localizedDescription
+            XCTAssertTrue(text.contains("choose Start a new conversation for fx-lead. Also, from the rest of the start: "
+                + "fx-dev: session \(dev) had no saved conversation in this folder; started a new one in "), text)
+            XCTAssertEqual(text.components(separatedBy: "had no saved conversation").count, 2, "once: \(text)")
+            XCTAssertTrue(text.hasSuffix(". Up now: fx-dev."), text)
+        }
+        XCTAssertTrue(h.sent("fx-dev").last?.hasPrefix("claude --session-id \(dev) ") == true, "\(h.sent("fx-dev"))")
+    }
+
     /// Any other failure after it still stops the start, and says both; a cancellation says neither.
     func testAFailureAfterARoleLeftStoppedStopsTheStart() throws {
         for cancelled in [false, true] {
             let h = try harness(manifest: fixtureManifest() + "\n[[roles]]\nname = \"fx-two\"\nprompt = \"Two.\"\n")
             _ = try h.previewAndStart()
-            let session = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+            let session = try XCTUnwrap(h.labels("fx-lead")?["crew.session"]), before = try XCTUnwrap(h.labels("fx-dev")?["crew.session"])
             gone(h)
+            h.tools.savedConversation = { $0 == session ? .saved(folder: "/claude/projects/-tmp-other") : .notFound }
             let cancellation = ProcessCancellation()
             h.cancellation = cancellation
             h.core.update { core in
-                core.lostConversations = [session]
+                core.lostConversations = [session, before]
                 core.overrides["terminal.label"] = { params in
-                    guard (params["labels"] as? [String: Any])?["crew.agent"] as? String == "fx-dev" else { return [:] as [String: Any] }
+                    guard (params["labels"] as? [String: Any])?["crew.agent"] as? String == "fx-two" else { return [:] as [String: Any] }
                     if cancelled { cancellation.cancel() }
                     return cancelled ? [:] as [String: Any] : nil
                 }
@@ -491,9 +510,9 @@ final class CrewLauncherTests: XCTestCase {
             XCTAssertThrowsError(try h.previewAndStart()) {
                 if cancelled { return XCTAssertTrue($0 is CancellationError, "\($0)") }
                 let text = $0.localizedDescription
-                XCTAssertTrue(text.contains("choose Start a new conversation for fx-lead. could not start fx-dev in "), text)
+                XCTAssertTrue(text.contains("choose Start a new conversation for fx-lead. could not start fx-two in "), text)
+                XCTAssertTrue(text.contains(" Also, from the rest of the start: fx-dev: session \(before) had no saved conversation"), text)
             }
-            XCTAssertEqual(h.sent("fx-dev"), [])
             XCTAssertEqual(h.sent("fx-two"), [])
         }
     }
