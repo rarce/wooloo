@@ -1134,9 +1134,9 @@ final class ReviewNoteSessionTests: XCTestCase {
         inputs.focusHistory = ["p1"]
         let known = inputs
         return ReviewNoteSendContext(read: { .init(inputs: known, label: "repo") },
-                              deliver: { message, pane in
+                              deliver: { message, agent in
             recorder.messages.append(message)
-            recorder.panes.append(pane)
+            recorder.panes.append(agent?.paneID)
             if suspend { await withCheckedContinuation { recorder.gate = $0 } }
             return outcome
         }, copy: { recorder.copied.append($0) })
@@ -1208,7 +1208,7 @@ final class ReviewNoteSessionTests: XCTestCase {
                 inputs.focusHistory = history()
                 return .init(inputs: inputs, label: "repo")
             },
-            deliver: { message, pane in recorder.messages.append(message); recorder.panes.append(pane); return .pasted(agent: "claude") },
+            deliver: { message, agent in recorder.messages.append(message); recorder.panes.append(agent?.paneID); return .pasted(agent: "claude") },
             copy: { recorder.copied.append($0) })
     }
 
@@ -1231,6 +1231,43 @@ final class ReviewNoteSessionTests: XCTestCase {
         await session.sendNotes()
         XCTAssertEqual(recorder.panes, ["p2"], "the second press sends to what is shown")
         XCTAssertTrue(session.notes.notes.isEmpty)
+        session.close()
+    }
+
+    /// #576: another agent in the same pane is another target, although the button reads the same.
+    func testSendGivesNothingToAnAgentThatReplacedTheOneShownInItsPane() async throws {
+        try edit([5: "X5"])
+        let session = try await openSession()
+        try addNote(session, on: "X5")
+        let recorder = Recorder()
+        var pid: Int64 = 7
+        var expected: [HerdrAgent.Identity?] = []
+        let base = try NoteFixture.snapshot(panes: [("p1", "/elsewhere")])
+        session.noteContext = ReviewNoteSendContext(
+            read: {
+                var snapshot = base
+                snapshot.agents[0].processID = pid
+                var inputs = ReviewNoteTargets.Inputs(snapshot: snapshot, workspaceID: "w1", worktree: "/not-a-pane-dir")
+                inputs.focusHistory = ["p1"]
+                return .init(inputs: inputs, label: "repo")
+            },
+            deliver: { message, agent in
+                recorder.messages.append(message)
+                expected.append(agent)
+                return .clipboard(.agentReplaced)
+            },
+            copy: { recorder.copied.append($0) })
+        await session.refreshNoteTarget()
+        pid = 8
+        await session.sendNotes()
+        XCTAssertTrue(recorder.messages.isEmpty)
+        XCTAssertEqual(session.notes.notes.count, 1)
+        XCTAssertEqual(session.noteStatus, "agent-p1 is another agent now, in the same pane; press Send again")
+        // The next press goes to the one that is there, and the delivery is told which, to compare it again.
+        await session.sendNotes()
+        XCTAssertEqual(expected.map { $0?.processID }, [8])
+        XCTAssertEqual(session.notes.notes.count, 1, "replaced during the send: the notes stay")
+        XCTAssertEqual(session.noteStatus, ReviewNoteDelivery.Reason.agentReplaced.message)
         session.close()
     }
 

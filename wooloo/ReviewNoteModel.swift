@@ -331,6 +331,8 @@ enum ReviewNoteTargets {
         let why: Why
         /// `name` with its long parts cut in the middle, when it has any.
         var shortened: String? = nil
+        /// The agent itself, which another one started later in its pane is not.
+        var agent: HerdrAgent.Identity? = nil
 
         var shortName: String { shortened ?? name }
         var isBlocked: Bool { status == "blocked" }
@@ -416,7 +418,7 @@ enum ReviewNoteTargets {
         let name = names(in: inputs)[pane] ?? found.agent.displayName
         let short = names(in: inputs, limit: shownNameLimit)[pane] ?? name
         return Choice(paneID: pane, name: name, status: found.agent.agentStatus, why: why,
-                      shortened: short == name ? nil : short)
+                      shortened: short == name ? nil : short, agent: found.agent.identity)
     }
 
     /// Every live agent of the Space, for the menu that picks another for one send.

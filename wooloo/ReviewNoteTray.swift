@@ -18,7 +18,7 @@ struct ReviewNoteSendContext {
     var identity = ""
     var read: @MainActor () async -> Reading
     /// Shows the terminal, then pastes (`ReviewNoteDelivery`); the clipboard has the text when it is not pasted.
-    var deliver: @MainActor (_ message: String, _ paneID: String?) async -> ReviewNoteDelivery.Outcome
+    var deliver: @MainActor (_ message: String, _ agent: HerdrAgent.Identity?) async -> ReviewNoteDelivery.Outcome
     var copy: @MainActor (String) -> Void
     /// The inputs with the parts the store holds (its snapshot and focus history) read again, with no I/O: what the
     /// open tray uses between full reads, which run git, the manifest and `terminal.list`.
@@ -241,15 +241,19 @@ extension ReviewSession {
         guard let noteContext, !notes.isSending else { return }
         // The button names who it sends to: look again first, and when that changed, say so and send nothing, so
         // the notes never go to an agent the person did not see named.
-        let shown = noteTarget?.paneID
+        let shown = noteTarget
         await refreshNoteTarget()
-        guard noteTarget?.paneID == shown else {
+        guard noteTarget?.paneID == shown?.paneID else {
             noteStatus = noteTarget.map { "The target changed to \($0.shortName); press Send again" }
                 ?? "The agent is gone: there is no one to send to. Use Copy."
             return
         }
-        guard let paneID = noteTarget?.paneID else {
+        guard let target = noteTarget, let agent = target.agent else {
             noteStatus = "There is no agent here: use Copy."
+            return
+        }
+        if let before = shown?.agent, !agent.isSame(as: before) {
+            noteStatus = "\(target.shortName) is another agent now, in the same pane; press Send again"
             return
         }
         guard let batch = notes.beginSend(ids: ids) else { return }
@@ -257,10 +261,11 @@ extension ReviewSession {
         let resolutions = await resolveForSend(batch)
         let reading = await noteContext.read()
         let message = ReviewNoteFormat.message(for: batch, worktree: reading.label, resolutions: resolutions)
-        var outcome = await noteContext.deliver(message, paneID)
+        // The agent may still be replaced during these waits: the delivery compares it again until it pastes.
+        var outcome = await noteContext.deliver(message, agent)
         if case .pasted = outcome {
             // Said with the name the button had.
-            if let target = noteTarget { outcome = .pasted(agent: target.shortName) }
+            outcome = .pasted(agent: target.shortName)
             notes.finishSend(pasted: true)
             chosenPane = nil
         } else {

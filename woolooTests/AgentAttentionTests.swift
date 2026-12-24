@@ -48,6 +48,21 @@ final class AgentAttentionTests: XCTestCase {
         XCTAssertEqual(agents[1].detail, "Trust this folder?", "the message of the question")
     }
 
+    /// #576: what tells an agent from the next one in its terminal is the program in front.
+    func testAnAgentOfTheCoreIsKnownByTheProgramInFront() throws {
+        func identity(pid: Int64?, app: String = "claude-code") throws -> HerdrAgent.Identity {
+            var terminal = CoreTerminal(address: "t1", argv: ["zsh"], cwd: "/src/api",
+                                        status: CoreStatus(state: "idle", app: app, msg: nil, title: nil))
+            terminal.foreground = .init(cwd: nil, pid: pid)
+            return try XCTUnwrap(CoreSessionBackend.snapshot(of: structure, terminals: [terminal], core: nil).agents.first).identity
+        }
+        XCTAssertEqual(try identity(pid: 7).processID, 7)
+        XCTAssertTrue(try identity(pid: 7).isSame(as: identity(pid: 7)))
+        XCTAssertFalse(try identity(pid: 7).isSame(as: identity(pid: 8)))
+        XCTAssertFalse(try identity(pid: nil).isSame(as: identity(pid: nil, app: "codex")))
+        XCTAssertTrue(try identity(pid: 7).isSame(as: identity(pid: nil)), "what is not known tells nothing apart")
+    }
+
     /// A rootless record with no app, in an unnamed terminal, is still named for its program: never for what it waits for.
     func testARowWithoutAnAppIsNamedForItsProgramNotItsWaitPhrase() throws {
         let terminal = CoreTerminal(address: "t1", argv: ["claude"], cwd: "/src/api",

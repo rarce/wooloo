@@ -7,7 +7,7 @@ struct HerdrSnapshot: Decodable, Equatable {
     let workspaces: [HerdrWorkspace]
     let tabs: [HerdrTab]
     let panes: [HerdrPane]
-    let agents: [HerdrAgent]
+    var agents: [HerdrAgent]
     let layouts: [HerdrLayout]
     let focusedWorkspaceID: String?
     let focusedTabID: String?
@@ -160,7 +160,25 @@ struct HerdrAgent: Decodable, Equatable, Identifiable, Sendable {
     var stateChangeSeq: UInt64 = 0
     /// Pinned through herdr-core's `herdr.pinned` label; the TUI has no pins.
     var pinned = false
+    /// The pid of the program in front in the agent's terminal (herdr-core only).
+    var processID: Int64? = nil
 
+    /// Tells an agent from another one that runs later in the same pane.
+    struct Identity: Equatable, Sendable {
+        let paneID: String
+        let agent: String?
+        let processID: Int64?
+
+        /// Whether both are the same agent, as far as is known: without a pid (classic Herdr, or a terminal whose
+        /// foreground was not read) two agents of one kind can't be told apart.
+        func isSame(as other: Identity) -> Bool {
+            guard paneID == other.paneID, agent == other.agent else { return false }
+            guard let processID, let theirs = other.processID else { return true }
+            return processID == theirs
+        }
+    }
+
+    var identity: Identity { Identity(paneID: paneID, agent: agent, processID: processID) }
     var id: String { paneID }
     var displayName: String { displayAgent ?? name ?? agent ?? title ?? paneID }
     var displayStatus: String {

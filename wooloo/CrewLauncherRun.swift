@@ -530,8 +530,9 @@ extension CrewLauncher {
                 // `claude --resume` exits when it has no such conversation: the agent died before its first message was
                 // saved, or never ran. Start that conversation instead, with the first message that a new one is given.
                 // Claude looks for the id among the conversations of the folder it runs in, for `--resume` and for the
-                // refusal of a `--session-id` that is taken (2.1.354). So one that was saved from another folder is not
-                // touched, and this one, under the same id, is a second one.
+                // refusal of a `--session-id` that is taken (2.1.354). So one that was saved from another folder would not
+                // be touched, and this one, under the same id, would be a second one: it is looked for first.
+                try refuseASecondConversation(of: name, pane: pane, conversation: conversation)
                 guard let waiting = try startAnew(name: name, pane: pane, prompt: prompt, args: args,
                                                   conversationName: conversationName, conversation: conversation) else {
                     throw Failure(Self.exited(name, pane))
@@ -541,6 +542,26 @@ extension CrewLauncher {
             }
             try recordVersion(name: name, pane: pane)
             remember(name: name, session: conversation)
+        }
+
+        /// Throws, with what the person can do, when `conversation` is saved or that can't be told; nothing is typed then.
+        ///
+        /// Two cases can't be told from here and start as if it was never saved (#576): a role whose shell sets another
+        /// `CLAUDE_CONFIG_DIR`, which the app does not see, and a role on a machine, of which this Mac's folder says
+        /// nothing, so it is not read.
+        private func refuseASecondConversation(of name: String, pane: String, conversation: String) throws {
+            guard !isRemote(name) else { return }
+            let why: String
+            switch tools.savedConversation(conversation) {
+            case .notFound, .noProjects: return
+            case .saved(let folder):
+                why = "its conversation \(conversation) is saved in \(folder)"
+            case .unreadable:
+                why = "whether its conversation \(conversation) is saved could not be checked, because Claude's projects folder cannot be read"
+            }
+            throw Failure("claude --resume ended in \(pane), and \(why). No new conversation was started and \(name) is stopped; see that tab. "
+                + "To go on with the conversation, run claude --resume \(conversation) in the folder it was started from. To leave it, "
+                + "press Bring Up and choose Start a new conversation for \(name).")
         }
 
         /// Starts `conversation` under its own id, with the prompt of now and the role's first message: for one that
