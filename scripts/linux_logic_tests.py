@@ -4,7 +4,7 @@
 Generates a SwiftPM package from this checkout under build/linux-logic, with the adaptations declared in
 scripts/linux_logic_plan.py and the stand-ins in scripts/linux-logic, builds it and runs its tests in parallel. An
 adaptation that no longer matches the sources stops the run. It checks logic before CI does; the macOS jobs of CI are
-what a change is accepted on.
+what a change is accepted on. Linux's XCTest says nothing of an XCTFail in a class's tearDown, so neither does this.
 
   python3 scripts/linux_logic_tests.py                                  every test it can run
   python3 scripts/linux_logic_tests.py CrewLauncherTests CoreConnectionTests/testLiveCore
@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,9 +42,11 @@ BATCH = 8
 PATIENCE = 120
 # Programs the tests do not find.
 HIDDEN = {"claude", "codex", "herdr", "gh"}
-# How the script calls itself to run a test process (`supervise`), and what that says last.
+# How the script calls itself to run a program (`supervise`), and what that says last.
 SUPERVISE = "--supervise"
-ENDED = "linux-logic: the test process ended with status "
+ENDED = "linux-logic: the program ended with status "
+# What interrupts a run. The last one comes when the terminal is closed.
+STOPS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 IMPORT = re.compile(r"^(?:@\w+(?:\(\w+\))?\s+)*import\s+(?:(?:struct|class|enum|protocol|func|var|let|typealias)\s+)?(\w+)",
                     re.M)
@@ -308,11 +311,14 @@ def compile_errors(output):
 
 def build(package):
     # With the index store: without it, SwiftPM finds no test and still succeeds.
-    result = subprocess.run(["swift", "build", "--build-tests", "--package-path", str(package)],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-    output = re.sub(r"\x1b\[[\d;]*m", "", result.stdout)
+    result = subprocess.run(supervised(["swift", "build", "--build-tests", "--package-path", str(package)]),
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    output, found, status = result.stdout.rpartition(f"\n{ENDED}")
+    if result.returncode or not found:
+        raise Failure(f"the build was lost, or something it started cannot be stopped:\n{status[-2000:]}")
+    output = re.sub(r"\x1b\[[\d;]*m", "", output)
     (package.parent / "build.log").write_text(output, encoding="utf-8")
-    if result.returncode:
+    if int(status):
         errors = compile_errors(output)
         shown = errors[:40] or [line[:400] for line in output.splitlines()[-40:]]
         raise Failure("the package does not build. If the change is right for macOS, declare what Linux needs in "
@@ -391,13 +397,25 @@ def parse_results(output):
     return found
 
 
+def prctl(option, value):
+    """Sets what only Linux has, and does nothing elsewhere."""
+    if sys.platform == "linux" and ctypes.CDLL(None, use_errno=True).prctl(option, value, 0, 0, 0):
+        raise Failure(f"prctl({option}) failed: {os.strerror(ctypes.get_errno())}")
+
+
+def end_with(parent):
+    """This process gets a SIGTERM when `parent`, which started it, ends in any way, a SIGKILL included."""
+    set_parent_death_signal = 1
+    prctl(set_parent_death_signal, signal.SIGTERM)
+    if os.getppid() != parent:  # It ended before that.
+        os.kill(os.getpid(), signal.SIGTERM)
+
+
 def adopt_orphans():
     """What is orphaned below this process becomes its child, not the session's, so `end_children` misses nothing: Linux's
     Foundation starts each program in a group of its own, and some start a session."""
-    if sys.platform == "linux":
-        set_child_subreaper = 36
-        if ctypes.CDLL(None, use_errno=True).prctl(set_child_subreaper, 1, 0, 0, 0):
-            raise Failure(f"orphans cannot be adopted: {os.strerror(ctypes.get_errno())}")
+    set_child_subreaper = 36
+    prctl(set_child_subreaper, 1)
 
 
 def descendants(root):
@@ -446,8 +464,49 @@ def end_children(patience=10):
         time.sleep(0.01)
 
 
-def supervise(command):
-    """Runs a test process, ends all it left behind, and says how it ended, as the last line."""
+def in_child(work):
+    """The status of `work`, run in a child process. What this process had started before, such as the `tee` of a shell that
+    became this script, is then not below the one that ends everything below itself."""
+    parent = os.getpid()
+    stops = [number for number in STOPS if number != signal.SIGHUP or signal.getsignal(number) != signal.SIG_IGN]  # nohup
+    # Only the child holds the end to write, so the other one ends with it.
+    ended, held = os.pipe()
+    sys.stdout.flush()
+    child = os.fork()
+    if not child:
+        status = 1
+        try:
+            os.close(ended)
+            for number in stops:
+                signal.signal(number, signal.SIG_DFL)
+            # Not in the terminal's group: it gets each signal once, from its parent.
+            os.setsid()
+            end_with(parent)
+            status = work()
+            sys.stdout.flush()
+        except BaseException:
+            traceback.print_exc()
+        finally:
+            os._exit(status)
+    os.close(held)
+    for number in stops:
+        signal.signal(number, lambda number, _frame: os.kill(child, number))
+    os.read(ended, 1)
+    # It has not been waited for, so until here its pid was its own.
+    for number in stops:
+        signal.signal(number, signal.SIG_IGN)
+    os.close(ended)
+    status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+    return status if status >= 0 else 128 - status
+
+
+def supervised(command):
+    """How to run `command` so that all it starts ends with it, and with this process."""
+    return [sys.executable, "-I", os.path.abspath(__file__), SUPERVISE, str(os.getpid()), *command]
+
+
+def supervise(parent, command):
+    """Runs a program, ends all it left behind, and says how it ended, as the last line."""
     adopt_orphans()
 
     def stop(_number, _frame):
@@ -455,6 +514,7 @@ def supervise(command):
         os._exit(0)
 
     signal.signal(signal.SIGTERM, stop)
+    end_with(parent)
     status = subprocess.Popen(command, start_new_session=True).wait()
     end_children()
     os.write(1, f"\n{ENDED}{status}\n".encode())
@@ -493,7 +553,7 @@ STOPPED = threading.Event()
 
 def stop_everything(number, folder):
     """An interrupted run leaves no process and no folder behind."""
-    for each in (signal.SIGINT, signal.SIGTERM):
+    for each in STOPS:
         signal.signal(each, signal.SIG_IGN)
     with STARTING:  # Nothing starts from here on.
         STOPPED.set()
@@ -502,7 +562,8 @@ def stop_everything(number, folder):
         remove(folder)
     except (Failure, OSError) as error:
         print(f"error: the run was not cleaned up ({folder}): {error}", file=sys.stderr, flush=True)
-    os._exit(128 + number)
+    finally:
+        os._exit(128 + number)
 
 
 def run_batch(command, tests, env, folder, patience=PATIENCE):
@@ -512,8 +573,7 @@ def run_batch(command, tests, env, folder, patience=PATIENCE):
         with STARTING:
             if STOPPED.is_set():
                 break
-            process = subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), SUPERVISE, *command,
-                                        ",".join(f"{TESTS}.{test}" for test in left)], env=env, cwd=folder,
+            process = subprocess.Popen(supervised([*command, ",".join(f"{TESTS}.{test}" for test in left)]), env=env, cwd=folder,
                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                        start_new_session=True)
         with process.stdout:
@@ -654,6 +714,10 @@ def main(argv=None):
         parser.error("this builds with Linux stand-ins; on a Mac, use xcodebuild (see CLAUDE.md)")
     if not shutil.which("swift"):
         parser.error("swift is not installed")
+    return in_child(lambda: build_and_run(args))
+
+
+def build_and_run(args):
     import linux_logic_plan as plan
 
     # One place per checkout, short because a Unix socket's path has room for 107 bytes, and the same in every run
@@ -670,8 +734,9 @@ def main(argv=None):
         try:
             # From here on there may be something to stop: the compilers too.
             adopt_orphans()
-            for number in (signal.SIGINT, signal.SIGTERM):
-                signal.signal(number, lambda number, _frame: stop_everything(number, folder))
+            for number in STOPS:
+                if signal.getsignal(number) != signal.SIG_IGN:
+                    signal.signal(number, lambda number, _frame: stop_everything(number, folder))
             generated = generate(plan, read_sources(ROOT / "wooloo"), read_sources(ROOT / TESTS),
                                  read_stand_ins(STAND_INS), str(folder / "p"))
             write(generated.files, BUILD / "package")
@@ -707,4 +772,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(supervise(sys.argv[2:]) if sys.argv[1:2] == [SUPERVISE] else main())
+    sys.exit(supervise(int(sys.argv[2]), sys.argv[3:]) if sys.argv[1:2] == [SUPERVISE] else main())

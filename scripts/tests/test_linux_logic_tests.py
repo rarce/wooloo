@@ -312,15 +312,15 @@ class RunTests(unittest.TestCase):
             while (not pids.exists() or pids.read_text().count("\n") < children) and time.monotonic() < deadline:
                 time.sleep(0.02)
             process.send_signal(number)
-            self.assertEqual(process.wait(20), 128 + number)
+            self.assertEqual(process.wait(20), -number if number == signal.SIGKILL else 128 + number)
             self.assertEqual([gone(int(pid)) for pid in pids.read_text().split()], [True] * children)
             return sorted(path.name for path in Path(outside).iterdir())
 
     def test_an_interrupted_run_leaves_no_process_and_no_folder(self):
-        for number in (signal.SIGTERM, signal.SIGINT):
+        for number in linux.STOPS:
             left = self.interrupted("""\
                 linux.adopt_orphans()
-                for number in (signal.SIGINT, signal.SIGTERM):
+                for number in linux.STOPS:
                     signal.signal(number, lambda number, _frame: linux.stop_everything(number, folder))
                 linux.environment = lambda *_: {"PATH": path, "PIDS": pids}
                 tests = [f"A/test_child{i}" for i in range(3 * linux.BATCH)]
@@ -329,7 +329,8 @@ class RunTests(unittest.TestCase):
             self.assertEqual(left, ["pids"])
 
     def test_an_interrupted_build_leaves_no_compiler(self):
-        for number in (signal.SIGTERM, signal.SIGINT):
+        # Nothing can answer a SIGKILL: Linux tells the child that does the work.
+        for number in (*linux.STOPS, *([signal.SIGKILL] if sys.platform == "linux" else [])):
             self.interrupted("""\
                 def build(package):
                     compiler = subprocess.Popen(["sleep", "60"], start_new_session=True)
@@ -341,10 +342,50 @@ class RunTests(unittest.TestCase):
                 linux.write = lambda *_: None
                 linux.shutil.which = lambda _: "/usr/bin/swift"
                 if sys.platform != "linux":
-                    linux.adopt_orphans = lambda: None
+                    linux.prctl = lambda *_: None
                     sys.platform = "linux"
-                linux.main([])
+                sys.exit(linux.main([]))
                 """, 1, number)
+
+    def test_a_process_of_the_shell_that_became_the_script_is_left_alone(self):
+        for stopped in (False, True):
+            with tempfile.TemporaryDirectory() as outside:
+                pids = Path(outside, "pids")
+                body = textwrap.dedent("""\
+                    import subprocess, sys, time
+                    sys.path.insert(0, sys.argv[1])
+                    import linux_logic_tests as linux
+                    pids, stopped = sys.argv[2], sys.argv[3] == "True"
+                    def work():
+                        linux.adopt_orphans()
+                        for number in linux.STOPS:
+                            linux.signal.signal(number, lambda number, _: linux.stop_everything(number, linux.Path("/none")))
+                        own = subprocess.Popen(["sleep", "60"], start_new_session=True)
+                        with open(pids, "a") as file: print(own.pid, file=file)
+                        if stopped: time.sleep(60)
+                        linux.end_children()
+                        return 7
+                    sys.exit(linux.in_child(work))
+                    """)
+                process = subprocess.Popen(["/bin/sh", "-c", 'sleep 60 & echo $! >> "$3"; exec "$0" -c "$1" "$2" "$3" "$4"',
+                                            sys.executable, body, str(Path(linux.__file__).parent), str(pids), str(stopped)])
+                deadline = time.monotonic() + 20
+                while (not pids.exists() or pids.read_text().count("\n") < 2) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                if stopped:
+                    process.terminate()
+                self.assertEqual(process.wait(20), 128 + signal.SIGTERM if stopped else 7)
+                unrelated, own = map(int, pids.read_text().split())
+                self.assertTrue(gone(own))
+                os.kill(unrelated, signal.SIGKILL)  # Fails if it is not there any more.
+                self.assertTrue(gone(unrelated))
+
+    def test_closing_the_terminal_does_not_stop_a_run_under_nohup(self):
+        body = ("import os, signal, sys, time; sys.path.insert(0, sys.argv[1]); import linux_logic_tests as linux\n"
+                "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+                "def work(): os.kill(os.getppid(), signal.SIGHUP); os.kill(os.getpid(), signal.SIGHUP); time.sleep(0.2); return 7\n"
+                "sys.exit(linux.in_child(work))")
+        self.assertEqual(subprocess.run([sys.executable, "-c", body, str(Path(linux.__file__).parent)]).returncode, 7)
 
     def test_a_refused_kill_counts_only_when_the_process_has_ended(self):
         # What macOS answers for one that has ended and was not waited for.
