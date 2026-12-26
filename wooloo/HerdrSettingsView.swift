@@ -10,9 +10,7 @@ struct HerdrSettingsView: View {
     private var sessionName: String { hostModel.destination.session }
     private var machine: HerdrMachineProfile? { hostModel.destination.machine }
     private var remoteHost: String? { machine?.label }
-    private var scope: HerdrSettingsScope {
-        HerdrSettingsScope(isCoreSession: isCoreSession, host: remoteHost, session: sessionName)
-    }
+    private var scope: HerdrSettingsScope { HerdrSettingsScope(hostModel.destination, isCoreSession: isCoreSession) }
     private let isCoreSession: Bool
     let onSaved: () -> Void
     /// Tells the window which page was last open, to reopen on it.
@@ -583,7 +581,7 @@ struct HerdrSettingsView: View {
             if category == .core {
                 Text("These settings belong to this app and apply to connections opened from now on.")
             } else if category.isLocal {
-                Text("Changes save as you make them, in this Mac’s Herdr configuration. Other Herdr clients apply them on reload.")
+                Text(HerdrSettingsScope.localExplanation(at: localModel.destination.localURL))
             } else {
                 if let machine {
                     Text(hostModel.remoteConfig.map { "\($0.user)@\($0.host) · SSH: \(machine.target)" }

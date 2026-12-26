@@ -859,6 +859,30 @@ final class ContentCommandsTests: XCTestCase {
         await waitUntil("reloaded") { !requests("server.reload_config").isEmpty }
     }
 
+    /// herdr-core reads no configuration: Reload Config reads wooloo's part again and asks nothing of the session, whose
+    /// backend would refuse it with an error (#585).
+    func testReloadConfigOnHerdrCoreReloadsOnlyTheApp() async throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", argv: ["/bin/zsh"], cols: 100, rows: 30, cwd: "/src/app")]
+        let makeBackend = HerdrStore.makeCoreBackend
+        defer { HerdrStore.makeCoreBackend = makeBackend }
+        HerdrStore.makeCoreBackend = { session, _ in
+            CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in core.connect() })
+        }
+        herdr.connect(toCore: "wooloo-ui-test")
+        await waitUntil("connected") { herdr.isConnected }
+        XCTAssertEqual(herdr.backendKind, .core)
+        var errors: [String] = []
+        let watching = herdr.$actionError.sink { if let error = $0 { errors.append(error) } }
+        defer { watching.cancel() }
+        commands.perform("reload_config")
+        XCTAssertEqual(appConfigReloads, 1)
+        // A refusal comes from a thread of its own.
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(errors, [])
+        XCTAssertNil(herdr.actionError)
+    }
+
     func testCheckForUpdatesFollowsTheUpdaterWithoutHerdr() {
         let item = WoolooCommandItem.named("check_for_updates")!
         XCTAssertTrue(item.isAvailable(commands.availability), "No Herdr connection is needed")
@@ -1308,28 +1332,48 @@ final class WindowSheetTests: XCTestCase {
         }
     }
 
+    /// The window's content, which follows its sheets as `ContentView` does and is drawn from what they change.
+    private struct Followed: View {
+        let shown: Shown
+        @ObservedObject var model: ContentWindowModel
+        let window: () -> NSWindow?
+        var body: some View {
+            Fixture(shown: shown)
+                .opacity(model.hasSheet ? 0.9 : 1)
+                .onReceive(ContentWindowModel.sheetChanges) { model.sheetChanged($0, in: window()) }
+        }
+    }
+
+    /// The alert and the confirmation close with a button, as a person closes them. Closed by their state instead, SwiftUI
+    /// writes it again while it updates the view and logs “Publishing changes from within view updates”, which is about that
+    /// state and not about following the sheet.
     func testEveryKindOfSwiftUISheetCoversTheWindow() async throws {
         let shown = Shown()
         let model = ContentWindowModel(defaults: try XCTUnwrap(UserDefaults(suiteName: "WindowSheetTests")))
         let nativeWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: .titled,
                                     backing: .buffered, defer: false)
         nativeWindow.isReleasedWhenClosed = false
-        nativeWindow.contentView = NSHostingView(rootView: Fixture(shown: shown))
+        nativeWindow.contentView = NSHostingView(rootView: Followed(shown: shown, model: model, window: { [weak nativeWindow] in nativeWindow }))
         nativeWindow.orderFront(nil)
         defer { nativeWindow.close() }
-        let observers = [NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification].map { name in
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { notification in
-                MainActor.assumeIsolated { model.sheetChanged(notification, in: nativeWindow) }
-            }
+        func button(_ title: String, in view: NSView?) -> NSButton? {
+            guard let view else { return nil }
+            if let found = view as? NSButton, found.title == title { return found }
+            return view.subviews.lazy.compactMap { button(title, in: $0) }.first
         }
-        defer { observers.forEach(NotificationCenter.default.removeObserver) }
 
-        for (name, path) in [("sheet", \Shown.sheet), ("alert", \Shown.alert), ("confirmation", \Shown.confirmation)] {
+        for (name, path, closing) in [("sheet", \Shown.sheet, nil), ("alert", \Shown.alert, "OK"),
+                                      ("confirmation", \Shown.confirmation, "Yes")] {
             XCTAssertFalse(model.hasSheet, name)
             shown[keyPath: path] = true
             await waitUntil("\(name) shown") { model.hasSheet && nativeWindow.attachedSheet != nil }
-            shown[keyPath: path] = false
+            if let closing {
+                try XCTUnwrap(button(closing, in: nativeWindow.attachedSheet?.contentView), name).performClick(nil)
+            } else {
+                shown[keyPath: path] = false
+            }
             await waitUntil("\(name) gone") { !model.hasSheet && nativeWindow.attachedSheet == nil }
+            XCTAssertFalse(shown[keyPath: path], name)
         }
     }
 
