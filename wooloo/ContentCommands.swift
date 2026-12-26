@@ -110,6 +110,10 @@ final class ContentWindowModel: ObservableObject {
         hasAttachedSheet || showsSettings || showsSessionPicker || showsEditorHelp || saveAsDocumentID != nil
     }
 
+    /// Sheets coming and going, in any window; whichever view presents them: what `sheetChanged` follows.
+    static let sheetChanges = NotificationCenter.default.publisher(for: NSWindow.willBeginSheetNotification)
+        .merge(with: NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification))
+
     /// Follows `NSWindow.willBeginSheetNotification` and `didEndSheetNotification` of `window`. A sheet that begins is not
     /// attached yet; when one ends, another may have taken its place.
     func sheetChanged(_ notification: Notification, in window: NSWindow?) {
