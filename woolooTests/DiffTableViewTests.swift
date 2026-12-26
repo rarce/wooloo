@@ -203,6 +203,72 @@ final class DiffTableViewTests: XCTestCase {
         XCTAssertFalse(view.isActive)
     }
 
+    /// A diff of many small changes, with buttons, and a pointer the test puts somewhere.
+    private func tableOfChanges(count: Int) throws -> DiffTableView {
+        let lines = (0..<count).map { "@@ -\($0 * 20 + 1) +\($0 * 20 + 1) @@\n-x\($0)\n+y\($0)\n" }.joined()
+        var content = try content(patch(["line"]))
+        content.diff = ParsedDiff("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n" + lines)
+        content.items = DiffRows.build(content.diff, mode: .unified, inputs: DiffRowInputs())
+        let table = makeTable(content, width: 500, height: 200)
+        table.actions = Actions()
+        table.pointerIsOver = { _ in true }
+        table.table.reloadData()
+        table.layoutSubtreeIfNeeded()
+        return table
+    }
+
+    /// The changes whose buttons show.
+    private func activeChanges(_ table: DiffTableView) -> [Int] {
+        table.layoutSubtreeIfNeeded()
+        let headers = table.items.indices.filter { table.items[$0].id.kind == .hunkHeader }
+        return headers.indices.filter {
+            (table.table.view(atColumn: 0, row: headers[$0], makeIfNecessary: false) as? DiffHunkHeaderView)?.isActive == true
+        }
+    }
+
+    /// The pointer rests while the keyboard goes to other changes: the one it was on scrolls away and loses its buttons.
+    func testAPointerAtRestLeavesTheChangeThatScrollsAwayFromUnderIt() throws {
+        let table = try tableOfChanges(count: 40)
+        let place = CGPoint(x: 100, y: 150)  // In the window, 50 points under the top of the diff.
+        table.pointerInWindow = { _ in place }
+        func underPointer() -> Int { table.table.row(at: table.table.convert(place, from: nil)) }
+        func change(ofRow row: Int) -> Int? {
+            table.items[row].id.hunk.flatMap { hunk in table.items.filter { $0.id.kind == .hunkHeader }.firstIndex { $0.id.hunk == hunk } }
+        }
+        for _ in 0..<8 { XCTAssertTrue(table.selectChange(forward: true)) }
+        for forward in [false, false, true, false] {
+            XCTAssertTrue(table.selectChange(forward: forward))
+            XCTAssertEqual(table.hoveredRow, underPointer())
+            let selected = try XCTUnwrap(table.selectedLines.first?.hunk)
+            let expected = Set([change(ofRow: underPointer()), change(ofRow: try XCTUnwrap(table.items.firstIndex { $0.id.hunk == selected }))].compactMap { $0 })
+            XCTAssertEqual(Set(activeChanges(table)), expected, "only the selected change and the one under the pointer")
+        }
+        // Another window over this one, or the pointer elsewhere: only the selected change.
+        table.pointerIsOver = { _ in false }
+        XCTAssertTrue(table.selectChange(forward: true))
+        XCTAssertNil(table.hoveredRow)
+        XCTAssertEqual(activeChanges(table).count, 1)
+    }
+
+    /// The heights of a large diff arrive after it is shown, and move the rows under the pointer.
+    func testThePointerIsAskedAgainWhenTheHeightsArrive() throws {
+        let table = try tableOfChanges(count: 40)
+        var passes: [@Sendable () -> Void] = []
+        table.passExecutor = { passes.append($0) }
+        var place = CGPoint(x: 100, y: 150)
+        table.pointerInWindow = { _ in place }
+        table.setFrameSize(NSSize(width: 460, height: 200))
+        table.layoutSubtreeIfNeeded()
+        let before = table.hoveredRow
+        XCTAssertNotNil(before)
+        XCTAssertFalse(passes.isEmpty)
+        place.y = 40
+        passes.forEach { $0() }
+        table.waitForPass()
+        XCTAssertNotEqual(table.hoveredRow, before)
+        XCTAssertEqual(table.hoveredRow, table.table.row(at: table.table.convert(place, from: nil)))
+    }
+
     /// The diff at 1000×700 with both sidebars open is about 300 points wide.
     func testAt300PointsTwoFilesReadDifferentlyWithAndWithoutTheirButtons() throws {
         let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))

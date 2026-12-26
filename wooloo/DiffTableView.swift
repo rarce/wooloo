@@ -278,6 +278,12 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private(set) var selection = DiffSelection()
     /// The row under the pointer, whose change shows its actions (#583).
     private(set) var hoveredRow: Int?
+    /// Where the pointer is in the window, wherever it is on the screen; tests put it somewhere.
+    var pointerInWindow: (NSWindow) -> CGPoint = { $0.mouseLocationOutsideOfEventStream }
+    /// Whether the window is the one under the pointer, and not another over it.
+    var pointerIsOver: (NSWindow) -> Bool = {
+        $0.isVisible && NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == $0.windowNumber
+    }
     /// The hunks and files with a selected line, whose actions show too.
     private var selectedHunks: Set<DiffHunkID> = []
     private var selectedFiles: Set<DiffFileKey> = []
@@ -411,7 +417,6 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         isChangingHeights = false
         relayoutHeights()
         reportVisibleFiles()
-        hoverUnderPointer()
     }
 
     /// How many times the table reloaded every row, which a refresh with the same rows must not do.
@@ -532,6 +537,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         for (offset, value) in zip(range, fresh) { heightList[offset] = value }
         notifyHeightsChanged()
         restoreAnchor()
+        hoverUnderPointer()
         guard metrics.wraps else {
             // Unwrapped rows are one line each: nothing is left to compute, and a pass started while wrapping
             // is stale.
@@ -561,6 +567,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         notifyHeightsChanged()
         restoreAnchor()
         finishAnchor()
+        hoverUnderPointer()
     }
 
     /// The rows in the viewport and a viewport's worth above and below.
@@ -651,6 +658,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         reflectScrolledClipView(contentView)
         isRestoring = false
         lastClipOrigin = contentView.bounds.origin
+        hoverUnderPointer()
     }
 
     /// The user scrolled: if a pass is pending, later applies keep this place, not the one before.
@@ -818,13 +826,13 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         refreshActiveHeaders()
     }
 
-    /// Asks the pointer where it is, as after a scroll moved the rows under it.
-    fileprivate func hoverUnderPointer() {
-        // Only where this window is the one under the pointer.
-        guard let window = table.window, window.isVisible,
-              NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber else { return }
-        let point = table.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        hover(row: table.visibleRect.contains(point) ? table.row(at: point) : nil)
+    /// Asks the pointer where it is, as after a scroll or a change of heights moved the rows under it.
+    private func hoverUnderPointer() {
+        guard let window = table.window else { return }
+        let point = table.convert(pointerInWindow(window), from: nil)
+        // The window server is asked only for a pointer that is on the rows: this runs at each step of a scroll.
+        guard table.visibleRect.contains(point), pointerIsOver(window) else { return hover(row: nil) }
+        hover(row: table.row(at: point))
     }
 
     private func isActive(_ item: DiffRowItem) -> Bool {

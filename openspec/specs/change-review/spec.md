@@ -505,12 +505,18 @@ A file's header SHALL give up the folder before the file's name, and SHALL cut a
 #### Scenario: Two names that begin and end alike
 - **WHEN** ReviewNoteModel.swift and ReviewNoteMarks.swift are shown in a diff 237 points wide, with their Stage and Discard or without
 - **THEN** the two headers read differently, and each header's whole path is its tooltip.
+#### Scenario: The notes are open
+- **WHEN** the review's header has to shorten or drop something, or has room again, while the notes are open
+- **THEN** the notes stay open with what was selected in them.
 
 ### Requirement: Actions show on the active change
 Stage, Unstage, Discard and Add Note SHALL show in a change's header only while the pointer is on the change or a line of it is selected, and a file's in its header only while the pointer is on the header or a line of the file is selected. A row SHALL keep its height, and the commands, the keys and VoiceOver's actions SHALL not depend on it.
 #### Scenario: Going to the next change
 - **WHEN** the person goes to the next change with the keyboard
 - **THEN** that change's header shows its buttons and the one before no longer does.
+#### Scenario: The pointer does not move
+- **WHEN** the diff scrolls by itself under a pointer at rest
+- **THEN** the change now under the pointer shows its buttons, and the one that scrolled away does not.
 
 ### Requirement: The review uses the theme's colours
 The file list, the note composer and the diff's selection SHALL use the theme's colours (accent, subtext, added, removed, error), not the system's.

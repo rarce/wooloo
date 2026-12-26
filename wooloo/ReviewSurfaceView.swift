@@ -1104,15 +1104,22 @@ struct ReviewSurfaceView: View {
     }
 
     /// How far the toolbar has had to give up to fit (#583): each step drops or shortens what matters least, so that
-    /// nothing is cut by the edge.
+    /// nothing is cut by the edge. Each is another view: what a popover hangs from stays out of them.
     private enum HeaderFit: Int, CaseIterable, Comparable {
-        case full, shortName, shortPosition, noPosition, shortCounts, menus, narrow
+        case full, shortName, shortPosition, noPosition, shortCounts, menus, narrow, noName
         static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
     }
 
     private var header: some View {
-        ViewThatFits(in: .horizontal) {
-            ForEach(HeaderFit.allCases, id: \.self) { headerRow($0) }
+        HStack(spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                ForEach(HeaderFit.allCases, id: \.self) { headerRow($0) }
+            }
+            // One view at every step: the notes popover would close with the button it hangs from.
+            ReviewNoteButton(session: session, notes: session.notes).fixedSize()
+            viewOptions
+            Button { session.refresh(manual: true) } label: { Image(systemName: "arrow.clockwise") }
+                .help("Refresh Review").buttonStyle(.borderless).fixedSize()
         }
         .font(.system(size: typography.body))
         .padding(.horizontal, 10).frame(height: typography.metric(34))
@@ -1129,7 +1136,11 @@ struct ReviewSurfaceView: View {
                     }
                 }
             } label: {
-                Label(fit == .full ? name : Self.shortened(name, to: fit < .narrow ? 28 : 14), systemImage: "arrow.triangle.branch")
+                if fit == .noName {
+                    Image(systemName: "arrow.triangle.branch").accessibilityLabel(name)
+                } else {
+                    Label(fit == .full ? name : Self.shortened(name, to: fit < .narrow ? 28 : 14), systemImage: "arrow.triangle.branch")
+                }
             }
             .menuStyle(.borderlessButton).fixedSize()
             .disabled(worktrees.count < 2)
@@ -1161,16 +1172,12 @@ struct ReviewSurfaceView: View {
             if fit < .shortCounts, session.options.ignoresWhitespace, let hidden = session.whitespace.summary {
                 Text(hidden).fixedSize().foregroundStyle(theme.subtext).accessibilityIdentifier("review-whitespace-summary")
             }
-            ReviewNoteButton(session: session, notes: session.notes).fixedSize()
-            viewOptions(offersStageAll: fit >= .menus)
             if session.scope == .unstaged, fit < .menus {
                 Button("Stage All Viewed") { session.stageAllViewed() }.fixedSize()
                     .disabled(!session.canStageAllViewed).buttonStyle(.borderless)
                     .help(session.canStageAllViewed ? "Stage the files marked as viewed" : "Mark files as viewed to stage them together")
                     .accessibilityIdentifier("review-stage-all-viewed")
             }
-            Button { session.refresh(manual: true) } label: { Image(systemName: "arrow.clockwise") }
-                .help("Refresh Review").buttonStyle(.borderless)
         }
     }
 
@@ -1180,7 +1187,7 @@ struct ReviewSurfaceView: View {
     }
 
     /// The reading options in one menu (#417 N7): layout, wrapping and whitespace, and what the list and the diff show.
-    private func viewOptions(offersStageAll: Bool) -> some View {
+    private var viewOptions: some View {
         Menu {
             Picker("Layout", selection: $mode) {
                 Text("Unified").tag(DiffDisplayMode.unified)
@@ -1198,8 +1205,8 @@ struct ReviewSurfaceView: View {
             Toggle("Show File List", isOn: $showsList)
             Toggle("Only Files Not Viewed", isOn: Binding(get: { session.showsOnlyNotViewed },
                                                           set: { _ in session.toggleShowsOnlyNotViewed() }))
-            // Here while the toolbar has no room for its button.
-            if offersStageAll, session.scope == .unstaged {
+            // Here too, since a narrow toolbar has no room for its button.
+            if session.scope == .unstaged {
                 Divider()
                 Button("Stage All Viewed") { session.stageAllViewed() }.disabled(!session.canStageAllViewed)
             }

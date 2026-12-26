@@ -79,6 +79,40 @@ final class ReviewSurfaceTests: XCTestCase {
         session.close()
     }
 
+    /// #583: the notes stay open while the toolbar gives up or takes back its parts, as it also does at one
+    /// width when the position's text grows.
+    func testTheNotesStayOpenWhenTheToolbarChangesItsFit() async throws {
+        try sandbox.write(Dictionary(uniqueKeysWithValues: (0..<12).map { (String(format: "file%02d.txt", $0), "n\n") }), in: "repo")
+        let session = session()
+        session.open()
+        await waitUntil("listing") { !session.isLoading && session.state.files.count == 14 }
+        let suite = "review-surface-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let host = NSHostingView(rootView: ReviewSurfaceView(session: session, worktrees: []).defaultAppStorage(defaults))
+        // On no screen, but visible, as a popover needs.
+        let window = NSWindow(contentRect: NSRect(x: -20_000, y: -20_000, width: 1400, height: 300), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+        func settle(_ seconds: Double = 0.15) async throws { try await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
+        try await settle(0.5)
+        session.notesShown = true
+        try await settle(0.5)
+        XCTAssertTrue(session.notesShown, "the notes did not open")
+        // Through every step of the toolbar and back, by the window's width.
+        for width in [1200.0, 1000, 900, 800, 700, 600, 500, 400, 700, 1000, 1400] {
+            window.setContentSize(NSSize(width: width, height: 300))
+            try await settle()
+            XCTAssertTrue(session.notesShown, "\(width) pt")
+        }
+        session.notesShown = false
+        try await settle(0.5)
+        session.close()
+    }
+
     /// #584: the counts of the selected file are read on the theme's selection, with the keyboard in the list or not, and
     /// not on the system's accent or gray.
     func testTheFileListDrawsItsSelectionInTheThemesColor() async throws {
