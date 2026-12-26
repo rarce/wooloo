@@ -730,7 +730,9 @@ enum WorkspaceFiles {
             // when it could not be hashed, e.g. without git, which says nothing about the file)
             // and stamp. `stat -c` is GNU's and BusyBox's, `stat -f` BSD's and macOS's.
             let known = remoteVersions.withLock { cache in paths.map { cache[location.identity + "\0" + $0] } }
-            let script = "root=$(realpath \(quote(location.root))) || exit 70; date +%s; "
+            // GNU's and BusyBox's `realpath` succeed when only the last component is missing, so the root is
+            // checked itself: a Space whose folder is gone says nothing about its files.
+            let script = "root=$(realpath \(quote(location.root))) && [ -d \"$root\" ] || exit 70; date +%s; "
                 + zip(paths, known).map { path, known in
                     "if f=$(realpath \(quote(location.root + "/" + path)) 2>/dev/null) && case \"$f\" in \"$root\"/*) true;; *) false;; esac && [ -f \"$f\" ]; then "
                         + "s=$(stat -c '%s %Y %Z %i' \"$f\" 2>/dev/null || stat -f '%z %m %c %i' \"$f\" 2>/dev/null); "
@@ -843,8 +845,11 @@ enum WorkspaceFiles {
     private static func remoteFilePrelude(_ path: String, at location: WorkspaceFileLocation,
                                           rejectingFolders: Bool = false) throws -> String {
         try validateRelativePath(path)
+        let target = quote(location.root + "/" + path)
+        // GNU's and BusyBox's `realpath` succeed for a name that is missing: that is said as macOS's says it.
         return "root=$(realpath \(quote(location.root))) || exit 70; "
-            + "file=$(realpath \(quote(location.root + "/" + path))) || exit 71; "
+            + "file=$(realpath \(target)) || exit 71; "
+            + "[ -e \"$file\" ] || { printf 'realpath: %s: No such file or directory\\n' \(target) >&2; exit 71; }; "
             + (rejectingFolders ? "[ ! -d \"$file\" ] || { echo \(quote(WorkspaceFileError.folderMessage)) >&2; exit 79; }; " : "")
             + "case \"$file\" in \"$root\"/*) ;; *) echo 'File is outside the selected Space' >&2; exit 72;; esac; "
             + "[ -f \"$file\" ] || exit 73; "

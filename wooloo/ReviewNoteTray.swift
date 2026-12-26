@@ -18,7 +18,7 @@ struct ReviewNoteSendContext {
     var identity = ""
     var read: @MainActor () async -> Reading
     /// Shows the terminal, then pastes (`ReviewNoteDelivery`); the clipboard has the text when it is not pasted.
-    var deliver: @MainActor (_ message: String, _ paneID: String?) async -> ReviewNoteDelivery.Outcome
+    var deliver: @MainActor (_ message: String, _ agent: HerdrAgent.Identity?) async -> ReviewNoteDelivery.Outcome
     var copy: @MainActor (String) -> Void
     /// The inputs with the parts the store holds (its snapshot and focus history) read again, with no I/O: what the
     /// open tray uses between full reads, which run git, the manifest and `terminal.list`.
@@ -232,6 +232,14 @@ extension ReviewSession {
             chosenPane = nil
             noteTarget = ReviewNoteTargets.choose(inputs)
         }
+        shownNoteAgents.show(noteTarget?.agent, live: Set(noteCandidates.map(\.paneID)))
+    }
+
+    /// The person picks who the next send goes to; nil leaves it to the rules.
+    func chooseNoteTarget(_ paneID: String?) async {
+        chosenPane = paneID
+        shownNoteAgents.forget()
+        await refreshNoteTarget(full: false)
     }
 
     /// Resolves the chosen notes (all by default) in their own scopes, builds the message and pastes it into the
@@ -244,12 +252,19 @@ extension ReviewSession {
         let shown = noteTarget?.paneID
         await refreshNoteTarget()
         guard noteTarget?.paneID == shown else {
+            shownNoteAgents.told(of: noteTarget?.agent)
             noteStatus = noteTarget.map { "The target changed to \($0.shortName); press Send again" }
                 ?? "The agent is gone: there is no one to send to. Use Copy."
             return
         }
-        guard let paneID = noteTarget?.paneID else {
+        guard let target = noteTarget, let agent = target.agent else {
             noteStatus = "There is no agent here: use Copy."
+            return
+        }
+        // The button may read the same, and an open tray has already refreshed to the new agent.
+        if shownNoteAgents.isReplaced(by: agent) {
+            shownNoteAgents.told(of: agent)
+            noteStatus = "\(target.shortName) is another agent now, in the same pane; press Send again"
             return
         }
         guard let batch = notes.beginSend(ids: ids) else { return }
@@ -257,14 +272,18 @@ extension ReviewSession {
         let resolutions = await resolveForSend(batch)
         let reading = await noteContext.read()
         let message = ReviewNoteFormat.message(for: batch, worktree: reading.label, resolutions: resolutions)
-        var outcome = await noteContext.deliver(message, paneID)
+        // The agent may still be replaced during these waits: the delivery compares it again until it pastes.
+        var outcome = await noteContext.deliver(message, agent)
         if case .pasted = outcome {
             // Said with the name the button had.
-            if let target = noteTarget { outcome = .pasted(agent: target.shortName) }
+            outcome = .pasted(agent: target.shortName)
             notes.finishSend(pasted: true)
             chosenPane = nil
+            shownNoteAgents.forget()
         } else {
             notes.finishSend(pasted: false)
+            // What the status says now: the next send is for the one that is there.
+            if outcome == .clipboard(.agentReplaced) { shownNoteAgents.forget() }
         }
         noteStatus = outcome.message
         AccessibilityNotification.Announcement(outcome.message).post()
@@ -396,11 +415,10 @@ struct ReviewNoteTray: View {
         HStack(spacing: 6) {
             Text(targetText).foregroundStyle(.secondary).lineLimit(1).help(session.noteTarget?.name ?? "")
             Menu {
-                Button("Default") { session.chosenPane = nil; Task { await session.refreshNoteTarget(full: false) } }
+                Button("Default") { Task { await session.chooseNoteTarget(nil) } }
                 ForEach(session.noteCandidates, id: \.paneID) { candidate in
                     Button(candidate.shortName + (candidate.isBlocked ? " (waiting for an answer)" : "")) {
-                        session.chosenPane = candidate.paneID
-                        Task { await session.refreshNoteTarget(full: false) }
+                        Task { await session.chooseNoteTarget(candidate.paneID) }
                     }
                     .help(candidate.name)
                 }

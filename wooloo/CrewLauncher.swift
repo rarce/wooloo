@@ -43,28 +43,60 @@ enum CrewLauncher {
         var machineRead: TimeInterval = 2
     }
 
+    /// What Claude's storage says of a conversation.
+    enum SavedConversation: Equatable, Sendable {
+        /// In this folder of `projects`.
+        case saved(folder: String)
+        case notFound
+        /// There is no `projects`: Claude saved nothing here yet.
+        case noProjects
+        /// `projects`, or a folder of it, can't be read.
+        case unreadable
+    }
+
     /// Claude keeps each conversation at `projects/<folder>/<id>.jsonl` of its configuration directory, from its first
-    /// turn on. Every folder is looked in: one saved from another folder exists all the same. True when the directory
-    /// can't be listed, so that what can't be told is never taken for "nothing there".
-    static func conversationSaved(_ id: String, configuration: String? = nil) -> Bool {
+    /// turn on. Every folder is looked in: one saved from another folder exists all the same.
+    static func savedConversation(_ id: String, configuration: String? = nil) -> SavedConversation {
         let projects = claudeDirectory(configuration) + "/projects"
-        guard let folders = try? FileManager.default.contentsOfDirectory(atPath: projects) else { return true }
-        return folders.contains { FileManager.default.fileExists(atPath: "\(projects)/\($0)/\(id).jsonl") }
+        let folders: [String]
+        do { folders = try FileManager.default.contentsOfDirectory(atPath: projects) } catch {
+            return (error as? CocoaError)?.code == .fileReadNoSuchFile ? .noProjects : .unreadable
+        }
+        var unreadable = false
+        for folder in folders {
+            var status = stat()
+            if stat("\(projects)/\(folder)/\(id).jsonl", &status) == 0 { return .saved(folder: "\(projects)/\(folder)") }
+            if errno != ENOENT, errno != ENOTDIR { unreadable = true }
+        }
+        return unreadable ? .unreadable : .notFound
+    }
+
+    /// Whether it is saved, for a restart: true whenever that can't be told, no `projects` included, so that it is never
+    /// taken for "nothing there".
+    static func conversationSaved(_ id: String, configuration: String? = nil) -> Bool {
+        savedConversation(id, configuration: configuration) != .notFound
     }
 
     /// Whether a `claude` that runs the conversation `id` now keeps its records in this configuration directory: it
     /// writes `sessions/<pid>.json` there from its start, before any turn, and removes it on exit. A role's shell may
     /// set a `CLAUDE_CONFIG_DIR` the app does not have; then nothing is found, and `conversationSaved` says nothing
     /// about that role (#576).
-    static func conversationRuns(_ id: String, configuration: String? = nil) -> Bool {
+    ///
+    /// `front` is the pid of the program in front in the role's terminal. A record that a `claude` left behind may name a
+    /// pid that another program has now, so only one of `front`'s process group counts: the group holds the `claude` that
+    /// a launcher script started, too.
+    static func conversationRuns(_ id: String, front: UInt64?, configuration: String? = nil) -> Bool {
         struct Record: Decodable { let sessionId: String; let pid: pid_t }
+        guard let front = front.flatMap(pid_t.init(exactly:)), front > 0 else { return false }
+        let group = getpgid(front)
+        guard group > 0 else { return false }
         let sessions = claudeDirectory(configuration) + "/sessions"
         guard let files = try? FileManager.default.contentsOfDirectory(atPath: sessions) else { return false }
         return files.contains { file in
             guard file.hasSuffix(".json"), let data = FileManager.default.contents(atPath: "\(sessions)/\(file)"),
                   let record = try? JSONDecoder().decode(Record.self, from: data), record.sessionId == id, record.pid > 0
             else { return false }
-            return kill(record.pid, 0) == 0 || errno == EPERM
+            return getpgid(record.pid) == group
         }
     }
 
@@ -95,8 +127,11 @@ enum CrewLauncher {
         var claudeVersion: @Sendable () -> String? = { nil }
         /// Whether Claude saved the conversation with this id (it does at its first turn). True when that can't be told.
         var conversationSaved: @Sendable (_ id: String) -> Bool = { CrewLauncher.conversationSaved($0) }
-        /// Whether a `claude` running this conversation is seen where `conversationSaved` looks.
-        var conversationRuns: @Sendable (_ id: String) -> Bool = { CrewLauncher.conversationRuns($0) }
+        /// The same for Bring Up, which tells the cases apart.
+        var savedConversation: @Sendable (_ id: String) -> SavedConversation = { CrewLauncher.savedConversation($0) }
+        /// Whether the program in front in the role's terminal is a `claude` that runs this conversation and is seen where
+        /// `conversationSaved` looks.
+        var conversationRuns: @Sendable (_ id: String, _ front: UInt64?) -> Bool = { CrewLauncher.conversationRuns($0, front: $1) }
     }
 
     /// Runs `body`, giving any error from the crew's own helpers the words the Crew tab shows.

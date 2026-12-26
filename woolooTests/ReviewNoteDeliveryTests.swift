@@ -74,10 +74,10 @@ final class ReviewNoteDeliveryTests: XCTestCase {
 
     private var sleeps = 0
 
-    private func deliver(_ note: String = "check this", to pane: String? = "w1:p1",
+    private func deliver(_ note: String = "check this", to pane: String? = "w1:p1", expecting agent: HerdrAgent.Identity? = nil,
                          in destination: Destination) async -> ReviewNoteDelivery.Outcome {
         sleeps = 0
-        return await ReviewNoteDelivery.deliver(note, to: pane, in: destination, copy: { self.copied.append($0) },
+        return await ReviewNoteDelivery.deliver(note, to: pane, expecting: agent, in: destination, copy: { self.copied.append($0) },
                                                 sleep: { _ in self.sleeps += 1 })
     }
 
@@ -136,6 +136,38 @@ final class ReviewNoteDeliveryTests: XCTestCase {
         let gone = Destination(snapshot: nil)
         let outcome = await deliver(in: gone)
         XCTAssertEqual(outcome, .clipboard(.paneGone))
+    }
+
+    /// #576: the note is for the agent the person was shown, not for the next one in its pane.
+    func testAnotherAgentInThePaneGetsNothingWheneverItCame() async throws {
+        func snapshot(pid: Int64?, agent: String = "claude") -> HerdrSnapshot {
+            var made = Self.snapshot(agents: [("w1:p1", agent, "idle")])
+            made.agents[0].processID = pid
+            return made
+        }
+        let shown = try XCTUnwrap(snapshot(pid: 7).agents.first).identity
+        // Before the delivery: nothing is even shown.
+        for replaced in [snapshot(pid: 8), snapshot(pid: 7, agent: "codex")] {
+            let destination = Destination(snapshot: replaced)
+            let outcome = await deliver("a note", expecting: shown, in: destination)
+            XCTAssertEqual(outcome, .clipboard(.agentReplaced))
+            XCTAssertTrue(destination.log.isEmpty)
+        }
+        // While its pane comes up, also when nobody said who was expected.
+        for expected in [shown, nil] {
+            let destination = Destination(snapshot: snapshot(pid: 7))
+            destination.showsAfter = 3
+            destination.onAsk = { if $0 == 2 { destination.snapshot = snapshot(pid: 8) } }
+            let outcome = await deliver("a note", expecting: expected, in: destination)
+            XCTAssertEqual(outcome, .clipboard(.agentReplaced))
+            XCTAssertTrue(destination.pastes.isEmpty)
+        }
+        XCTAssertEqual(copied, Array(repeating: "a note", count: 4))
+        // The same one gets it, also where its pid is not known.
+        for pid in [7, nil] as [Int64?] {
+            let outcome = await deliver("a note", expecting: shown, in: Destination(snapshot: snapshot(pid: pid)))
+            XCTAssertEqual(outcome, .pasted(agent: "claude"))
+        }
     }
 
     func testAnEmptyNoteGoesNowhereAndCopiesNothing() async {

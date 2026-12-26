@@ -48,6 +48,55 @@ final class AgentAttentionTests: XCTestCase {
         XCTAssertEqual(agents[1].detail, "Trust this folder?", "the message of the question")
     }
 
+    /// #576: what tells an agent from the next one in its terminal is the program in front.
+    func testAnAgentOfTheCoreIsKnownByTheProgramInFront() throws {
+        func identity(pid: Int64?, app: String = "claude-code") throws -> HerdrAgent.Identity {
+            var terminal = CoreTerminal(address: "t1", argv: ["zsh"], cwd: "/src/api",
+                                        status: CoreStatus(state: "idle", app: app, msg: nil, title: nil))
+            terminal.foreground = .init(cwd: nil, pid: pid)
+            return try XCTUnwrap(CoreSessionBackend.snapshot(of: structure, terminals: [terminal], core: nil).agents.first).identity
+        }
+        XCTAssertEqual(try identity(pid: 7).processID, 7)
+        XCTAssertTrue(try identity(pid: 7).isSame(as: identity(pid: 7)))
+        XCTAssertFalse(try identity(pid: 7).isSame(as: identity(pid: 8)))
+        XCTAssertFalse(try identity(pid: nil).isSame(as: identity(pid: nil, app: "codex")))
+        XCTAssertTrue(try identity(pid: 7).isSame(as: identity(pid: nil)), "what is not known tells nothing apart")
+    }
+
+    /// #576: an open tray reads its target again by itself, which must not make another agent in the same pane the one shown.
+    func testTheAgentShownInAPaneIsRememberedUntilThePersonIsToldOfAnother() {
+        func agent(_ pane: String, _ pid: Int64?, kind: String? = "claude") -> HerdrAgent.Identity {
+            HerdrAgent.Identity(paneID: pane, agent: kind, processID: pid)
+        }
+        var shown = ReviewNoteTargets.Shown()
+        XCTAssertFalse(shown.isReplaced(by: agent("p1", 7)), "nobody was shown")
+        shown.show(agent("p1", 7), live: ["p1", "p2"])
+        shown.show(agent("p1", 8), live: ["p1", "p2"])
+        XCTAssertTrue(shown.isReplaced(by: agent("p1", 8)))
+        XCTAssertFalse(shown.isReplaced(by: agent("p1", nil)), "what is not known refuses nothing")
+        XCTAssertFalse(shown.isReplaced(by: agent("p2", 9)))
+        shown.told(of: agent("p1", 8))
+        XCTAssertFalse(shown.isReplaced(by: agent("p1", 8)))
+
+        // Between the two there is no agent, or the rules fall back to the one of another pane.
+        shown.show(nil, live: [])
+        shown.show(agent("p2", 9), live: ["p2"])
+        shown.show(agent("p1", 10), live: ["p1", "p2"])
+        XCTAssertTrue(shown.isReplaced(by: agent("p1", 10)))
+
+        // The target moved while the first pane still had its agent: that one is no longer waited for.
+        shown.show(agent("p2", 9), live: ["p1", "p2"])
+        XCTAssertFalse(shown.isReplaced(by: agent("p1", 11)))
+
+        // The program in front is learned later: from then on it tells the next one apart.
+        shown.forget()
+        shown.show(agent("p1", nil), live: ["p1"])
+        shown.show(agent("p1", 7), live: ["p1"])
+        XCTAssertTrue(shown.isReplaced(by: agent("p1", 8)))
+        shown.forget()
+        XCTAssertFalse(shown.isReplaced(by: agent("p1", 8)))
+    }
+
     /// A rootless record with no app, in an unnamed terminal, is still named for its program: never for what it waits for.
     func testARowWithoutAnAppIsNamedForItsProgramNotItsWaitPhrase() throws {
         let terminal = CoreTerminal(address: "t1", argv: ["claude"], cwd: "/src/api",

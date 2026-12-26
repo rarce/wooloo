@@ -1,6 +1,7 @@
 import AppKit
 import os
 import WoolooTerminalEngine
+import Carbon.HIToolbox
 import XCTest
 @testable import wooloo
 
@@ -322,6 +323,69 @@ final class CoreTerminalInputTests: XCTestCase {
 
     /// #574: Ghostty reports ⌃- and ⌃[ as `CSI u` to a program that asked for no keyboard protocol, so undo in a shell
     /// and ESC never arrived. The names come from key events, where `-` may be on any key (Latin American: key code 44).
+    /// #574: what AppKit puts in an event of the Latin American layout for ⌃-: no `characters` at all.
+    func testAControlChordTheLayoutGivesNoCharacterToStillHasAName() throws {
+        func name(_ characters: String, _ ignoring: String, keyCode: UInt16, _ flags: NSEvent.ModifierFlags) throws -> String? {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                characters: characters, charactersIgnoringModifiers: ignoring, isARepeat: false, keyCode: keyCode))
+            return TerminalKeyInput.name(for: event, layout: { try? self.keyboardLayout("LatinAmerican") })
+        }
+        XCTAssertEqual(try name("", "-", keyCode: 44, .control), "ctrl+-")
+        XCTAssertEqual(try name("", "-", keyCode: 44, [.control, .option]), "ctrl+alt+-")
+        XCTAssertEqual(try name("\u{1f}", "_", keyCode: 44, [.control, .shift]), "ctrl+shift+_")
+        XCTAssertEqual(try name("\u{1f}", "'", keyCode: 27, .control), "ctrl+'")
+        XCTAssertEqual(try name("", "1", keyCode: 18, .control), "ctrl+1")
+        XCTAssertNil(try name("", "-", keyCode: 44, .option), "without Control the layout types it")
+        XCTAssertNil(try name("", "", keyCode: 44, .control))
+    }
+
+    /// Czech has dead keys that come with no `characters` under Control, as Estonian and Canadian French do: those stay
+    /// AppKit's, so that nothing stray is typed.
+    func testControlOnADeadKeyWithoutACharacterSendsNothing() throws {
+        let layout = try keyboardLayout("Czech")
+        XCTAssertTrue(TerminalKeyboardLayout.translate(42, modifiers: 0, in: layout).isDead)
+        XCTAssertEqual(TerminalKeyboardLayout.translate(42, modifiers: controlKey, in: layout).text, "")
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .control, timestamp: 0, windowNumber: 0, context: nil,
+            characters: "", charactersIgnoringModifiers: "¨", isARepeat: false, keyCode: 42))
+        XCTAssertNil(TerminalKeyInput.name(for: event, layout: { layout }))
+    }
+
+    /// Every ⌃ chord of a printable key has a name in these layouts. The events carry what the layout itself translates,
+    /// which is what AppKit puts in them; the layout in use is not touched.
+    func testNoControlChordIsLostInCommonLayouts() throws {
+        var lost: [String] = []
+        for id in ["US", "LatinAmerican", "Spanish-ISO", "German", "French"] {
+            let layout = try keyboardLayout(id)
+            for keyCode in (UInt16(0)...50) where ![36, 48, 49].contains(keyCode) {
+                let combinations: [(NSEvent.ModifierFlags, Int)] = [
+                    (.control, controlKey), ([.control, .shift], controlKey | shiftKey),
+                    ([.control, .option], controlKey | optionKey)]
+                for (flags, carbon) in combinations {
+                    let ignoring = TerminalKeyboardLayout.translate(keyCode, modifiers: carbon & shiftKey, in: layout,
+                                                                    deadKeys: false).text
+                    guard let scalar = ignoring.unicodeScalars.first, ignoring.unicodeScalars.count == 1,
+                          !CharacterSet.controlCharacters.contains(scalar) else { continue }
+                    let characters = TerminalKeyboardLayout.translate(keyCode, modifiers: carbon, in: layout).text
+                    let event = try XCTUnwrap(NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                        characters: characters, charactersIgnoringModifiers: ignoring, isARepeat: false, keyCode: keyCode))
+                    if TerminalKeyInput.name(for: event, layout: { layout }) == nil {
+                        lost.append("\(id) \(keyCode) \(ignoring)")
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(lost, [])
+    }
+
+    private func keyboardLayout(_ id: String) throws -> Data {
+        let filter = [kTISPropertyInputSourceID: "com.apple.keylayout." + id] as CFDictionary
+        let sources = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource]
+        return try XCTUnwrap(TerminalKeyboardLayout.data(of: sources?.first), id)
+    }
+
     func testControlMinusAndControlBracketSendTheControlByteUntilTheProgramAsksForAProtocol() throws {
         func name(_ characters: String, keyCode: UInt16, _ flags: NSEvent.ModifierFlags = .control) throws -> String {
             let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,

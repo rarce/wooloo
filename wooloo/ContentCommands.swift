@@ -842,9 +842,9 @@ struct ContentCommands {
         return ReviewNoteSendContext(
             identity: "\(ObjectIdentifier(herdr).hashValue)|\(herdr.contextID)|\(location.workspaceID)",
             read: { await Self.reviewNoteReading(of: location, space: space, panes: panes, herdr: herdr) },
-            deliver: { message, paneID in
+            deliver: { message, agent in
                 showTerminal()
-                return await ReviewNoteDelivery.deliver(message, to: paneID, in: herdr, copy: { effects.copy($0) })
+                return await ReviewNoteDelivery.deliver(message, to: agent?.paneID, expecting: agent, in: herdr, copy: { effects.copy($0) })
             },
             copy: { effects.copy($0) },
             refreshLive: { inputs in

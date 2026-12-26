@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 
 /// A Herdr surface laid out for Core Text. Every glyph is placed at its cell's origin, so
@@ -1136,6 +1137,29 @@ struct TerminalScrollAccumulator {
     }
 }
 
+/// What an event does not say about its key, read from a keyboard layout.
+enum TerminalKeyboardLayout {
+    /// The data of the layout in use, which is the one under an input method. Main thread.
+    static func current() -> Data? { data(of: TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue()) }
+
+    static func data(of source: TISInputSource?) -> Data? {
+        guard let source, let pointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        return Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue() as Data
+    }
+
+    /// What the key types in `layout` with these Carbon modifiers, and whether it is a dead key that waits for another.
+    static func translate(_ keyCode: UInt16, modifiers: Int, in layout: Data, deadKeys: Bool = true) -> (text: String, isDead: Bool) {
+        var state: UInt32 = 0, length = 0, characters = [UniChar](repeating: 0, count: 8)
+        layout.withUnsafeBytes { bytes in
+            guard let header = bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return }
+            _ = UCKeyTranslate(header, keyCode, UInt16(kUCKeyActionDown), UInt32(modifiers >> 8), UInt32(LMGetKbdType()),
+                               deadKeys ? 0 : OptionBits(kUCKeyTranslateNoDeadKeysMask), &state, characters.count,
+                               &length, &characters)
+        }
+        return (String(utf16CodeUnits: characters, count: length), state != 0)
+    }
+}
+
 /// The key-name subset supported by Herdr's semantic input codec. Command shortcuts and
 /// text/IME commits stay with AppKit; Ctrl/Option chords retain every supported modifier.
 enum TerminalKeyInput {
@@ -1152,7 +1176,7 @@ enum TerminalKeyInput {
         return "f\(scalar - 0xF703)"
     }
 
-    static func name(for event: NSEvent) -> String? {
+    static func name(for event: NSEvent, layout: () -> Data? = TerminalKeyboardLayout.current) -> String? {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard !modifiers.contains(.command) else { return nil }
         let key: String
@@ -1163,7 +1187,7 @@ enum TerminalKeyInput {
             // dead keys and symbols). Only Control turns printable keys into
             // terminal chords; Option still modifies special keys above.
             guard modifiers.contains(.control),
-                  event.characters?.isEmpty == false,
+                  event.characters?.isEmpty == false || !isDead(event, in: layout()),
                   let characters = event.charactersIgnoringModifiers?.lowercased(),
                   characters.unicodeScalars.count == 1,
                   let scalar = characters.unicodeScalars.first,
@@ -1178,6 +1202,14 @@ enum TerminalKeyInput {
         if modifiers.contains(.option) { parts.append("alt") }
         if modifiers.contains(.shift) { parts.append("shift") }
         return (parts + [key]).joined(separator: "+")
+    }
+
+    /// `characters` is empty for a dead key, whose chord stays AppKit's, and also where the layout has no control
+    /// character for a key: ⌃- on Latin American, which the program must get (#574). Only the layout tells them apart.
+    private static func isDead(_ event: NSEvent, in layout: Data?) -> Bool {
+        guard let layout else { return false }
+        let shift = event.modifierFlags.contains(.shift) ? shiftKey : 0
+        return TerminalKeyboardLayout.translate(event.keyCode, modifiers: shift, in: layout).isDead
     }
 }
 

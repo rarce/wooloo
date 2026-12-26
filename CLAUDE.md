@@ -27,11 +27,14 @@ scripts/diff-bench.sh [--save-baseline]   # diff engine budgets (model, first pa
 # Python tooling (CI policy, concurrency audit, perf helpers); runs on any OS, also in CI
 python3 -m unittest discover -s scripts/tests -v
 
+# The logic that needs no Apple framework, on Linux with Swift and Git, without Xcode; also takes Class[/test]
+python3 scripts/linux_logic_tests.py
+
 # Bundled runtime + launchd lifecycle against a real server (temporary roots, `wooloo-ui-test` session only)
 TEST_RUNNER_WOOLOO_RUNTIME_E2E=1 xcodebuild ... test -only-testing:woolooTests/HerdrRuntimeTests
 ```
 
-`xcodebuild` needs macOS with Xcode 26; on another OS only the Python tooling tests can run. When another wooloo build may be running (e.g. a concurrent worktree), add `WOOLOO_APP_BUNDLE_IDENTIFIER=dev.wooloo.<unique>` and a separate `-derivedDataPath` to the `xcodebuild` command so the test app gets its own macOS identity and preferences.
+`xcodebuild` needs macOS with Xcode 26; on Linux only the Python tooling tests and `scripts/linux_logic_tests.py` can run. That script leaves out the views, the terminal and the editor, and only finds mistakes earlier: the macOS jobs are what a change is accepted on (CONTRIBUTING.md, "Testing the logic on Linux"). When another wooloo build may be running (e.g. a concurrent worktree), add `WOOLOO_APP_BUNDLE_IDENTIFIER=dev.wooloo.<unique>` and a separate `-derivedDataPath` to the `xcodebuild` command so the test app gets its own macOS identity and preferences.
 
 Pull requests and pushes to `main` run only a quick check (`.github/workflows/ci.yml`): a plain build and a strict one in parallel, sharing the tests that `scripts/ci-quick-tests.txt` does not name as slow. A pull request that changes only documentation (root `*.md`, `docs/`, `openspec/`, `site/`) skips macOS. The full verification (`full.yml`: every test, both builds, every check) runs when a release is tagged, or by hand with `gh workflow run full.yml --ref <branch>`: a green pull request has not run the slow tests, so run it before merging changes to crew launching or messaging, files over SSH, or Git staging.
 
