@@ -107,7 +107,9 @@ final class HerdrDestinations: ObservableObject {
     private var requiresFreshCatalog = false
     private var restorationKey: String?
     private var restorationDefaults: UserDefaults?
-    private var restorationFailed = false
+    /// Why the window's saved connections were not opened, until a connection is opened. The main panel says it, not
+    /// the sidebar's `catalogError`: there is one way on, and it is there.
+    @Published private(set) var restorationFailure: HerdrConnectionWindowState.Failure?
     private var hasWindowClaim = false
     private static var claimedWindows: Set<String> = []
     /// The window last brought to the front: a new window opens its connection.
@@ -145,18 +147,14 @@ final class HerdrDestinations: ObservableObject {
         defaults.set(key, forKey: lastKey)
         let storageKey = "HerdrConnectionsWindow.\(key)"
         if let data = defaults.data(forKey: storageKey) {
-            guard let state = try? JSONDecoder().decode(HerdrConnectionWindowState.self, from: data),
-                  state.version == 1, state.root == HerdrStore.sessionRoot.standardizedFileURL.path,
-                  (state.opened + state.retired).allSatisfy({ descriptor in
-                      HerdrSessionName.isValid(descriptor.session)
-                          && descriptor.spaces.allSatisfy { $0.hasPrefix(descriptor.id + "|") }
-                  }), Set(state.opened.map(\.id)).count == state.opened.count,
-                  state.selected.map({ selected in state.opened.contains { $0.id == selected } }) ?? true else {
+            let state: HerdrConnectionWindowState
+            switch HerdrConnectionWindowState.load(data, root: HerdrStore.sessionRoot.standardizedFileURL.path) {
+            case .success(let saved): state = saved
+            case .failure(let failure):
                 stores = []
                 active.setDestinationEnabled(false, reason: "Window connections could not be restored.")
                 lastLocal = nil
-                restorationFailed = true
-                catalogError = "Saved window connections could not be restored. No connections were opened; the saved record was preserved."
+                restorationFailure = failure
                 return key
             }
             for descriptor in state.opened + state.retired {
@@ -238,7 +236,7 @@ final class HerdrDestinations: ObservableObject {
     }
 
     private func persistWindow() {
-        guard hasWindowClaim, !restorationFailed, let restorationKey, let defaults = restorationDefaults else { return }
+        guard hasWindowClaim, restorationFailure == nil, let restorationKey, let defaults = restorationDefaults else { return }
         // Only connections this window still has, opened or retired.
         let known = Set(stores.map(\.contextID)).union(retired.map(\.id))
         let collapsed = collapsedConnections.intersection(known)
@@ -356,7 +354,7 @@ final class HerdrDestinations: ObservableObject {
 
     private func applyCatalog(_ machines: [HerdrMachineProfile]) {
         guard isRunning else { return }
-        if !restorationFailed { catalogError = nil }
+        catalogError = nil
         let enabled = machines.filter(\.enabled)
         guard enabled.allSatisfy({ HerdrSessionName.isValid($0.session) }) else {
             catalogError = "A saved host has an invalid Herdr session. Current connections were kept unchanged."
@@ -424,11 +422,11 @@ final class HerdrDestinations: ObservableObject {
     }
 
     private func open(_ descriptor: HerdrWindowConnection) {
-        if restorationFailed, let restorationKey, let defaults = restorationDefaults {
+        if restorationFailure != nil, let restorationKey, let defaults = restorationDefaults {
             // An explicit Open starts a fresh record, preserving the unreadable original.
             defaults.set(defaults.data(forKey: "HerdrConnectionsWindow.\(restorationKey)"),
                          forKey: "HerdrConnectionsWindowBackup.\(restorationKey)")
-            restorationFailed = false
+            restorationFailure = nil
             catalogError = nil
         }
         let store = retiredStores.removeValue(forKey: descriptor.id) ?? makeStore(descriptor)
@@ -645,6 +643,13 @@ enum SidebarSpaceCopy {
 
     static func connection(machine: String?, session: String) -> String {
         "\(machine ?? "Local") · \(session)"
+    }
+
+    /// The status bar's last step, after the connection: the Space shown or, with none, the server that would have it;
+    /// nil when no connection is open.
+    static func crumb(space: String?, backend: BackendKind, isOpen: Bool) -> String? {
+        guard isOpen else { return nil }
+        return space ?? (backend == .core ? "herdr-core" : "Herdr")
     }
 
     static func addSpace(connections: Int, connection: String) -> String {

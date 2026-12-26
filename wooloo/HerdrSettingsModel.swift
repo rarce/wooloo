@@ -129,6 +129,46 @@ enum HerdrSettingsFooterState: Equatable {
     }
 }
 
+/// What the pages that edit a Herdr's config.toml say of it: whose file it is and when a change applies. herdr-core reads
+/// no config.toml and wooloo gives it none of these settings, so from its window they are this Mac's Herdr TUI's, with no
+/// session here to reload (#585).
+struct HerdrSettingsScope: Equatable {
+    var isCoreSession = false
+    /// The SSH machine whose file it is; nil for this Mac.
+    var host: String?
+    var session = "default"
+
+    var group: String {
+        if isCoreSession { return "Herdr TUI · this Mac" }
+        return host.map { "Herdr · " + $0 } ?? "Herdr session · this Mac"
+    }
+
+    /// Whether saving asks a session to read the file again.
+    var reloads: Bool { !isCoreSession }
+    var saveTitle: String { reloads ? "Save & Reload" : "Save" }
+
+    /// The line under the page's title. Advanced TOML is the whole file, which wooloo reads too.
+    func header(wholeFile: Bool) -> String {
+        guard isCoreSession else { return "Herdr on \(host ?? "this Mac") · session \(session) · \(saveTitle) to apply" }
+        return "Herdr TUI on this Mac · not used by herdr-core · "
+            + (wholeFile ? "wooloo applies its part on Save, Herdr TUI on reload" : "applies when Herdr TUI reloads or starts")
+    }
+
+    /// What "About these settings" says, a paragraph each.
+    func explanation(wholeFile: Bool) -> [String] {
+        guard isCoreSession else {
+            return ["Shared by sessions in this account using this file. Only \(session) receives a reload request.",
+                    "The editing destination stays fixed until you close Settings."]
+        }
+        var lines = ["These settings are in config.toml, which Herdr TUI reads on this Mac. herdr-core, the server of this window’s connection, doesn’t read it.",
+                     "Saving reloads nothing: a Herdr TUI session applies the changes when it reloads its configuration or starts."]
+        if wholeFile {
+            lines.append("wooloo reads its appearance, shortcuts and notifications from the same file and applies those when you save.")
+        }
+        return lines
+    }
+}
+
 /// When closing asks to discard: for unsaved Herdr host edits, or a This Mac value that could not
 /// be saved. Moving between pages loses nothing, so it never asks.
 enum HerdrSettingsDiscard {

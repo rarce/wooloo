@@ -69,6 +69,48 @@ struct HerdrConnectionWindowState: Codable {
     /// Connections whose Spaces are collapsed in this window, as sorted context IDs. Absent when
     /// none are, so records saved before it existed stay byte-identical.
     var collapsed: [String]? = nil
+
+    /// Why a saved record opens nothing. Only the first two causes can be told from the record; the last one says no more
+    /// than that.
+    enum Failure: Error, Equatable {
+        /// It was saved for the Herdr folder in `saved`, and wooloo runs with another one now (`XDG_CONFIG_HOME`).
+        case otherFolder(saved: String, current: String)
+        case newerVersion
+        case invalid
+
+        static let title = "Connections not restored"
+
+        var cause: String {
+            switch self {
+            case .otherFolder(let saved, let current):
+                "This window’s connections were saved for another Herdr folder, \((saved as NSString).abbreviatingWithTildeInPath). "
+                    + "wooloo now uses \((current as NSString).abbreviatingWithTildeInPath)."
+            case .newerVersion: "This window’s connections were saved by a newer version of wooloo."
+            case .invalid: "The saved record of this window’s connections isn’t valid."
+            }
+        }
+
+        static let next = "Open a connection to start again. wooloo keeps a copy of the old record."
+        var message: String { cause + " " + Self.next }
+    }
+
+    /// The record in `data`, for the Herdr folder `root`: whole or not at all, so nothing connects by halves.
+    static func load(_ data: Data, root: String) -> Result<Self, Failure> {
+        struct Version: Decodable { let version: Int }
+        guard let version = (try? JSONDecoder().decode(Version.self, from: data))?.version else { return .failure(.invalid) }
+        guard version <= 1 else { return .failure(.newerVersion) }
+        guard version == 1, let state = try? JSONDecoder().decode(Self.self, from: data) else { return .failure(.invalid) }
+        guard state.root == root else { return .failure(.otherFolder(saved: state.root, current: root)) }
+        guard (state.opened + state.retired).allSatisfy({ descriptor in
+                  HerdrSessionName.isValid(descriptor.session)
+                      && descriptor.spaces.allSatisfy { $0.hasPrefix(descriptor.id + "|") }
+              }),
+              Set(state.opened.map(\.id)).count == state.opened.count,
+              state.selected.map({ selected in state.opened.contains { $0.id == selected } }) ?? true else {
+            return .failure(.invalid)
+        }
+        return .success(state)
+    }
 }
 
 /// Read-only discovery never prepares SSH servers or starts a stopped local session.

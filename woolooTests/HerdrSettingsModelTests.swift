@@ -318,6 +318,42 @@ final class HerdrSettingsModelTests: XCTestCase {
         XCTAssertEqual(server.requests.count, 0)
     }
 
+    /// From a herdr-core window the Herdr pages edit Herdr TUI's file, with no session to reload: a save is complete once
+    /// written, so closing Settings with it does not stop at a failed reload (#585).
+    func testSavingFromAHerdrCoreWindowReloadsNothingAndIsComplete() async throws {
+        try useFakeHerdr()
+        let scope = HerdrSettingsScope(isCoreSession: true, session: "default")
+        XCTAssertFalse(scope.reloads)
+        let core = HerdrSettingsModel(destination: HerdrSettingsDestination(socketPath: "", session: "default"))
+        core.load()
+        core.setString("login", "terminal", "shell_mode", default: "auto")
+        await core.save(reload: scope.reloads).value
+        XCTAssertEqual(core.outcome, .saved)
+        XCTAssertTrue(core.savedAndApplied)
+        XCTAssertTrue(core.messageIsSuccess)
+        XCTAssertFalse(core.canRetryReload)
+        XCTAssertEqual(core.message, "Saved config.toml.")
+    }
+
+    func testTheHerdrPagesSayWhatTheyEditAndWhenItApplies() {
+        let tui = HerdrSettingsScope(host: nil, session: "work")
+        XCTAssertEqual(tui.group, "Herdr session · this Mac")
+        XCTAssertEqual(tui.header(wholeFile: false), "Herdr on this Mac · session work · Save & Reload to apply")
+        XCTAssertEqual(HerdrSettingsScope(host: "Dev", session: "work").group, "Herdr · Dev")
+
+        let core = HerdrSettingsScope(isCoreSession: true, session: "work")
+        XCTAssertEqual(core.group, "Herdr TUI · this Mac")
+        XCTAssertEqual(core.saveTitle, "Save")
+        for whole in [false, true] {
+            let text = ([core.header(wholeFile: whole)] + core.explanation(wholeFile: whole)).joined(separator: " ")
+            XCTAssertFalse(text.contains("session work") || text.contains("Save & Reload"), text)
+            XCTAssertTrue(text.contains("not used by herdr-core"), text)
+        }
+        // Only the whole file has settings that wooloo itself applies.
+        XCTAssertFalse(core.explanation(wholeFile: false).contains { $0.contains("wooloo reads") })
+        XCTAssertTrue(core.explanation(wholeFile: true).contains { $0.contains("wooloo reads") })
+    }
+
     // MARK: Saving as changes are made
 
     private func autosaving() -> HerdrSettingsModel {

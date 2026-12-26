@@ -383,7 +383,8 @@ struct ContentCommands {
         case .zoom: herdr.zoomPane()
         case .reloadConfig:
             effects.reloadAppConfig()
-            herdr.reloadConfig()
+            // herdr-core reads no configuration to reload: only wooloo's own part of the file is read again.
+            if herdr.backendKind != .core { herdr.reloadConfig() }
         case .toggleFilesSidebar: window.showsFilesSidebar.toggle()
         case .toggleWrapLines: effects.toggleLineWrapping()
         case .refreshFiles:

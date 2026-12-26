@@ -10,6 +10,9 @@ struct HerdrSettingsView: View {
     private var sessionName: String { hostModel.destination.session }
     private var machine: HerdrMachineProfile? { hostModel.destination.machine }
     private var remoteHost: String? { machine?.label }
+    private var scope: HerdrSettingsScope {
+        HerdrSettingsScope(isCoreSession: isCoreSession, host: remoteHost, session: sessionName)
+    }
     private let isCoreSession: Bool
     let onSaved: () -> Void
     /// Tells the window which page was last open, to reopen on it.
@@ -266,7 +269,7 @@ struct HerdrSettingsView: View {
         .alert(offersSave ? "Save changes to the Herdr configuration?" : "Discard unsaved configuration changes?",
                isPresented: $confirmsDiscard) {
             if offersSave {
-                Button("Save & Reload") { saveAndClose() }
+                Button(scope.saveTitle) { saveAndClose() }
                     .keyboardShortcut(.defaultAction)
                 Button("Don’t Save", role: .destructive) { performDiscard() }
                 Button("Cancel", role: .cancel) {}
@@ -281,7 +284,7 @@ struct HerdrSettingsView: View {
         }
         .confirmationDialog("Overwrite config.toml?", isPresented: $confirmsOverwrite) {
             Button("Overwrite", role: .destructive) {
-                model.overwrite(reload: category.savesExplicitly, onSaved: onSaved)
+                model.overwrite(reload: category.savesExplicitly && scope.reloads, onSaved: onSaved)
             }
         } message: {
             Text("\(model.conflict?.overwriteWarning ?? "Other changes") to \(model.configPath) will be lost.")
@@ -394,7 +397,7 @@ struct HerdrSettingsView: View {
                 .font(.system(size: typography.secondary))
             HStack(spacing: 8) {
                 Button("Reapply My Changes") {
-                    if let blocker = model.reapply(reload: category.savesExplicitly, onSaved: onSaved) {
+                    if let blocker = model.reapply(reload: category.savesExplicitly && scope.reloads, onSaved: onSaved) {
                         compare(blocker.explanation)
                     }
                 }
@@ -453,7 +456,7 @@ struct HerdrSettingsView: View {
         let selection = Binding<Category?>(get: { category }, set: { if let item = $0 { selectCategory(item) } })
         return List(selection: selection) {
             sidebarGroup("wooloo · This Mac", items: [.appearance, .shortcuts, .notifications])
-            sidebarGroup(remoteHost.map { "Herdr · " + $0 } ?? "Herdr session · this Mac",
+            sidebarGroup(scope.group,
                          items: [.terminal, .worktrees, .server, .advanced], marksUnsaved: hostModel.hasChanges)
             sidebarGroup("Connection", items: [.core, .remoteAccess])
         }
@@ -503,7 +506,7 @@ struct HerdrSettingsView: View {
     /// failed reload keeps Settings open with the error where it belongs.
     private func saveAndClose() {
         Task {
-            await hostModel.save(onSaved: onSaved).value
+            await hostModel.save(reload: scope.reloads, onSaved: onSaved).value
             if hostModel.savedAndApplied {
                 close()
             } else if !category.savesExplicitly {
@@ -557,7 +560,7 @@ struct HerdrSettingsView: View {
                 HStack(spacing: 6) {
                     Text(category == .core ? "wooloo · This Mac · new connections"
                          : category.isLocal ? "wooloo · This Mac · all windows and connections"
-                         : "Herdr on \(remoteHost ?? "this Mac") · session \(sessionName) · Save & Reload to apply")
+                         : scope.header(wholeFile: category == .advanced))
                         .font(.system(size: typography.secondary))
                         .foregroundStyle(theme.subtext)
                         .lineLimit(2)
@@ -587,8 +590,7 @@ struct HerdrSettingsView: View {
                          ?? "SSH: \(machine.target)")
                         .textSelection(.enabled)
                 }
-                Text("Shared by sessions in this account using this file. Only \(sessionName) receives a reload request.")
-                Text("The editing destination stays fixed until you close Settings.")
+                ForEach(scope.explanation(wholeFile: category == .advanced), id: \.self) { Text($0) }
                 if machine != nil {
                     Text("SSH discovers the file path; Herdr’s API cannot verify that this session uses it.")
                         .foregroundStyle(theme.dimText)
@@ -664,8 +666,8 @@ struct HerdrSettingsView: View {
                         .keyboardShortcut(tunnelCancelIsShown ? nil : KeyboardShortcut.cancelAction)
                         .disabled(closeIsHeld(saving: hostModel.isSaving))
                     if category.savesExplicitly {
-                        Button("Save & Reload") {
-                            model.save(onSaved: onSaved)
+                        Button(scope.saveTitle) {
+                            model.save(reload: scope.reloads, onSaved: onSaved)
                         }
                         .keyboardShortcut("s", modifiers: .command)
                         .buttonStyle(.borderedProminent)
