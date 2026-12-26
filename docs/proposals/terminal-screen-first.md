@@ -1,14 +1,14 @@
 # A terminal's screen first, its history beside it
 
-Status: proposal, 2026-12-26, for #561 (part 3 of #559). Nothing here is implemented. Code references are to `32d2c95a`; the core is herdr-core 0.1.23.
+Status: accepted, 2026-12-26, for #561 (part 3 of #559). **Phase 1 is implemented; phases 2 to 4 are not.** "Today" is wooloo before phase 1. Code references are to `32d2c95a`; the core is herdr-core 0.1.23.
 
 **Measured** marks what a run showed. **Read** marks what the code says. Everything else is reasoning.
 
 ## Recommendation
 
 1. **On an SSH core, attach with the screen alone** (`history: 0`), always, without measuring the line first.
-2. **Bring the history (2,000 lines) by itself, on a second stream,** once every pane of the tab has its picture and nobody has typed for half a second. One pane at a time, the focused one first.
-3. **Scrolling up past the top, a new Find and Select All bring it at once,** without that wait.
+2. **Bring the history (2,000 lines) by itself, on a second stream,** once every pane of the tab has its picture and nobody has typed for half a second. One pane at a time, the focused one first. On a slow line (under about 250 KB/s) only the first history of a connection comes by itself.
+3. **Scrolling up past the top, a new Find and Select All bring it at once,** without that wait. On a slow line this is the only way.
 4. **Pace it:** after its first 256 KiB, at most 64 KiB of history are on their way, so that keys pass.
 5. **Swap only when both streams have delivered the same output,** and move the scroll position, the selection and the selected match to their new rows. The person should not see the swap.
 6. **On a local core, keep today's single attach.** The second stream is used there only when that attach was late and the pane was left without history.
@@ -108,7 +108,7 @@ Shown with throwaway tests on the fake core (not committed):
 | Typing | up to 1 s late at 250 KB/s, during the first window | the same on slow lines | not touched until someone asks |
 | Cost in code | one path | two paths and a measurement that must exist before the first attach | one path, and a wait to show |
 
-**Chosen: always, on SSH, and at once when asked.** "Except on fast lines" saves about 30 ms that nobody sees, since the picture is there. "Only when asked" makes everyone wait at the first scroll, to save bytes that wooloo already sends today.
+**Chosen: by itself on SSH, and at once when asked. On a slow line, only when asked** (decided by the user, 2026-12-26). "Except on fast lines" saves about 30 ms that nobody sees, since the picture is there. "Only when asked" on every line makes everyone wait at the first scroll, to save bytes that wooloo already sends today. On a slow line that wait is the smaller harm: a history there holds up typing for over a second. [Section 3](#3-what-it-costs-on-a-slow-line) has the rule.
 
 What the person notices before the history is there:
 - **Scrollbar: nothing.** wooloo draws the indicator only while the view is above the bottom (read, `scrollbackIndicatorRect`).
@@ -141,6 +141,7 @@ Rejected:
 
 ## 3. What it costs on a slow line
 
+- **Only when asked for, on a slow line.** The first history of a connection comes by itself and shows the line's speed. If 256 KiB would take over 1 s at that speed (under about 250 KB/s, 2 Mbit/s), the later ones wait until someone scrolls past the top, searches or selects all, with the "Loading earlier output…" notice until they are in. Otherwise each tab change could hold up the first keys for up to 4.4 s at 60 KB/s. The price is a wait at the first scroll: 0.7 s for plain text at 250 KB/s, 5.5 s coloured.
 - **Pace:** the first 192 KiB of credit are held back while the stream is not shown, so core never has more than 64 KiB to send. They are paid at the swap, when the stream becomes an ordinary one with the whole window. #589's threshold (32 KiB) stays: it is half of what is left.
 - **Wait until quiet:** no key for 0.5 s in the window, and under 64 KiB received by the shown panes in that time. An agent that redraws its status line does not hold it up. This also protects someone who goes through tabs quickly: no history is asked for that would delay the next tab.
 - **While it loads, output comes twice,** once on each stream. That is one more reason not to start under heavy output.
@@ -171,20 +172,30 @@ When a busy Mac misses the 0.2 s, the pane loses its history today. With this ch
 
 Each phase is a pull request that is useful without the next.
 
-**1. A swap that nobody sees** (also improves Find on a local core)
+**1. A swap that nobody sees** (also improves Find on a local core). **Done.**
 - `CoreTerminalPresentation.swift`: ask for the second attach off the thread that draws, with `resumed: true`; the check for the same output; the row mapping; no verdict on the alternate screen. `CoreInitialPaintScanner` reports a picture that starts again.
 - `HerdrSurface.swift` and `TerminalPaneView.swift`: the selection moves with its rows.
 - `Vendor/GhosttyVt/Sources/WoolooTerminalEngine/VTTerminal.swift`, `VTSearch.swift`: scroll to a row, select the match at a place.
 - Tests: `CoreFindHistoryTests` (the three failures above, a scrolled view, a selection, a selected match, the blank row, a reply with another size, output during the swap), `CoreKittyImageTests` (an image only in the history), `CoreTerminalInputTests` (scanner), and `resumed` in `FakeCoreServer`.
+
+What the implementation adds to the design:
+- **The blank row is marked when it is drawn,** in each emulator, with a libghostty reference that follows it. Both attachments can have one, since the first also comes with a history. A copy across it leaves it out: the program never printed it, and otherwise the same selection would copy another text after the swap.
+- **A search without a selected match starts again** in the new attachment, as today, and selects its newest match. There is no place to keep.
+- **The window tells the presentation which pane has text selected.** The wait of the 2 s rule needs it.
+- **A scrolled view also compares its own rows** before the swap, not only the screen's.
+
+One limit remains, and it is Core's: it writes the history row by row, so **a line that had wrapped is several lines in the new attachment**. The rows and the view are the same, but a copy of such a line now has line breaks in it, as it already has after any attach. A selected match that goes over the end of a row is not found again, and the search selects another.
+
+The rule and the mapping were also checked with the streams captured from core 0.1.23 (quiet, 20 KB/s of output, a 250 KB/s line, wrapped lines; four runs of each, with the two streams cut and mixed at random): the same view in all, and the same copied text except for those line breaks.
 
 **2. Pacing**
 - `CoreConnection.swift`: hold back a channel's credit, and pay it when the channel is shown.
 - Tests: `CoreConnectionTests`, with the fake core that enforces the window. Nothing stalls, and the credit in the end equals the bytes.
 
 **3. Screen first over SSH**
-- `CoreFindWidening.swift` grows into the rules for both uses (owed, quiet, order, limits, tries). They stay Foundation-only, with the time as an argument.
+- `CoreFindWidening.swift` grows into the rules for both uses (owed, quiet, order, limits, tries). They stay Foundation-only, with the time as an argument. The speed of a connection's first history is one of them: under about 250 KB/s, the later ones are owed until someone asks.
 - `CoreTerminalPresentation.swift`: `history: 0` for an active attach to a machine, the requests from scrolling and Select All, the notice. `HerdrConnection.swift`: Find over SSH.
-- Tests: `CoreFindWideningTests` for the rules; `HerdrStoreCoreTests` for SSH and local. `testAPaneOfAnSSHCoreIsNotAskedForADeeperAttach` holds today's rule and changes.
+- Tests: `CoreFindWideningTests` for the rules, the slow line included; `HerdrStoreCoreTests` for SSH and local. `testAPaneOfAnSSHCoreIsNotAskedForADeeperAttach` holds today's rule and changes.
 - `docs/herdr-core.md` and `openspec/specs/terminal-find`: the new reach over SSH.
 
 **4. Panes that don't wait for each other**
@@ -196,21 +207,20 @@ Each phase is a pull request that is useful without the next.
 
 With the line of 50 ms each way and 250 KB/s, and the terminals above:
 
-- [ ] First picture within 300 ms at 120×40 and 450 ms at 200×60, in 5 of 5 rounds. No pane ends without history.
+- [ ] First picture within 300 ms at 120×40 and 450 ms at 200×60, in 5 of 5 rounds. No pane is left without a way to its history.
 - [ ] Four panes: the last picture within 600 ms after phase 3, and 300 ms after phase 4.
 - [ ] A key typed every 100 ms while a coloured history loads: median echo under 250 ms. No echo later than the first window takes (256 KiB at the line's speed) plus 150 ms.
 - [ ] No history is asked for within 0.5 s of a key, or before every pane of the tab has its picture.
-- [ ] Across a swap, with and without output: the same text at the same place in a scrolled view, the same copied text, the same selected match, the same images. No surface shows the pane empty.
+- [ ] Slow line: after a first history that shows under about 250 KB/s, no other is asked for by itself in that connection, whatever tabs are opened. Scrolling past the top, a new Find and Select All each bring it, with "Loading earlier output…" until it is in. On a faster line every pane gets its history by itself.
+- [ ] Across a swap, with and without output: the same text at the same place in a scrolled view, the same copied text (except for line breaks in lines that had wrapped), the same selected match, the same images. No surface shows the pane empty.
 - [ ] The shown pane draws output within 50 ms while the reply of the second attach is held back.
 - [ ] A history cut by a repaint is never shown.
 - [ ] A size set by another viewer stays until the person types or focuses here.
 - [ ] A local core makes the same attach calls as today when its picture is in time. `scripts/core-terminal-e2e.sh tabs` does not get slower.
 
-## Open question
+## Decision
 
-**On a line so slow that a history holds up typing for more than a second, should it still come by itself?**
-
-Recommended: **no.** The first history of a connection shows its speed. If 256 KiB would take over 1 s (under 250 KB/s, 2 Mbit/s), the later ones wait until someone scrolls, searches or selects all. Otherwise each tab change could hold up the first keys for up to 4.4 s at 60 KB/s. The price is a wait at the first scroll on such lines, with the notice. It is one more rule in phase 3.
+**On a line so slow that a history holds up typing for more than a second, it comes only when asked for** (the user, 2026-12-26). The rule is in [section 3](#3-what-it-costs-on-a-slow-line), and it is part of phase 3.
 
 ## How the figures were taken
 
