@@ -143,7 +143,9 @@ local builds keep their existing settings so that unfinished migration warnings 
 not obscure daily development.
 
 The audit requires the complete-mode build-setting confirmation, a successful test
-completion marker, and a compile record for each migrated file. CI caches package
+completion marker, compile commands of the app that all have the strict flag, and a
+compile record that names each migrated file: its own in a per-file build, or the
+module's in a whole-module one. A file list passed to the compiler is not a record. CI caches package
 sources only, not app build products. When running this audit locally, use a fresh
 DerivedData directory (or clean app build products) so an incremental no-op build
 cannot masquerade as a checked migration. A missing or truncated log fails the audit.
