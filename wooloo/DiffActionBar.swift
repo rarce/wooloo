@@ -2,7 +2,7 @@ import AppKit
 
 /// The buttons of a header row (epic #385, issue #392): Stage, Unstage and Discard, for the ones the view offers.
 /// They never take keyboard focus: a click acts and the keyboard stays with the table.
-final class DiffActionBar: NSView {
+final class DiffActionBar: NSView, NSMenuDelegate {
     struct Item: Equatable {
         var action: DiffAction
         var enabled: Bool
@@ -50,6 +50,7 @@ final class DiffActionBar: NSView {
     func actionsMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
+        menu.delegate = self
         guard let palette else { return menu }
         // What this header offers now: the view may be another file's by the time the menu closes.
         let press = onPress
@@ -66,6 +67,15 @@ final class DiffActionBar: NSView {
             menu.addItem(entry)
         }
         return menu
+    }
+
+    /// The item under the pointer has the system's own text color, as these do not read on the menu's highlight.
+    func menu(_ menu: NSMenu, willHighlight highlighted: NSMenuItem?) {
+        guard let palette else { return }
+        for (item, entry) in zip(items, menu.items) {
+            entry.attributedTitle = entry === highlighted ? nil : NSAttributedString(string: entry.title,
+                attributes: attributes(item, font: NSFont.menuFont(ofSize: 0), palette: palette))
+        }
     }
 
     @objc private func chosen(_ sender: NSMenuItem) {

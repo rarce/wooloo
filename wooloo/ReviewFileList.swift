@@ -29,6 +29,7 @@ struct ReviewFileList: View {
             ForEach(session.listedFiles) { file in
                 row(file)
                     .background(ReviewListUndoProbe(manager: session.undoManager, isFocused: undoIsFocused))
+                    .listRowSelection(selection == file.path, theme)
                     .tag(file.path)
                     .id(file.path)
                     .contextMenu {

@@ -433,6 +433,7 @@ private struct DestinationContentView: View {
                     .foregroundStyle(theme.text)
                     .tint(theme.accent)
                     .background(theme.contentBackground)
+                    .preferredColorScheme(theme.colorScheme)
             }
         }
     }
@@ -2562,7 +2563,7 @@ private struct DestinationContentView: View {
                 if let failure = runtime.serverStartFailure, failure.session == herdr.sessionName {
                     Text(failure.message)
                         .font(.system(size: typography.caption))
-                        .foregroundStyle(theme.error)
+                        .foregroundStyle(theme.errorText)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 440)
                         .textSelection(.enabled)

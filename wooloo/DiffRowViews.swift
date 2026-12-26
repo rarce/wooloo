@@ -59,8 +59,11 @@ struct DiffPalette {
         attributes = editor.attributes
     }
 
-    func color(for kind: DiffLine.Kind) -> NSColor {
+    /// The colour of a line's sign and numbers. A selected line has the plain text's: neither green nor red reads on
+    /// the selection, and the sign says which it is.
+    func color(for kind: DiffLine.Kind, selected: Bool = false) -> NSColor {
         switch kind {
+        case _ where selected: text
         case .added: addedText
         case .removed: removedText
         case .context: text
@@ -297,7 +300,7 @@ final class DiffLineView: NSView {
     private func drawLine(_ line: DiffLine, layout: DiffTextLayout, in rect: CGRect, numbers: [Int?], digits: Int, selected: Bool,
                           metrics: DiffRowMetrics, fonts: DiffFonts, palette: DiffPalette, cellWidth: CGFloat, context: CGContext,
                           textShift: CGFloat = 0, textClip: CGRect? = nil) {
-        let kindColor = palette.color(for: line.kind)
+        let kindColor = palette.color(for: line.kind, selected: selected)
         if let tint = palette.background(for: line.kind) { diffFill(rect, tint) }
         if selected { diffFill(rect, palette.selection) }
         // Gutter numbers, right-aligned in their columns.

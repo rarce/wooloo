@@ -119,7 +119,7 @@ struct MobileSSHAccessView: View {
                 }
             }
             if let loadError {
-                Label(loadError, systemImage: "xmark.octagon.fill").foregroundStyle(theme.error).textSelection(.enabled)
+                Label(loadError, systemImage: "xmark.octagon.fill").foregroundStyle(theme.errorText).textSelection(.enabled)
             }
             if connection == nil && !loading {
                 Button("Retry") { Task { await load() } }
@@ -144,7 +144,7 @@ struct MobileSSHAccessView: View {
                 case .success(let key):
                     Text(key.fingerprint).font(.system(size: typography.body, design: .monospaced)).textSelection(.enabled)
                 case .failure(let error):
-                    Label(error.localizedDescription, systemImage: "xmark.octagon.fill").foregroundStyle(theme.error)
+                    Label(error.localizedDescription, systemImage: "xmark.octagon.fill").foregroundStyle(theme.errorText)
                 }
             }
             HStack {
@@ -155,9 +155,9 @@ struct MobileSSHAccessView: View {
                 if authorizing { ProgressView().controlSize(.small) }
             }
             if let error {
-                Label(error, systemImage: "xmark.octagon.fill").foregroundStyle(theme.error).textSelection(.enabled)
+                Label(error, systemImage: "xmark.octagon.fill").foregroundStyle(theme.errorText).textSelection(.enabled)
             }
-            if let result { Text(result).foregroundStyle(theme.success).textSelection(.enabled) }
+            if let result { Text(result).foregroundStyle(theme.successText).textSelection(.enabled) }
         }
     }
 

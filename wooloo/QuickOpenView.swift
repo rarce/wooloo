@@ -62,7 +62,7 @@ private struct QuickOpenPanel: View {
     private func message(_ text: String, isError: Bool) -> some View {
         Text(text)
             .font(.system(size: typography.body))
-            .foregroundStyle(isError ? theme.error : Color.secondary)
+            .foregroundStyle(isError ? theme.errorText : Color.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             .padding(.vertical, 10)

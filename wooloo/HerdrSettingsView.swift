@@ -356,7 +356,7 @@ struct HerdrSettingsView: View {
                     HStack(spacing: 6) {
                         Label(pointer.text, systemImage: "xmark.octagon.fill")
                             .font(.system(size: typography.body, weight: .semibold))
-                            .foregroundStyle(theme.error)
+                            .foregroundStyle(theme.errorText)
                         Button("Show") { selectCategory(pointer.page) }
                             .buttonStyle(.link)
                             .disabled(!pointer.page.isAvailable(on: category, hostBusy: hostModel.isBusy,
@@ -383,7 +383,7 @@ struct HerdrSettingsView: View {
     private func errorTitle(_ title: String) -> some View {
         Label(title, systemImage: "xmark.octagon.fill")
             .font(.system(size: typography.body, weight: .semibold))
-            .foregroundStyle(theme.error)
+            .foregroundStyle(theme.errorText)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -686,7 +686,7 @@ struct HerdrSettingsView: View {
         Label(message, systemImage: model.isBusy ? "arrow.triangle.2.circlepath"
               : model.messageIsSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
             .font(.system(size: typography.secondary))
-            .foregroundStyle(model.isBusy ? theme.subtext : model.messageIsSuccess ? theme.success : theme.warning)
+            .foregroundStyle(model.isBusy ? theme.subtext : model.messageIsSuccess ? theme.successText : theme.warning)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
     }
@@ -1809,7 +1809,7 @@ private struct HerdrConfigComparisonView: View {
                 Text("No differences.").font(.system(size: typography.body)).foregroundStyle(theme.subtext)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let failure {
-                Text(failure).font(.system(size: typography.body)).foregroundStyle(theme.error).padding()
+                Text(failure).font(.system(size: typography.body)).foregroundStyle(theme.errorText).padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)

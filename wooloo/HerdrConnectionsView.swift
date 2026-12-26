@@ -96,7 +96,7 @@ struct HerdrConnectionsView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Connections").font(.system(size: typography.title, weight: .bold))
+                    Text("Connections").font(.system(size: typography.title, weight: .semibold))
                     Text("Herdr sessions on this Mac and on your SSH machines").foregroundStyle(theme.subtext)
                 }
                 Spacer()
@@ -121,7 +121,9 @@ struct HerdrConnectionsView: View {
                         VStack(alignment: .leading) {
                             Label(host.label, systemImage: "network")
                             Text(host.target).font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
-                        }.tag(host.id)
+                        }
+                        .listRowSelection(machineSelection == host.id, theme)
+                        .tag(host.id)
                     }
                     .scrollContentBackground(.hidden).background(theme.sidebarBackground)
                     .frame(minWidth: 245, idealWidth: 280)
@@ -136,6 +138,7 @@ struct HerdrConnectionsView: View {
                                     .font(.system(size: typography.caption))
                             }
                             .padding(.vertical, 4)
+                            .listRowSelection(selection == connection.id, theme)
                             .tag(connection.id)
                         }
                     }
@@ -328,7 +331,7 @@ struct HerdrConnectionsView: View {
 
     private var addForm: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(machinesTab ? "Add SSH Machine" : "Add Session").font(.system(size: typography.title, weight: .bold))
+            Text(machinesTab ? "Add SSH Machine" : "Add Session").font(.system(size: typography.title, weight: .semibold))
             Toggle("Offer herdr-core sessions (preview)", isOn: $coreEnabled)
                 .onChange(of: coreEnabled) { _, enabled in
                     if !enabled {
@@ -566,5 +569,6 @@ private struct ConnectionsAppearance: ViewModifier {
             .foregroundStyle(theme.text)
             .tint(theme.accent)
             .background(theme.contentBackground)
+            .preferredColorScheme(theme.colorScheme)
     }
 }

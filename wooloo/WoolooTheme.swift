@@ -179,7 +179,7 @@ extension WoolooTheme {
     var warning: Color { Self.color(herdr.peach) }
     var error: Color { Self.color(herdr.red) }
     /// `warning` and `error` as text: the same hues, darkened or lightened until they read at
-    /// 4.5:1 on the panel and the content background. Use `warning` and `error` for marks and fills.
+    /// 4.5:1 on the panel and the content background, and `error` on its own tint. Use `warning` and `error` for marks and fills.
     var warningText: Color { Self.warningTextColors[id] ?? warning }
     var errorText: Color { Self.errorTextColors[id] ?? error }
     var success: Color { Self.color(herdr.green) }
@@ -265,6 +265,8 @@ extension WoolooTheme {
     var addedText: Color { stateText(\.green) }
     var removedText: Color { stateText(\.red) }
     var hunkText: Color { stateText(\.blue) }
+    /// `success` as text.
+    var successText: Color { addedText }
 
     private func stateText(_ hue: KeyPath<HerdrPalette, UInt32>) -> Color {
         Self.stateTextColors[id]?[hue].map { Color(nsColor: $0) } ?? Self.color(herdr[keyPath: hue])
@@ -286,7 +288,7 @@ extension WoolooTheme {
             EditorContrast.mix(ground, Self.nsColor(hex), amount: amount)
         }
         return [panel, content,
-                over(panel, herdr.surface0, 0.85), over(panel, isDark ? 0xFFFFFF : 0x000000, 0.12),
+                over(panel, herdr.surface0, 0.85), over(content, herdr.surface0, 0.85), over(panel, isDark ? 0xFFFFFF : 0x000000, 0.12),
                 over(content, herdr.overlay0, 0.12), over(content, herdr.blue, 0.1),
                 over(content, herdr.green, 0.12), over(content, herdr.red, 0.12)]
     }
@@ -336,8 +338,15 @@ extension WoolooTheme {
     })
 
     private static let errorTextColors = Dictionary(uniqueKeysWithValues: all.map {
-        ($0.id, Color(nsColor: $0.makeReadable(Self.nsColor($0.herdr.red))))
+        ($0.id, Color(nsColor: $0.makeErrorText()))
     })
+
+    /// Errors are also written on a tint of the error color, as the problems of a settings page are.
+    func makeErrorText() -> NSColor {
+        let red = Self.nsColor(herdr.red)
+        let grounds = [herdr.panel, background].map { Self.nsColor($0) }
+        return makeReadable(red, on: grounds + grounds.map { EditorContrast.mix($0, red, amount: 0.08) })
+    }
 
     /// `color` moved toward black (light themes) or white (dark ones) only as far as the sidebar
     /// panel and the content background need for 4.5:1; a color that already reads is unchanged.
@@ -464,6 +473,17 @@ private enum EditorContrast {
             }
         }
         return mix(color, endpoint, amount: high)
+    }
+}
+
+extension View {
+    /// Draws the selection of a native list's row in the theme's color, over the system's: text in a state color does not
+    /// read on the system accent, nor on the gray of a list without the keyboard (#584).
+    func listRowSelection(_ selected: Bool, _ theme: WoolooTheme) -> some View {
+        listRowBackground(ZStack {
+            theme.sidebarBackground
+            if selected { RoundedRectangle(cornerRadius: 5).fill(theme.rowSelected).padding(.horizontal, 10) }
+        })
     }
 }
 

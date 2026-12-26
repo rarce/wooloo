@@ -390,6 +390,11 @@ final class ViewSnapshotTests: XCTestCase {
         let defaults = UserDefaults(suiteName: defaultsName)!
         defaults.set(true, forKey: HerdrRuntimePaths.completedKey)
         defer { defaults.removePersistentDomain(forName: defaultsName) }
+        // Not the hosts saved on this Mac, nor its home folder.
+        let paths = ["WOOLOO_RUNTIME_ROOT": "/private/tmp/wooloo-tests/none", "XDG_CONFIG_HOME": "/private/tmp/wooloo-tests/config"]
+        let saved = paths.keys.map { ($0, ProcessInfo.processInfo.environment[$0]) }
+        for (name, path) in paths { setenv(name, path, 1) }
+        defer { for (name, value) in saved { if let value { setenv(name, value, 1) } else { unsetenv(name) } } }
         let store = HerdrStore()
         store.connect(to: "wooloo-ui-test", remember: false, startImmediately: false)
         let destinations = HerdrDestinations(store: store, notifier: HerdrNotifier())

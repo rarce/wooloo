@@ -339,7 +339,7 @@ struct WorkspaceSearchView: View {
                 }
             }
             if let error = model.error {
-                Text(error).font(.system(size: typography.body)).foregroundStyle(theme.error)
+                Text(error).font(.system(size: typography.body)).foregroundStyle(theme.errorText)
             } else if let status = model.status {
                 Text(status).font(.system(size: typography.body)).foregroundStyle(.secondary).lineLimit(2)
             }
@@ -420,7 +420,7 @@ struct WorkspaceSearchView: View {
                     .help("Search limits reached. Try narrowing your search.")
             }
             Text(total == 0 ? "0/0" : "\(model.activeMatch + 1)/\(total)\(suffix)")
-                .foregroundStyle(total == 0 && !model.options.isEmpty && !model.isSearching ? theme.error : Color.secondary)
+                .foregroundStyle(total == 0 && !model.options.isEmpty && !model.isSearching ? theme.errorText : Color.secondary)
         }
         .font(.system(size: typography.body, design: .monospaced))
         .frame(minWidth: 64, alignment: .trailing)

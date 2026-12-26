@@ -372,7 +372,7 @@ final class WoolooThemeTests: XCTestCase {
     func testWarningAndErrorTextAreReadableOnPanelAndBackgroundInEveryTheme() {
         for theme in WoolooTheme.all {
             for (name, color) in [("warning", theme.makeReadable(WoolooTheme.nsColor(theme.herdr.peach))),
-                                  ("error", theme.makeReadable(WoolooTheme.nsColor(theme.herdr.red)))] {
+                                  ("error", theme.makeErrorText())] {
                 for ground in [theme.herdr.panel, theme.background] {
                     let ratio = WoolooTheme.contrastRatio(color, WoolooTheme.nsColor(ground))
                     XCTAssertGreaterThanOrEqual(ratio, WoolooTheme.minimumTextContrast - 0.01,
@@ -382,18 +382,45 @@ final class WoolooThemeTests: XCTestCase {
         }
     }
 
+    /// The grounds state text is drawn on, from the fills the views draw and not from `stateTextGrounds`, which the
+    /// colors are made from.
+    private func grounds(_ theme: WoolooTheme) -> [(String, NSColor)] {
+        func over(_ ground: NSColor, _ fill: NSColor) -> NSColor {
+            let fill = fill.usingColorSpace(.sRGB)!, share = fill.alphaComponent
+            func mix(_ below: CGFloat, _ above: CGFloat) -> CGFloat { below + (above - below) * share }
+            return NSColor(srgbRed: mix(ground.redComponent, fill.redComponent), green: mix(ground.greenComponent, fill.greenComponent),
+                           blue: mix(ground.blueComponent, fill.blueComponent), alpha: 1)
+        }
+        let panel = WoolooTheme.nsColor(theme.herdr.panel), content = WoolooTheme.nsColor(theme.background)
+        let palette = DiffPalette(theme: theme)
+        return [("panel", panel), ("content", content),
+                ("selected row", over(panel, NSColor(theme.rowSelected))), ("selected row of a picker", over(content, NSColor(theme.rowSelected))),
+                // `Color.primary.opacity(0.12)`, at its strongest.
+                ("selected row of the explorer", over(panel, NSColor(white: theme.isDark ? 1 : 0, alpha: 0.12))),
+                ("file header", over(content, palette.muted.withAlphaComponent(0.12))),
+                ("hunk header", over(content, palette.hunk.withAlphaComponent(0.1))),
+                ("added line", over(content, palette.background(for: .added)!)),
+                ("removed line", over(content, palette.background(for: .removed)!))]
+    }
+
     /// #584: the state colors color file names, status letters and line counts.
     func testStateTextIsReadableWhereverItAppearsInEveryTheme() {
         var failures: [String] = []
         for theme in WoolooTheme.all {
             let kinds: [WorkspaceFileChange.Kind] = [.modified, .added, .untracked, .deleted, .renamed, .conflicted]
+            let palette = DiffPalette(theme: theme)
             let colors = kinds.map { ("\($0)", NSColor(theme.vcsText($0))) }
-                + [("added count", NSColor(theme.addedText)), ("removed count", NSColor(theme.removedText)),
-                   ("hunk", NSColor(theme.hunkText))]
+                + [("added count", palette.addedText), ("removed count", palette.removedText), ("hunk", palette.hunkText),
+                   ("success", NSColor(theme.successText))]
+            // A selected line's sign and numbers have the plain text's color: the tints and the selection add up.
+            XCTAssertEqual(palette.color(for: .added, selected: true), palette.text)
+            XCTAssertEqual(palette.color(for: .removed, selected: true), palette.text)
             for (name, color) in colors {
-                let worst = theme.stateTextGrounds.map { WoolooTheme.contrastRatio(color, $0) }.min()!
-                if worst < WoolooTheme.minimumTextContrast - 0.05 {
-                    failures.append("\(theme.id) \(name) \(String(format: "%.2f", worst))")
+                for (place, ground) in grounds(theme) {
+                    let ratio = WoolooTheme.contrastRatio(color, ground)
+                    if ratio < WoolooTheme.minimumTextContrast - 0.05 {
+                        failures.append("\(theme.id) \(name) on \(place) \(String(format: "%.2f", ratio))")
+                    }
                 }
             }
         }
