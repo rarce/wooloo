@@ -264,7 +264,7 @@ private struct DestinationContentView: View {
         .background { WorkspaceSessionWindowGuard(store: documentStore).frame(width: 0, height: 0) }
     }
 
-    private var windowBehavior: some View {
+    private var windowStart: some View {
         followingPanels(windowContent)
         .onAppear { [destinations, documentStore, window] in
             documentStore.jumpsChanged = { [weak window] in window?.editor.invalidate() }
@@ -298,6 +298,11 @@ private struct DestinationContentView: View {
             notifier.reloadSettings()
             notifier.refreshDockBadge()
         }
+    }
+
+    // Apart from what starts the window: as one chain, the compiler takes seconds to find its type.
+    private var windowBehavior: some View {
+        windowStart
         .onChange(of: previousContextShortcut) { _, _ in shortcutStore.reload() }
         .onChange(of: herdr.hasTerminalFindTarget) { _, available in
             if !available { window.showsTerminalFind = false }
