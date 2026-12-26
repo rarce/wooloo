@@ -131,24 +131,30 @@ enum HerdrSettingsFooterState: Equatable {
 
 /// What the pages that edit a Herdr's config.toml say of it: whose file it is and when a change applies. herdr-core reads
 /// no config.toml and wooloo gives it none of these settings, so from its window they are this Mac's Herdr TUI's, with no
-/// session here to reload (#585).
+/// session here to reload. Without a Herdr TUI on this Mac the file is wooloo's own, which no Herdr reads (#585).
 struct HerdrSettingsScope: Equatable {
     var isCoreSession = false
     /// The SSH machine whose file it is; nil for this Mac.
     var host: String?
     var session = "default"
+    /// The file is `HerdrConfigFile.woolooURL`, not Herdr's.
+    var isWoolooFile = false
 
     var group: String {
+        if isWoolooFile { return "wooloo’s file · this Mac" }
         if isCoreSession { return "Herdr TUI · this Mac" }
         return host.map { "Herdr · " + $0 } ?? "Herdr session · this Mac"
     }
 
     /// Whether saving asks a session to read the file again.
-    var reloads: Bool { !isCoreSession }
+    var reloads: Bool { !isCoreSession && !isWoolooFile }
     var saveTitle: String { reloads ? "Save & Reload" : "Save" }
 
     /// The line under the page's title. Advanced TOML is the whole file, which wooloo reads too.
     func header(wholeFile: Bool) -> String {
+        if isWoolooFile {
+            return "wooloo’s own file on this Mac · " + (wholeFile ? "wooloo applies its part on Save" : "no effect without Herdr TUI")
+        }
         guard isCoreSession else { return "Herdr on \(host ?? "this Mac") · session \(session) · \(saveTitle) to apply" }
         return "Herdr TUI on this Mac · not used by herdr-core · "
             + (wholeFile ? "wooloo applies its part on Save, Herdr TUI on reload" : "applies when Herdr TUI reloads or starts")
@@ -156,6 +162,11 @@ struct HerdrSettingsScope: Equatable {
 
     /// What "About these settings" says, a paragraph each.
     func explanation(wholeFile: Bool) -> [String] {
+        if isWoolooFile {
+            return ["Herdr TUI isn’t installed on this Mac, so these settings are in a config.toml of wooloo’s own. No Herdr reads it.",
+                    wholeFile ? "wooloo reads its appearance, shortcuts and notifications from it and applies those when you save. What only Herdr TUI uses is kept and changes nothing."
+                        : "Changes here are kept in it and change nothing. A Herdr TUI installed later uses its own file."]
+        }
         guard isCoreSession else {
             return ["Shared by sessions in this account using this file. Only \(session) receives a reload request.",
                     "The editing destination stays fixed until you close Settings."]
@@ -166,6 +177,20 @@ struct HerdrSettingsScope: Equatable {
             lines.append("wooloo reads its appearance, shortcuts and notifications from the same file and applies those when you save.")
         }
         return lines
+    }
+
+    /// What it says on wooloo's own pages, which edit `url` on this Mac whatever the window shows.
+    static func localExplanation(at url: URL) -> String {
+        HerdrConfigFile.isWoolooOwned(url)
+            ? "Changes save as you make them, in a config.toml of wooloo’s own, since Herdr TUI isn’t installed on this Mac."
+            : "Changes save as you make them, in this Mac’s Herdr configuration. Other Herdr clients apply them on reload."
+    }
+}
+
+extension HerdrSettingsScope {
+    init(_ destination: HerdrSettingsDestination, isCoreSession: Bool) {
+        self.init(isCoreSession: isCoreSession, host: destination.machine?.label, session: destination.session,
+                  isWoolooFile: destination.machine == nil && HerdrConfigFile.isWoolooOwned(destination.localURL))
     }
 }
 
