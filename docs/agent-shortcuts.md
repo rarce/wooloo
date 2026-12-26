@@ -10,6 +10,8 @@ wooloo now uses **Control+Command+B** when `[keys].prefix` is absent or invalid.
 
 An explicit `[keys].prefix` still wins. For an existing `prefix = "ctrl+b"`, either change it in Settings → Shortcuts to `cmd+ctrl+b`, or press Control+B twice to send one Control+B to the terminal. The same repeat-to-send behavior applies to other prefixes without Command. Repeating a Command prefix cancels it; Command keys remain native app commands. A pending prefix otherwise consumes its next key, with Escape cancelling it. Explicit direct bindings can still conflict with an agent's custom keymap; remove or remap those bindings in Settings.
 
+On a keyboard layout without Latin letters, such as Russian, Greek or Arabic, a Control chord is the one of the Latin letter that the layout gives a program: Control+И on Russian is Control+B, both for the prefix and for a binding, and Settings → Shortcuts records it as `ctrl+b`. A letter recorded there with Control+Shift or Control+Option (`ctrl+shift+b`, `ctrl+alt+b`) works in wooloo, but Herdr’s own terminal interface does not recognize it while that layout is in use. The key after the prefix is recorded as the letter typed (`prefix+м`); a binding with the Latin letter (`prefix+v`) also answers to it in wooloo.
+
 ## Keys to leave available to agents
 
 | Agent | Keys / purpose |

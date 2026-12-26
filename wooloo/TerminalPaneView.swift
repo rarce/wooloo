@@ -1199,12 +1199,11 @@ enum TerminalKeyInput {
                   !(0xF700...0xF8FF).contains(scalar.value) else { return nil }
             let typed = event.characters ?? ""
             if typed.isEmpty, isDead(event, in: layout()) { return nil }
-            if !("a"..."z").contains(scalar), let control = typed.utf8.first, typed.utf8.count == 1,
-               (1..<0x20).contains(control), isNamedByItsControlCode(event, scalar, control, in: layout()) {
+            if let control = latinKey(for: event, layout: layout) ?? accentKey(for: event, scalar, in: layout) {
                 let option = modifiers.contains(.option) ? "alt+" : ""
                 // Shift chose the accent or the symbol, but it is part of a chord on a letter.
-                let shift = control <= 26 && modifiers.contains(.shift) ? "shift+" : ""
-                return "ctrl+" + option + shift + String(UnicodeScalar(control + 0x40)).lowercased()
+                let shift = ("a"..."z").contains(control) && modifiers.contains(.shift) ? "shift+" : ""
+                return "ctrl+" + option + shift + control
             }
             guard characters.unicodeScalars.count == 1 else { return nil }
             // AppKit's ignoring-modifiers text retains the layout's Shift-produced symbol
@@ -1218,17 +1217,41 @@ enum TerminalKeyInput {
         return (parts + [key]).joined(separator: "+")
     }
 
-    /// Whether a ⌃ chord is the control code the layout gives it, as in Terminal, and not the character on the key (#581):
-    /// - on an accent: ⌃´ on Latin American, where a US keyboard has `[`, is ESC. One that is ASCII (` ' ^) keeps its
-    ///   name, because programs bind those;
-    /// - on a letter of another script, ⌃С on Russian for ⌃C, and on any key of a layout without Latin letters: ⌃; on
-    ///   Greek is ⌃Q and ⌃Х on Russian is ESC. A Latin letter keeps its name: German gives ⌃Ö the code of ⌃\, and Italian
-    ///   Pro gives ⌃Ò the one of Return.
-    private static func isNamedByItsControlCode(_ event: NSEvent, _ key: Unicode.Scalar, _ control: UInt8, in layout: Data?) -> Bool {
-        if control <= 26, key.properties.isAlphabetic,
-           String(key).range(of: "\\p{Script=Latin}", options: .regularExpression) == nil { return true }
-        guard let layout, !key.isASCII || control <= 26 else { return false }
-        return !key.isASCII && isDead(event, in: layout) || !TerminalKeyboardLayout.typesLatin(layout)
+    /// The key that a ⌃ chord stands for where the layout has no Latin letter for it: the one of the control code it gives,
+    /// as in Terminal (#581). ⌃С on Russian is ⌃C; and on a layout without Latin letters, any key: ⌃; on Greek is ⌃Q and
+    /// ⌃Х on Russian is ESC. With Shift an ASCII symbol is itself (⌃⇧ and the key of `]` on Arabic). Nil for a letter of a
+    /// Latin layout: German gives ⌃Ö the code of ⌃\, and Italian Pro gives ⌃Ò the one of Return.
+    static func latinKey(for event: NSEvent, layout: () -> Data? = TerminalKeyboardLayout.current) -> String? {
+        guard event.modifierFlags.contains(.control), let text = event.characters else { return nil }
+        return latinKey(for: event, underControl: text, layout: layout)
+    }
+
+    /// The same for a key pressed without ⌃, by what the layout gives with it.
+    static func latinKeyWithoutControl(for event: NSEvent, layout: () -> Data? = TerminalKeyboardLayout.current) -> String? {
+        guard let data = layout() else { return nil }
+        return latinKey(for: event, underControl: TerminalKeyboardLayout.translate(event.keyCode, modifiers: controlKey, in: data).text,
+                        layout: { data })
+    }
+
+    private static func latinKey(for event: NSEvent, underControl text: String, layout: () -> Data?) -> String? {
+        guard let key = event.charactersIgnoringModifiers?.lowercased().unicodeScalars.first, !("a"..."z").contains(key),
+              !CharacterSet.controlCharacters.contains(key), !(0xF700...0xF8FF).contains(key.value),
+              text.utf8.count == 1, let typed = text.unicodeScalars.first else { return nil }
+        // Some layouts give the letter itself, such as Ukrainian for ⌃⌥С.
+        let control = typed.properties.isAlphabetic ? typed.value & 0x1f : typed.value
+        guard (1..<0x20).contains(control), !key.isASCII || control <= 26 && !event.modifierFlags.contains(.shift) else { return nil }
+        let isOtherScript = control <= 26 && key.properties.isAlphabetic
+            && String(key).range(of: "\\p{Script=Latin}", options: .regularExpression) == nil
+        guard isOtherScript || layout().map({ !TerminalKeyboardLayout.typesLatin($0) }) == true else { return nil }
+        return String(UnicodeScalar(UInt8(control) + 0x40)).lowercased()
+    }
+
+    /// The key of the control code that the layout gives a chord on an accent, as in Terminal: ⌃´ on Latin American, where
+    /// a US keyboard has `[`, is ESC (#581). An accent that is ASCII (` ' ^) keeps its name, because programs bind those.
+    private static func accentKey(for event: NSEvent, _ key: Unicode.Scalar, in layout: () -> Data?) -> String? {
+        guard !key.isASCII, let typed = event.characters?.utf8, typed.count == 1, let control = typed.first,
+              (1..<0x20).contains(control), isDead(event, in: layout()) else { return nil }
+        return String(UnicodeScalar(control + 0x40)).lowercased()
     }
 
     /// `characters` is empty for a dead key, whose chord stays AppKit's, and also where the layout has no control

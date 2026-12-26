@@ -526,6 +526,102 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertFalse(TerminalKeyboardLayout.typesLatin(try keyboardLayout("Greek")))
     }
 
+    /// With Shift, a key of those layouts that types an ASCII symbol is the symbol: ⌃] is ^], and nothing sends `CSI u` to
+    /// a shell.
+    func testControlShiftOnAnASCIISymbolOfALayoutWithoutLatinLettersIsTheSymbol() throws {
+        let vt = try terminal()
+        for (id, keyCode, name, bytes) in [("Arabic", 31, "ctrl+shift+]", [0x1d]), ("Arabic", 35, "ctrl+shift+[", [0x1b]),
+                                           ("Persian", 31, "ctrl+shift+]", [0x1d]), ("ArabicPC", 9, "ctrl+shift+{", [0x1b]),
+                                           ("ArabicPC", 6, "ctrl+shift+~", [0x1e]), ("ArabicPC", 37, "ctrl+shift+/", [0x1f]),
+                                           ("Lao", 15, "ctrl+shift+_", [0x1f]), ("Lao", 37, "ctrl+shift+?", nil),
+                                           ("Thai", 46, "ctrl+shift+?", nil)] as [(String, UInt16, String, [UInt8]?)] {
+            let layout = try keyboardLayout(id)
+            let named = TerminalKeyInput.name(for: try event(keyCode, [.control, .shift], in: layout), layout: { layout })
+            XCTAssertEqual(named, name, id)
+            // The same as the symbol has always sent from a US keyboard.
+            XCTAssertEqual(vt.encodeKey(try XCTUnwrap(named)), bytes.map { Data($0) } ?? vt.encodeKey("ctrl+shift+?"), "\(id) \(name)")
+            XCTAssertNotEqual(vt.encodeKey(name)?.last, UInt8(ascii: "u"), "\(id) \(name)")
+        }
+    }
+
+    /// Ukrainian gives ⌃⌥ and a key its Latin letter, not a control code.
+    func testControlOptionOnUkrainianIsTheLatinLetter() throws {
+        let legacy = try terminal()
+        for id in ["Ukrainian", "Ukrainian-PC"] {
+            let layout = try keyboardLayout(id)
+            for (keyCode, letter) in [(8, "c"), (2, "d"), (6, "z")] as [(UInt16, String)] {
+                let event = try event(keyCode, [.control, .option], in: layout)
+                XCTAssertEqual(event.characters, letter)
+                let name = TerminalKeyInput.name(for: event, layout: { layout })
+                XCTAssertEqual(name, "ctrl+alt+" + letter, id)
+                XCTAssertEqual(legacy.encodeKey(try XCTUnwrap(name)), Data([0x1b, letter.utf8.first! & 0x1f]), id)
+                XCTAssertEqual(TerminalKeyInput.name(for: try self.event(keyCode, [.control, .option, .shift], in: layout), layout: { layout }),
+                               "ctrl+alt+shift+" + letter, id)
+            }
+        }
+    }
+
+    /// `ctrl+shift+comma` is the key that types a comma without Shift in the layout in use, whatever text macOS gives the
+    /// press (#581), and comes before a `ctrl+comma` recorded the old way.
+    func testABindingWithShiftNamesTheKeyOfTheLayout() throws {
+        func action(_ match: HerdrShortcutMap.Match) -> String? { if case .action(let name) = match { name } else { nil } }
+        func map(_ keys: String) -> HerdrShortcutMap { HerdrShortcutMap(document: HerdrConfigDocument(text: "[keys]\n" + keys)) }
+        for id in ["US", "Spanish-ISO", "LatinAmerican", "German", "Italian-Pro"] {
+            let layout = try keyboardLayout(id)
+            func press(_ symbol: String, _ keys: String) throws -> String? {
+                let code = try XCTUnwrap((UInt16(0)...50).first { TerminalKeyboardLayout.translate($0, modifiers: 0, in: layout).text == symbol }, id)
+                return action(map(keys).match(try event(code, [.control, .shift], in: layout), prefixPending: false, layout: { layout }))
+            }
+            let names = [",": "comma", ".": "period", "-": "minus"]
+            for (symbol, name) in names {
+                XCTAssertEqual(try press(symbol, "zoom = \"ctrl+shift+\(name)\"\nhelp = \"ctrl+\(name)\"\n"), "zoom", "\(id) \(symbol)")
+                // No other key of the layout runs it.
+                for (other, _) in names where other != symbol {
+                    XCTAssertNil(try press(other, "zoom = \"ctrl+shift+\(name)\"\n"), "\(id) \(other) for \(symbol)")
+                }
+                XCTAssertNil(try press(symbol, "zoom = \"ctrl+shift+slash\"\n"), "\(id) \(symbol) for /")
+            }
+        }
+        let us = try keyboardLayout("US"), tabs = map("switch_tab = \"ctrl+shift+1..9\"\n")
+        for (number, code) in zip(1...9, [18, 19, 20, 21, 23, 22, 26, 28, 25] as [UInt16]) {
+            XCTAssertEqual(action(tabs.match(try event(code, [.control, .shift], in: us), prefixPending: false, layout: { us })), "switch_tab_\(number)")
+        }
+    }
+
+    /// wooloo's shortcuts take the same key as the programs: ⌃И on Russian and ⌃Β on Greek are the ⌃B prefix, and the key
+    /// after it is the Latin letter too.
+    func testShortcutsAreTheirLatinLettersOnALayoutWithoutThem() throws {
+        func action(_ match: HerdrShortcutMap.Match) -> String? { if case .action(let name) = match { name } else { nil } }
+        func isPrefix(_ match: HerdrShortcutMap.Match) -> Bool { if case .prefix = match { true } else { false } }
+        func map(_ keys: String) -> HerdrShortcutMap { HerdrShortcutMap(document: HerdrConfigDocument(text: "[keys]\n" + keys)) }
+        let bindings = map("prefix = \"ctrl+b\"\nzoom = \"ctrl+g\"\nsettings = \"prefix+shift+v\"\n")
+        for id in ["Russian", "Greek", "Ukrainian", "Hebrew", "Arabic", "ArabicPC", "Arabic-AZERTY", "US"] {
+            let layout = try keyboardLayout(id)
+            func match(_ keyCode: UInt16, _ flags: NSEvent.ModifierFlags, in map: HerdrShortcutMap, pending: Bool = false) throws -> HerdrShortcutMap.Match {
+                map.match(try event(keyCode, flags, in: layout), prefixPending: pending, layout: { layout })
+            }
+            XCTAssertTrue(isPrefix(try match(11, .control, in: bindings)), id)
+            XCTAssertTrue(isPrefix(try match(11, [.control, .command], in: map(""))), "\(id): wooloo's own ⌃⌘B")
+            XCTAssertEqual(action(try match(5, .control, in: bindings)), "zoom", id)
+            XCTAssertEqual(action(try match(11, [], in: map("zoom = \"prefix+b\"\n"), pending: true)), "zoom", id)
+            XCTAssertEqual(action(try match(9, [], in: bindings, pending: true)), "split_vertical", "\(id): prefix+v, a default")
+            if id == "Russian" || id == "Greek" {
+                XCTAssertEqual(action(try match(9, .shift, in: bindings, pending: true)), "settings", id)
+            }
+            guard case .pass = try match(9, [], in: bindings) else { return XCTFail("\(id): V on its own is typed") }
+            guard case .pass = try match(8, .control, in: bindings) else { return XCTFail("\(id): ⌃C is not bound") }
+        }
+        // What was recorded as the letter typed still answers, and comes first after the prefix.
+        let russian = try keyboardLayout("Russian")
+        let old = map("prefix = \"ctrl+и\"\nzoom = \"ctrl+п\"\nhelp = \"prefix+м\"\n")
+        XCTAssertTrue(isPrefix(old.match(try event(11, .control, in: russian), prefixPending: false, layout: { russian })))
+        XCTAssertEqual(action(old.match(try event(5, .control, in: russian), prefixPending: false, layout: { russian })), "zoom")
+        XCTAssertEqual(action(old.match(try event(9, [], in: russian), prefixPending: true, layout: { russian })), "help")
+        var recording = HerdrShortcutRecording(action: "zoom", prefix: "ctrl+b")
+        XCTAssertEqual(recording.take(try event(5, .control, in: russian)), .recorded("ctrl+g"))
+        XCTAssertEqual(recording.take(try event(11, .control, in: russian)), .prefixed)
+    }
+
     /// An input method can type another script over a Latin layout: the letter decides.
     func testControlOnALetterOfAnotherScriptDoesNotNeedItsLayout() throws {
         let russian = try event(8, .control, in: try keyboardLayout("Russian")), us = try keyboardLayout("US")
@@ -544,6 +640,7 @@ final class CoreTerminalInputTests: XCTestCase {
     private func event(_ keyCode: UInt16, _ flags: NSEvent.ModifierFlags, in layout: Data) throws -> NSEvent {
         let shift = flags.contains(.shift) ? shiftKey : 0
         let held = shift | (flags.contains(.control) ? controlKey : 0) | (flags.contains(.option) ? optionKey : 0)
+            | (flags.contains(.command) ? cmdKey : 0)
         let ignoring = TerminalKeyboardLayout.translate(keyCode, modifiers: shift, in: layout, deadKeys: false).text
         var characters = TerminalKeyboardLayout.translate(keyCode, modifiers: held, in: layout).text
         if flags.contains([.control, .shift]), let control = ["@": "\0", "^": "\u{1e}"][ignoring] { characters = control }
@@ -784,7 +881,7 @@ final class CoreTerminalInputTests: XCTestCase {
     }
 
     /// The same against a plain search of each row's text, with what moves rows (regions, inserted and deleted lines, both
-    /// scrolls, `CSI 22 J`, resizes) and queries with spaces. Narrow characters only: `text` gives a wide one that did not
+    /// scrolls, `CSI 22 J`, resizes), what inserts, deletes and erases cells, and queries with spaces. Narrow characters only: `text` gives a wide one that did not
     /// fit at the end of its row to both rows.
     func testTheSearchFindsWhatAPlainSearchFinds() throws {
         var random = SplitMix64(seed: 585)
@@ -800,7 +897,9 @@ final class CoreTerminalInputTests: XCTestCase {
             for _ in 0..<25 {
                 let row = 1 + random.next(vt.rows), count = 1 + random.next(3)
                 let moves = ["\u{1b}[\(row);\(min(vt.rows, row + count))r", "\u{1b}[r", "\u{1b}[\(row);1H\u{1b}[\(count)L",
-                             "\u{1b}[\(row);1H\u{1b}[\(count)M", "\u{1b}[\(count)S", "\u{1b}[\(count)T", "\u{1b}[H\u{1b}M", "\u{1b}[22J"]
+                             "\u{1b}[\(row);1H\u{1b}[\(count)M", "\u{1b}[\(count)S", "\u{1b}[\(count)T", "\u{1b}[H\u{1b}M", "\u{1b}[22J",
+                             "\u{1b}[\(row);1H\u{1b}[\(count)@", "\u{1b}[\(row);1H\u{1b}[\(count)P", "\u{1b}[\(row);1H\u{1b}[\(count)X",
+                             "\u{1b}[\(row);99H\u{1b}[1K"]
                 switch random.next(16) {
                 case 0: vt.write(Data(["\u{1b}[?1049h", "\u{1b}[?1049l", "\u{1b}[2J\u{1b}[H", "\u{1b}[3J"][random.next(4)].utf8))
                 case 1: vt.scroll(by: random.next(30) - 15)
@@ -890,6 +989,31 @@ final class CoreTerminalInputTests: XCTestCase {
                 while !vt.continueFind() {}
                 XCTAssertEqual(vt.searchStatus()?.total, total, "\(cells) cells a step, from the history")
             }
+        }
+    }
+
+    /// The match can end in the blanks of the last row before the screen, which are there once text comes after them.
+    func testASearchThatEndsInASpaceSeesTheTextThatComesLater() throws {
+        for (later, total) in [("zz", 1), ("", 0)] {
+            let vt = try VTTerminal(cols: 5, rows: 2, scrollbackBytes: 1 << 20)
+            vt.write(Data(("aaaae x" + String(repeating: " ", count: 13)).utf8))
+            XCTAssertTrue(vt.beginFind("e x "))
+            while !vt.continueFind() {}
+            XCTAssertEqual(vt.searchStatus()?.total, 0)
+            vt.write(Data((later + "\r\nend").utf8))
+            while !vt.continueFind() {}
+            XCTAssertEqual(vt.searchStatus()?.total, total, later)
+        }
+    }
+
+    /// `CSI 1 K` at the end of a row leaves it blank but still wrapped: its cells are spaces before the text of the next.
+    func testTheBlankCellsOfAWrappedRowAreSpaces() throws {
+        let vt = try VTTerminal(cols: 10, rows: 5)
+        vt.write(Data(("-" + String(repeating: "ae", count: 9) + "\u{1b}[1;10H\u{1b}[1K").utf8))
+        for (needle, total) in [("e", 5), (" e", 1), (String(repeating: " ", count: 10) + "ea", 1), (String(repeating: " ", count: 11) + "e", 0)] {
+            XCTAssertTrue(vt.beginFind(needle))
+            while !vt.continueFind() {}
+            XCTAssertEqual(vt.searchStatus()?.total, total, needle)
         }
     }
 
