@@ -18,8 +18,8 @@ final class CrewIgnoreRulesTests: XCTestCase {
     static func git(at repo: String) -> CrewIgnoreGit {
         @Sendable func run(_ arguments: [String], input: Data?, accepting: Set<Int32>) throws -> Data {
             let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            process.arguments = ["git", "-C", repo] + arguments
+            process.executableURL = URL(fileURLWithPath: WorkspaceGitSandbox.git)
+            process.arguments = ["-C", repo] + arguments
             var environment = ProcessInfo.processInfo.environment
             environment["GIT_CONFIG_GLOBAL"] = "/dev/null"
             environment["GIT_CONFIG_NOSYSTEM"] = "1"
@@ -28,11 +28,7 @@ final class CrewIgnoreRulesTests: XCTestCase {
             process.standardOutput = output
             process.standardError = errors
             process.standardInput = source
-            try process.run()
-            if let input { try source.fileHandleForWriting.write(contentsOf: input) }
-            try source.fileHandleForWriting.close()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
+            let data = try process.runAndWait(writing: input ?? Data())
             guard accepting.contains(process.terminationStatus) else {
                 throw WorkspaceFileError.message(String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
             }
@@ -47,14 +43,12 @@ final class CrewIgnoreRulesTests: XCTestCase {
     static func plainGit(at repo: String) -> CrewWorktreeBase.Git {
         { arguments in
             let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            process.arguments = ["git", "-C", repo] + arguments
+            process.executableURL = URL(fileURLWithPath: WorkspaceGitSandbox.git)
+            process.arguments = ["-C", repo] + arguments
             let output = Pipe()
             process.standardOutput = output
             process.standardError = Pipe()
-            try process.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
+            let data = try process.runAndWait()
             guard process.terminationStatus == 0 else { throw WorkspaceFileError.message("git \(arguments) failed") }
             let text = String(decoding: data, as: UTF8.self)
             return text.hasSuffix("\n") ? String(text.dropLast()) : text

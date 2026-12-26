@@ -146,8 +146,7 @@ final class EditorWorktreeTests: XCTestCase {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", "cd \"$1\" && git worktree add -q .worktrees/w -b w", "sh", sandbox.path("r")]
-        try process.run()
-        process.waitUntilExit()
+        try process.runAndWait()
         XCTAssertEqual(process.terminationStatus, 0)
         try sandbox.write(["docs/c.md": "# c\n"], in: "r/.worktrees/w")
         XCTAssertEqual(resolve(".worktrees/w/docs/c.md", in: space), .init(root: sandbox.path("r/.worktrees/w"), path: "docs/c.md"))

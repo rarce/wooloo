@@ -116,8 +116,8 @@ final class CrewLauncherTests: XCTestCase {
     @discardableResult
     static func git(_ directory: String, _ arguments: [String]) throws -> String {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["git", "-C", directory] + arguments
+        process.executableURL = URL(fileURLWithPath: WorkspaceGitSandbox.git)
+        process.arguments = ["-C", directory] + arguments
         var environment = ProcessInfo.processInfo.environment
         environment["GIT_CONFIG_GLOBAL"] = "/dev/null"
         environment["GIT_CONFIG_NOSYSTEM"] = "1"
@@ -128,10 +128,8 @@ final class CrewLauncherTests: XCTestCase {
         process.standardOutput = out
         process.standardError = err
         process.standardInput = FileHandle.nullDevice
-        try process.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
+        let data = try process.runAndWait()
         let problem = err.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
         let text = String(decoding: data, as: UTF8.self)
         guard process.terminationStatus == 0 else {
             throw CrewBoardReader.Failure("git \(arguments.joined(separator: " ")) failed: \(String(decoding: problem, as: UTF8.self))")
@@ -1485,8 +1483,10 @@ final class CrewLauncherTests: XCTestCase {
         XCTAssertEqual(CrewConversationNames.contents(path: path).prompts, [.init(conversation: id, digest: "fedcba9876543210")])
         XCTAssertThrowsError(try CrewConversationNames.recordPrompt(commonDirectory: h.common, conversation: id, digest: "nope"))
         XCTAssertThrowsError(try CrewConversationNames.recordPrompt(commonDirectory: h.common, conversation: "x; rm", digest: "0123456789abcdef"))
+        // Asked for once: each time is a run of git.
+        let common = h.common
         for index in 0..<(CrewConversationNames.keep + 3) {
-            try CrewConversationNames.recordPrompt(commonDirectory: h.common, conversation: String(format: "c%04d", index),
+            try CrewConversationNames.recordPrompt(commonDirectory: common, conversation: String(format: "c%04d", index),
                                                    digest: "0123456789abcdef")
         }
         let kept = CrewConversationNames.contents(path: path).prompts
