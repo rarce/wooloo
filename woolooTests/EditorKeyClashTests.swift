@@ -217,6 +217,38 @@ final class FindMenuKeyTests: XCTestCase {
         }
     }
 
+    /// The File menu saves (#585): ⌘S is Save's alone there, and a sheet over the window takes both items out.
+    func testTheFileMenuOffersSaveWhileItApplies() async throws {
+        func shown(_ make: (inout WoolooCommandAvailability) -> Void) async throws -> [String: Bool] {
+            var availability = WoolooCommandAvailability(isConnected: true)
+            make(&availability)
+            TestHostCommands.shared.context = WoolooCommandContext(
+                availability: availability, showsSidebar: true, showsFilesSidebar: true, perform: { _ in })
+            try await Task.sleep(nanoseconds: 300_000_000)
+            refresh()
+            let menu = try XCTUnwrap(NSApp.mainMenu)
+            let file = try XCTUnwrap(menu.items.first { $0.title == "File" }?.submenu)
+            let holders = items(in: menu).filter { $0.keyEquivalent == "s" && $0.keyEquivalentModifierMask == .command }
+            XCTAssertEqual(holders.count, 1)
+            XCTAssertTrue(holders[0].title.hasPrefix("Save"))
+            return Dictionary(uniqueKeysWithValues: items(in: file).filter { $0.title.hasPrefix("Save") }.map { ($0.title, $0.isEnabled) })
+        }
+        let nothing = try await shown { _ in }
+        XCTAssertEqual(nothing, ["Save": false, "Save As…": false])
+        let edited = try await shown { $0.hasFileDocument = true; $0.canSaveDocument = true }
+        XCTAssertEqual(edited, ["Save": true, "Save As…": false])
+        func untitled(_ availability: inout WoolooCommandAvailability) {
+            availability.hasFileDocument = true
+            availability.canSaveDocument = true
+            availability.hasUntitledDocument = true
+            availability.titles["editor_save"] = "Save…"
+        }
+        let new = try await shown(untitled)
+        XCTAssertEqual(new, ["Save…": true, "Save As…": true])
+        let covered = try await shown { untitled(&$0); $0.hasSheet = true }
+        XCTAssertEqual(covered, ["Save…": false, "Save As…": false])
+    }
+
     private func pressCommandF() throws -> Bool {
         let key = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_F), keyDown: true))
         key.flags = .maskCommand

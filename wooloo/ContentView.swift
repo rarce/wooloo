@@ -335,6 +335,7 @@ private struct DestinationContentView: View {
             if !destinations.canAccessActiveDestination { window.showsSettings = false }
         }
         .onReceive(Self.diskChanges) { checkDisk(after: $0) }
+        .onReceive(Self.sheetChanges) { window.sheetChanged($0, in: destinations.nativeWindow) }
         // The poll skips a hidden window; one shown again is checked at once, as on activation.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { notification in
             guard let shown = notification.object as? NSWindow, shown === destinations.nativeWindow,
@@ -1841,6 +1842,10 @@ private struct DestinationContentView: View {
     private static let diskChanges = NotificationCenter.default.publisher(for: WorkspaceFiles.repositoryDidChange)
         .merge(with: NotificationCenter.default.publisher(for: WorkspaceFiles.filesDidChange))
         .receive(on: DispatchQueue.main)
+
+    /// Sheets coming and going, in any window; whatever view of this one presents them.
+    private static let sheetChanges = NotificationCenter.default.publisher(for: NSWindow.willBeginSheetNotification)
+        .merge(with: NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification))
 
     /// Open files may have changed on disk: at one location, or anywhere without one.
     private func checkDisk(after notification: Notification) {

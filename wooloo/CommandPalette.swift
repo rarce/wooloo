@@ -46,8 +46,13 @@ struct WoolooCommandAvailability: Equatable {
     var hasFocusedDocument = false
     /// The selected Space is a local herdr-core Space with a folder, which Crew works on.
     var hasCrew = false
-    /// A sheet of the window other than the help is shown (Settings, Connections): SwiftUI shows one at a time.
-    var hasOtherSheet = false
+    /// The file in the main panel has something to save now, and is not being loaded or saved.
+    var canSaveDocument = false
+    /// That file is untitled: saving it asks where.
+    var hasUntitledDocument = false
+    /// A sheet or an alert covers the window. Its commands act on what is behind it, so only `worksOverSheet` applies;
+    /// the sheet's own keys, buttons and text editing never come through here.
+    var hasSheet = false
 }
 
 /// Actions of the open file's editor that the command palette offers. The document view runs
@@ -55,6 +60,8 @@ struct WoolooCommandAvailability: Equatable {
 /// it, whose shortcuts they share (⌘D also splits a pane).
 enum EditorCommand: String, CaseIterable {
     case save = "editor_save"
+    /// Save, for a file that has no path yet; the File menu lists both. No shortcut: ⌘S asks where too.
+    case saveAs = "editor_save_as"
     case find = "editor_find"
     case findAndReplace = "editor_find_replace"
     case findNext = "editor_find_next"
@@ -89,6 +96,7 @@ enum EditorCommand: String, CaseIterable {
     var title: String {
         switch self {
         case .save: return "Save"
+        case .saveAs: return "Save As…"
         case .find: return "Find…"
         case .findAndReplace: return "Find and Replace…"
         case .findNext: return "Find Next"
@@ -133,7 +141,7 @@ enum EditorCommand: String, CaseIterable {
         case .redoSelection: return KeyboardShortcut("u", modifiers: [.command, .shift])
         case .showChange: return KeyboardShortcut("p", modifiers: [.command, .option])
         case .revertChange: return KeyboardShortcut(.delete, modifiers: [.control, .command])
-        case .reviewFile, .reviewChange: return nil
+        case .saveAs, .reviewFile, .reviewChange: return nil
         case .goBack: return KeyboardShortcut("-", modifiers: .control)
         case .goForward: return KeyboardShortcut("-", modifiers: [.control, .shift])
         case .toggleOutline, .toggleBlame: return nil
@@ -166,8 +174,17 @@ enum EditorCommand: String, CaseIterable {
 
     var needsSource: Bool {
         switch self {
-        case .save, .find, .findAndReplace, .findNext, .findPrevious, .reviewFile: return false
+        case .save, .saveAs, .find, .findAndReplace, .findNext, .findPrevious, .reviewFile: return false
         default: return true
+        }
+    }
+
+    /// What the command needs of the open file.
+    var requirement: WoolooCommandItem.Requirement {
+        switch self {
+        case .save: return .savable
+        case .saveAs: return .untitled
+        default: return needsSource ? .source : isFind ? .findable : .fileDocument
         }
     }
 }
@@ -313,6 +330,10 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case fileDocument
         /// A file open in the main panel, or a diff (Find).
         case findable
+        /// An open file with something to save.
+        case savable
+        /// An open file that was never saved, so it has no path.
+        case untitled
         /// A file's source shown in the editor.
         case source
         /// The focused explorer tree, with a selection the command applies to.
@@ -327,8 +348,6 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case waitingAgent
         /// An agent in this connection finished and has not been seen.
         case finishedAgent
-        /// No other sheet of the window is shown (the editor help opens only then, so its flag is never left set behind another).
-        case noSheet
         /// The selected Space can shift one place up or down.
         case canMoveSpaceUp, canMoveSpaceDown
         /// The selected Space has a crew to manage, show or bring up.
@@ -347,6 +366,11 @@ struct WoolooCommandItem: Identifiable, Equatable {
         // Bring Crew Up starts a crew, which files its tabs; Manage Crew and Crew Board only open sheets.
         "bring_crew_up"
     ]
+
+    /// What still applies while a sheet covers the window (#585). Everything else acts on the window's content or opens
+    /// something over it: the update check has its own window, and line wrapping is a setting of the app that the diff
+    /// in Compare with Disk, a sheet, follows too.
+    static let worksOverSheet: Set<String> = ["check_for_updates", "toggle_wrap_lines"]
 
     let action: String
     let category: String
@@ -374,6 +398,7 @@ struct WoolooCommandItem: Identifiable, Equatable {
     }
 
     func isAvailable(_ availability: WoolooCommandAvailability) -> Bool {
+        if availability.hasSheet, !Self.worksOverSheet.contains(action) { return false }
         if availability.hasReadOnlyDocument,
            action == EditorCommand.save.rawValue || action == EditorCommand.findAndReplace.rawValue { return false }
         if availability.layoutLocked, Self.changesLayout.contains(action) { return false }
@@ -389,10 +414,11 @@ struct WoolooCommandItem: Identifiable, Equatable {
         case .files: return availability.hasFiles
         case .fileDocument: return availability.hasFileDocument
         case .findable: return availability.hasFileDocument || availability.hasDiffDocument
+        case .savable: return availability.hasFileDocument && availability.canSaveDocument
+        case .untitled: return availability.hasFileDocument && availability.canSaveDocument && availability.hasUntitledDocument
         case .source: return availability.hasFileDocument && availability.showsSource
         case .explorer: return availability.explorerActions.contains(action)
         case .tabs(let count): return availability.isConnected && availability.hasSpace && availability.tabCount >= count
-        case .noSheet: return !availability.hasOtherSheet
         case .updates: return availability.canCheckForUpdates
         case .terminalFind: return availability.isConnected && availability.findsInTerminal
         case .waitingAgent: return availability.isConnected && availability.hasWaitingAgent
@@ -441,7 +467,7 @@ struct WoolooCommandItem: Identifiable, Equatable {
 
     /// Every command: the menu bar's in menu order, then the editor's and the explorer's.
     static let all: [Self] = appCommands + EditorCommand.allCases.map {
-        Self($0.rawValue, "Editor", $0.title, $0.shortcut, requires: $0.needsSource ? .source : $0.isFind ? .findable : .fileDocument)
+        Self($0.rawValue, "Editor", $0.title, $0.shortcut, requires: $0.requirement)
     } + ExplorerFileCommand.paletteCommands.map {
         Self($0.paletteAction, "Explorer", $0.paletteTitle, $0.shortcut, requires: .explorer)
     } + ReviewCommand.allCases.map {
@@ -457,7 +483,7 @@ struct WoolooCommandItem: Identifiable, Equatable {
         .init("setup_herdr", "Herdr", "Set Up Local Herdr…"),
         .init("remote_access", "Herdr", "Remote Access…"),
         .init("help", "Help", "Keyboard Shortcuts"),
-        .init("editor_help", "Help", EditorHelp.title, requires: .noSheet),
+        .init("editor_help", "Help", EditorHelp.title),
         .init("command_palette", "View", "Command Palette…", KeyboardShortcut("p", modifiers: [.command, .shift])),
         .init("quick_open", "File", "Go to File…", KeyboardShortcut("p", modifiers: .command), requires: .files),
         .init("go_to_symbol", "File", "Go to Symbol in File…", KeyboardShortcut("o", modifiers: [.command, .shift]),
