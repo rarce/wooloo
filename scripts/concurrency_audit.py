@@ -4,6 +4,18 @@
 CI must start without cached app build products so each migrated source is compiled.
 This checks that precondition and the completed test marker rather than treating an
 empty or incremental-build log as evidence of concurrency validation.
+
+xcodebuild names the compiled sources in one of two forms. Per file, each one has a record of its own:
+
+    SwiftCompile normal arm64 /…/A.swift (in target …)
+
+A whole-module compile has a single record, which names every source twice, then its other inputs and outputs:
+
+    SwiftCompile normal arm64 Compiling\\ A.swift,\\ B.swift /…/A.swift /…/B.swift … (in target …)
+
+Both are evidence only in the app's target, for an architecture whose compile command, also in the log, has the
+strict setting. A form this does not recognize is no evidence, so its files are reported as not compiled. Neither
+is a command's @….SwiftFileList: it says what the module holds, not that anything was compiled.
 """
 import argparse
 from collections import Counter
@@ -28,11 +40,60 @@ MIGRATED = frozenset({
     "wooloo/CoreTerminalPresentation.swift",
 })
 DIAGNOSTIC = re.compile(r"^(.+?):(\d+)(?::(\d+))?: (warning|error): (.+)$")
-COMPILE = re.compile(r"^SwiftCompile\s+\S+\s+\S+\s+(.+?)(?: \(in target .+\))?$")
+# Another target can compile the same file, as wooloo-crew does with CoreProtocol.swift, with other settings.
+APP = " (in target 'wooloo' from project 'wooloo')"
+COMMAND = re.compile(r"^SwiftDriver(?:\\ Compilation(?:\\ Requirements)?)? wooloo normal (\S+) ")
+
+
+def words(line):
+    """The words of a line in which xcodebuild escaped the spaces within one."""
+    return [re.sub(r"\\(.)", r"\1", word) for word in re.findall(r"(?:\\.|[^\s\\])+", line)]
+
+
+def is_strict(command):
+    """Whether a swiftc command checks concurrency completely and reports what it finds."""
+    # Xcode 26 writes the setting as an upcoming feature; the compiler also has a flag of its own.
+    settings = [f"{before} {word}" if "StrictConcurrency" in word else word
+                for before, word in zip(["", *command], command) if re.search("StrictConcurrency|-strict-concurrency", word)]
+    complete = {"-enable-upcoming-feature StrictConcurrency", "-strict-concurrency=complete"}
+    return bool(settings) and set(settings) <= complete and "-suppress-warnings" not in command
+
+
+def app_compilation(lines):
+    """The app's compile commands and SwiftCompile records, as words, by architecture."""
+    commands, records = {}, {}
+    arch = None
+    for line in lines:
+        if line.endswith(APP):
+            command = COMMAND.match(line)
+            arch = command and command[1]
+            record = words(line.removesuffix(APP))
+            if arch:
+                commands.setdefault(arch, [])
+            elif record[:2] == ["SwiftCompile", "normal"] and len(record) > 3:
+                records.setdefault(record[2], []).append(record[3:])
+        elif not line.strip():
+            arch = None
+        elif arch and line.startswith("    builtin-S"):
+            commands[arch].append(words(line))
+    return commands, records
+
+
+def record_sources(record, whole_module):
+    """The sources a SwiftCompile record names, or none if it is not in a known form."""
+    if len(record) == 1:
+        return record
+    # Per file, this form announces a batch, and each of its files has a record of its own.
+    if not whole_module or not record[0].startswith("Compiling "):
+        return []
+    names = record[0].removeprefix("Compiling ").split(", ")
+    sources, others = record[1:len(names) + 1], record[len(names) + 1:]
+    known = [Path(source).name for source in sources] == names and not any(other.endswith(".swift") for other in others)
+    return sources if known else []
 
 
 def relative_source(raw, root):
-    path = Path(raw.replace("\\ ", " "))
+    path = Path(raw)
     if not path.is_absolute():
         path = root / path
     try:
@@ -44,30 +105,37 @@ def relative_source(raw, root):
 def audit(text, root):
     root = Path(root).resolve()
     diagnostics = set()
-    compiled = set()
-    for line in text.splitlines():
+    lines = text.splitlines()
+    for line in lines:
         match = DIAGNOSTIC.match(line)
         if match:
             raw, row, column, severity, message = match.groups()
             path = relative_source(raw, root)
             if path is not None:
                 diagnostics.add((path, int(row), int(column or 0), severity, message))
-        match = COMPILE.match(line)
-        if match:
-            path = relative_source(match[1], root)
-            if path is not None:
-                compiled.add(path)
     failures = []
     if not text.strip():
         failures.append("The compiler log is empty; no concurrency validation was performed.")
-    if "** TEST SUCCEEDED **" not in text.splitlines():
+    if "** TEST SUCCEEDED **" not in lines:
         failures.append("The compiler log has no completed successful test run.")
     if not re.search(r"^\s*SWIFT_STRICT_CONCURRENCY\s*=\s*complete\s*$", text, re.MULTILINE):
         failures.append("The compiler log does not confirm SWIFT_STRICT_CONCURRENCY=complete.")
-    missing = sorted(MIGRATED - compiled)
-    if missing:
-        failures.append("No compilation evidence for: " + ", ".join(missing)
-                        + ". Run CI without cached app build products.")
+    commands, records = app_compilation(lines)
+    if not commands:
+        failures.append("The compiler log has no compile command for the app."
+                        " Run CI without cached app build products.")
+    # Every architecture that was built needs its own evidence: conditional code differs between them.
+    for arch in sorted(commands.keys() | records.keys()):
+        found = commands.get(arch, [])
+        if not found or not all(is_strict(command) for command in found):
+            failures.append(f"The app's {arch} compile commands do not all check concurrency completely.")
+        whole_module = bool(found) and all("-whole-module-optimization" in command for command in found)
+        compiled = {relative_source(source, root) for record in records.get(arch, [])
+                    for source in record_sources(record, whole_module)}
+        missing = sorted(MIGRATED - compiled)
+        if missing:
+            failures.append(f"No {arch} compilation evidence for: " + ", ".join(missing)
+                            + ". Run CI without cached app build products.")
     guarded = sorted(item for item in diagnostics if item[0] in MIGRATED)
     if guarded:
         failures.append(f"Migrated files have {len(guarded)} compiler warning(s)/error(s).")

@@ -37,8 +37,8 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 scripts/ci_policy.py changes
 
-  # Two jobs so that each compile mode is checked. The strict one spends its time compiling, so the plain one runs
-  # most of the tests: scripts/ci-quick-tests.txt says which are slow and which classes the strict job takes.
+  # Two jobs so that both settings are checked, each compiling whole modules to save time. The plain one runs most
+  # of the tests: scripts/ci-quick-tests.txt says which are slow and which classes the strict job takes.
   plain:
     name: macOS plain build and quick tests
     needs: changes

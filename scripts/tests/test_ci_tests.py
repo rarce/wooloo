@@ -125,6 +125,23 @@ class ScriptTests(unittest.TestCase):
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, expected, result.stderr)
 
+    def test_the_settings_of_each_job(self):
+        whole, strict = {"SWIFT_COMPILATION_MODE=wholemodule", "SWIFT_OPTIMIZATION_LEVEL=-Onone"}, {"SWIFT_STRICT_CONCURRENCY=complete"}
+        # The plain job must not check concurrency strictly (#476), and what a release rests on compiles per file.
+        for job, expected in (("plain", whole), ("strict", whole | strict), ("full", strict)):
+            with self.subTest(job=job), tempfile.TemporaryDirectory() as directory:
+                (Path(directory) / "scripts").symlink_to(ROOT / "scripts")
+                fake = Path(directory) / "bin/xcodebuild"
+                fake.parent.mkdir()
+                fake.write_text("#!/bin/bash\nprintf 'argument %s\\n' \"$@\"\necho \"Test case 'A.testOne()' passed\"\n")
+                fake.chmod(0o755)
+                result = subprocess.run(["bash", "scripts/ci-xcodebuild-test.sh", job], cwd=directory, timeout=60,
+                                        env=dict(os.environ, PATH=f"{fake.parent}:{os.environ['PATH']}"),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual({line.split(" ", 1)[1] for line in result.stdout.splitlines()
+                                  if line.startswith("argument SWIFT_")}, expected)
+
     def test_an_unreadable_log_leaves_the_list_alone(self):
         before = tests.LIST.read_bytes()
         with contextlib.redirect_stderr(io.StringIO()):
