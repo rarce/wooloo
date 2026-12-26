@@ -784,7 +784,7 @@ final class CoreTerminalInputTests: XCTestCase {
     }
 
     /// The same against a plain search of each row's text, with what moves rows (regions, inserted and deleted lines, both
-    /// scrolls, `CSI 22 J`, resizes) and queries with spaces. Narrow characters only: `text` gives a wide one that did not
+    /// scrolls, `CSI 22 J`, resizes), what inserts, deletes and erases cells, and queries with spaces. Narrow characters only: `text` gives a wide one that did not
     /// fit at the end of its row to both rows.
     func testTheSearchFindsWhatAPlainSearchFinds() throws {
         var random = SplitMix64(seed: 585)
@@ -800,7 +800,9 @@ final class CoreTerminalInputTests: XCTestCase {
             for _ in 0..<25 {
                 let row = 1 + random.next(vt.rows), count = 1 + random.next(3)
                 let moves = ["\u{1b}[\(row);\(min(vt.rows, row + count))r", "\u{1b}[r", "\u{1b}[\(row);1H\u{1b}[\(count)L",
-                             "\u{1b}[\(row);1H\u{1b}[\(count)M", "\u{1b}[\(count)S", "\u{1b}[\(count)T", "\u{1b}[H\u{1b}M", "\u{1b}[22J"]
+                             "\u{1b}[\(row);1H\u{1b}[\(count)M", "\u{1b}[\(count)S", "\u{1b}[\(count)T", "\u{1b}[H\u{1b}M", "\u{1b}[22J",
+                             "\u{1b}[\(row);1H\u{1b}[\(count)@", "\u{1b}[\(row);1H\u{1b}[\(count)P", "\u{1b}[\(row);1H\u{1b}[\(count)X",
+                             "\u{1b}[\(row);99H\u{1b}[1K"]
                 switch random.next(16) {
                 case 0: vt.write(Data(["\u{1b}[?1049h", "\u{1b}[?1049l", "\u{1b}[2J\u{1b}[H", "\u{1b}[3J"][random.next(4)].utf8))
                 case 1: vt.scroll(by: random.next(30) - 15)
@@ -890,6 +892,31 @@ final class CoreTerminalInputTests: XCTestCase {
                 while !vt.continueFind() {}
                 XCTAssertEqual(vt.searchStatus()?.total, total, "\(cells) cells a step, from the history")
             }
+        }
+    }
+
+    /// The match can end in the blanks of the last row before the screen, which are there once text comes after them.
+    func testASearchThatEndsInASpaceSeesTheTextThatComesLater() throws {
+        for (later, total) in [("zz", 1), ("", 0)] {
+            let vt = try VTTerminal(cols: 5, rows: 2, scrollbackBytes: 1 << 20)
+            vt.write(Data(("aaaae x" + String(repeating: " ", count: 13)).utf8))
+            XCTAssertTrue(vt.beginFind("e x "))
+            while !vt.continueFind() {}
+            XCTAssertEqual(vt.searchStatus()?.total, 0)
+            vt.write(Data((later + "\r\nend").utf8))
+            while !vt.continueFind() {}
+            XCTAssertEqual(vt.searchStatus()?.total, total, later)
+        }
+    }
+
+    /// `CSI 1 K` at the end of a row leaves it blank but still wrapped: its cells are spaces before the text of the next.
+    func testTheBlankCellsOfAWrappedRowAreSpaces() throws {
+        let vt = try VTTerminal(cols: 10, rows: 5)
+        vt.write(Data(("-" + String(repeating: "ae", count: 9) + "\u{1b}[1;10H\u{1b}[1K").utf8))
+        for (needle, total) in [("e", 5), (" e", 1), (String(repeating: " ", count: 10) + "ea", 1), (String(repeating: " ", count: 11) + "e", 0)] {
+            XCTAssertTrue(vt.beginFind(needle))
+            while !vt.continueFind() {}
+            XCTAssertEqual(vt.searchStatus()?.total, total, needle)
         }
     }
 
