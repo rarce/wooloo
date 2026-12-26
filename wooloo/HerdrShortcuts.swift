@@ -311,16 +311,26 @@ private struct HerdrKeyChord: Hashable {
         }
         var candidates = [Self(key: base, modifiers: modifiers)]
         // macOS keeps Shift in charactersIgnoringModifiers, so "?" is both: a "?" binding must match it.
-        // Under Control the event's text can be a control code (^_ for ⌃⇧-, ^C for ⌃⇧C) or empty, by the layout: neither
-        // names the key, so the symbol is the one above (#581).
+        // Under Control the event's text does not name the key: it is a control code (^_ for ⌃⇧-), nothing, or the
+        // symbol without Shift ("," for ⌃⇧, on a US keyboard), so the symbol is the one above (#581).
         let text = event.characters?.lowercased() ?? ""
-        let shifted = text.unicodeScalars.allSatisfy(CharacterSet.controlCharacters.contains) ? base : text
+        let shifted = flags.contains(.control) || text.isEmpty ? base : text
         if flags.contains(.shift), let symbol = shifted.first,
            shifted.count == 1, !symbol.isLetter,
            shifted != base || symbol.isPunctuation || symbol.isSymbol {
             candidates.append(Self(key: shifted, modifiers: modifiers & ~4))
         }
         return candidates
+    }
+
+    /// What wooloo took ⌃⇧, for until #581, the chord of ⌃, (`ctrl+comma`): a binding recorded that way still answers to
+    /// the keys it was recorded with, unless another binding has them.
+    static func recordedBefore581(for event: NSEvent) -> [Self] {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard flags.contains([.control, .shift]), let chord = candidates(for: event).first, chord.key.count == 1,
+              let text = event.characters?.lowercased(), text.count == 1, let symbol = text.first, !symbol.isLetter,
+              !text.unicodeScalars.allSatisfy(CharacterSet.controlCharacters.contains), text != chord.key else { return [] }
+        return [Self(key: text, modifiers: chord.modifiers & ~4)]
     }
 }
 
@@ -529,7 +539,13 @@ struct HerdrShortcutMap {
     }
 
     func match(_ event: NSEvent, prefixPending: Bool) -> Match {
-        let candidates = HerdrKeyChord.candidates(for: event)
+        match(HerdrKeyChord.candidates(for: event), prefixPending: prefixPending)
+            ?? match(HerdrKeyChord.recordedBefore581(for: event), prefixPending: prefixPending)
+            ?? (prefixPending ? .consumed : .pass)
+    }
+
+    /// Nil when nothing is bound to these keys.
+    private func match(_ candidates: [HerdrKeyChord], prefixPending: Bool) -> Match? {
         if prefixPending {
             // Like tmux: repeat a terminal prefix to send it. Command prefixes only cancel;
             // passing them through AppKit would match the prefix again in keyDown.
@@ -538,13 +554,13 @@ struct HerdrShortcutMap {
             for chord in candidates {
                 if let action = prefixed[chord] { return .action(action) }
             }
-            return .consumed
+            return nil
         }
         if candidates.contains(prefix) { return .prefix }
         for chord in candidates {
             if let action = direct[chord] { return .action(action) }
         }
-        return .pass
+        return nil
     }
 }
 
@@ -595,7 +611,8 @@ struct HerdrShortcutRecording {
             }
             return refusal(candidates, keys) ?? .recorded(keys)
         }
-        if !awaitsPrefixedKey, let prefixChord = HerdrKeyChord(prefix), candidates.contains(prefixChord) {
+        if !awaitsPrefixedKey, let prefixChord = HerdrKeyChord(prefix),
+           (candidates + HerdrKeyChord.recordedBefore581(for: event)).contains(prefixChord) {
             awaitsPrefixedKey = true
             return .prefixed
         }
