@@ -23,8 +23,8 @@ struct DiffPalette {
     var added: NSColor
     var removed: NSColor
     var hunk: NSColor
-    /// The three as text, which reads where the plain colors are fills and marks (#584).
-    var addedText, removedText, hunkText: NSColor
+    /// These and the warning as text, which reads where the plain colors are fills and marks (#584).
+    var addedText, removedText, hunkText, warningText: NSColor
     var muted: NSColor
     var text: NSColor
     var warning: NSColor
@@ -44,6 +44,7 @@ struct DiffPalette {
         addedText = NSColor(theme.addedText)
         removedText = NSColor(theme.removedText)
         hunkText = NSColor(theme.hunkText)
+        warningText = NSColor(theme.warningText)
         muted = NSColor(theme.muted)
         text = .labelColor
         warning = NSColor(theme.warning)
@@ -384,7 +385,7 @@ final class DiffLineView: NSView {
                 run.flush(context)
                 var offset = 0
                 for character in cell.display {
-                    drawCluster(String(character), at: x + CGFloat(offset) * cellWidth, font: fonts.regular, color: palette.warning, context: context)
+                    drawCluster(String(character), at: x + CGFloat(offset) * cellWidth, font: fonts.regular, color: palette.warningText, context: context)
                     offset += 1
                 }
             case .marker:

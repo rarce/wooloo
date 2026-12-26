@@ -993,9 +993,9 @@ private struct DestinationContentView: View {
             }
             Spacer()
             if !herdr.isConnected {
-                Text("Disconnected").foregroundStyle(theme.warning)
+                Text("Disconnected").foregroundStyle(theme.warningText)
             } else if herdr.showsTerminalConnecting(panelVisible: terminalVisible) {
-                Text("Connecting terminal…").foregroundStyle(theme.warning)
+                Text("Connecting terminal…").foregroundStyle(theme.warningText)
             }
             Button { window.showsFilesSidebar.toggle() } label: {
                 Image(systemName: "sidebar.right")

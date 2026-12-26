@@ -78,7 +78,7 @@ struct WorkspaceDiskComparisonView: View {
             if comparison.isLoading {
                 ProgressView("Reading disk…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error = comparison.error {
-                Text(error).foregroundStyle(theme.warning).padding()
+                Text(error).foregroundStyle(theme.warningText).padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if comparison.patch.isEmpty {
                 Text(comparison.mode == .sinceLastSeen ? "No differences since you last looked."

@@ -83,7 +83,7 @@ struct MobileSSHAccessView: View {
                         .foregroundStyle(theme.subtext)
                     if connection.usesProxy {
                         Label("This Mac uses an SSH proxy or jump host. The phone does not inherit that route; enter an address it can reach directly or use a VPN.", systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(theme.warning)
+                            .foregroundStyle(theme.warningText)
                     }
                     HStack {
                         TextField("Hostname reachable from the phone", text: $hostname,
@@ -100,14 +100,14 @@ struct MobileSSHAccessView: View {
                                                    connection: connection, transport: .ssh, port: number)
                     } else {
                         Text("Enter a hostname (IPv6 in brackets) and a port from 1 to 65535 to show the QR.")
-                            .foregroundStyle(theme.warning)
+                            .foregroundStyle(theme.warningText)
                     }
                 } else if let tunnelHostname {
                     RemoteAccessConnectionView(hostname: tunnelHostname, connection: connection)
                     if tunnelIsUnpublished {
                         Label("wooloo can't confirm yet that Cloudflare has published this address. If the phone can't connect, wait a minute and try again.",
                               systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(theme.warning)
+                            .foregroundStyle(theme.warningText)
                     }
                 } else {
                     Text("Start the local tunnel to show this Mac's connection QR. You can authorize the phone's public key first.")
@@ -115,7 +115,7 @@ struct MobileSSHAccessView: View {
                 }
                 if connection.fingerprints.isEmpty {
                     Text("The server's public host keys could not be read. Verify the host fingerprint on the phone when connecting.")
-                        .foregroundStyle(theme.warning)
+                        .foregroundStyle(theme.warningText)
                 }
             }
             if let loadError {

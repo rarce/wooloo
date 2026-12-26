@@ -179,9 +179,9 @@ extension WoolooTheme {
     var warning: Color { Self.color(herdr.peach) }
     var error: Color { Self.color(herdr.red) }
     /// `warning` and `error` as text: the same hues, darkened or lightened until they read at
-    /// 4.5:1 on the panel and the content background, and `error` on its own tint. Use `warning` and `error` for marks and fills.
-    var warningText: Color { Self.warningTextColors[id] ?? warning }
-    var errorText: Color { Self.errorTextColors[id] ?? error }
+    /// 4.5:1 wherever state text appears (`stateTextGrounds`). Use `warning` and `error` for marks and fills.
+    var warningText: Color { stateText(\.peach) }
+    var errorText: Color { removedText }
     var success: Color { Self.color(herdr.green) }
     var matchHighlight: Color { Self.color(herdr.yellow, opacity: 0.3) }
     /// The current find match (#480 N14): the text is drawn over the fill, so the fill is the editor's ground moved away from
@@ -274,7 +274,7 @@ extension WoolooTheme {
 
     private static let stateTextColors: [String: [KeyPath<HerdrPalette, UInt32>: NSColor]] = Dictionary(uniqueKeysWithValues: all.map { theme in
         let grounds = theme.stateTextGrounds
-        let hues: [KeyPath<HerdrPalette, UInt32>] = [\.yellow, \.green, \.red, \.blue]
+        let hues: [KeyPath<HerdrPalette, UInt32>] = [\.yellow, \.green, \.red, \.blue, \.peach]
         return (theme.id, Dictionary(uniqueKeysWithValues: hues.map {
             ($0, theme.makeReadable(Self.nsColor(theme.herdr[keyPath: $0]), on: grounds))
         }))
@@ -332,21 +332,6 @@ extension WoolooTheme {
     private static let dimTextColors = Dictionary(uniqueKeysWithValues: all.map {
         ($0.id, Color(nsColor: $0.makeDimText()))
     })
-
-    private static let warningTextColors = Dictionary(uniqueKeysWithValues: all.map {
-        ($0.id, Color(nsColor: $0.makeReadable(Self.nsColor($0.herdr.peach))))
-    })
-
-    private static let errorTextColors = Dictionary(uniqueKeysWithValues: all.map {
-        ($0.id, Color(nsColor: $0.makeErrorText()))
-    })
-
-    /// Errors are also written on a tint of the error color, as the problems of a settings page are.
-    func makeErrorText() -> NSColor {
-        let red = Self.nsColor(herdr.red)
-        let grounds = [herdr.panel, background].map { Self.nsColor($0) }
-        return makeReadable(red, on: grounds + grounds.map { EditorContrast.mix($0, red, amount: 0.08) })
-    }
 
     /// `color` moved toward black (light themes) or white (dark ones) only as far as the sidebar
     /// panel and the content background need for 4.5:1; a color that already reads is unchanged.

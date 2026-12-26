@@ -114,7 +114,7 @@ struct HostStatsSection: View {
                     // The meters below are the last reading, not the host now.
                     Text("Last reading; not updating")
                         .font(.system(size: typography.caption))
-                        .foregroundStyle(theme.warning)
+                        .foregroundStyle(theme.warningText)
                         .lineLimit(1)
                 }
                 HStack(spacing: 10) {

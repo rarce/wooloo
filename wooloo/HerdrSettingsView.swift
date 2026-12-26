@@ -641,7 +641,7 @@ struct HerdrSettingsView: View {
                 if category.savesExplicitly {
                     Label(model.footerState.title, systemImage: model.footerState.icon)
                         .font(.system(size: typography.secondary))
-                        .foregroundStyle(model.footerState == .unsaved ? theme.warning : theme.subtext)
+                        .foregroundStyle(model.footerState == .unsaved ? theme.warningText : theme.subtext)
                         .lineLimit(2)
                     if model.hasChanges {
                         Button("Revert…") {
@@ -688,7 +688,7 @@ struct HerdrSettingsView: View {
         Label(message, systemImage: model.isBusy ? "arrow.triangle.2.circlepath"
               : model.messageIsSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
             .font(.system(size: typography.secondary))
-            .foregroundStyle(model.isBusy ? theme.subtext : model.messageIsSuccess ? theme.successText : theme.warning)
+            .foregroundStyle(model.isBusy ? theme.subtext : model.messageIsSuccess ? theme.successText : theme.warningText)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
     }
@@ -978,7 +978,7 @@ struct HerdrSettingsView: View {
         } else if let problem {
             Label(problem, systemImage: "exclamationmark.triangle")
                 .font(.system(size: typography.secondary))
-                .foregroundStyle(theme.warning)
+                .foregroundStyle(theme.warningText)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -1316,7 +1316,7 @@ struct HerdrSettingsView: View {
     private func warning(_ text: String) -> some View {
         Label(text, systemImage: "exclamationmark.triangle.fill")
             .font(.system(size: typography.body))
-            .foregroundStyle(theme.warning)
+            .foregroundStyle(theme.warningText)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -1548,7 +1548,7 @@ private struct HerdrNumberField: View {
             if !isAccepted {
                 Text(typed == nil ? setting.requirement : "\(setting.requirement) Kept \(value).")
                     .font(.system(size: typography.secondary))
-                    .foregroundStyle(theme.warning)
+                    .foregroundStyle(theme.warningText)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -1788,7 +1788,7 @@ private struct HerdrConfigComparisonView: View {
                     Text("File now → Your version · Read-only")
                         .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
                     if let note = comparison.note {
-                        Text(note).font(.system(size: typography.caption)).foregroundStyle(theme.warning)
+                        Text(note).font(.system(size: typography.caption)).foregroundStyle(theme.warningText)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }

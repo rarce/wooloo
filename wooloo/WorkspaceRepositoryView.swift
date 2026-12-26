@@ -48,7 +48,7 @@ struct WorkspaceRepositoryView: View {
             if isLoading {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let error {
-                hint(error).foregroundStyle(theme.warning)
+                hint(error).foregroundStyle(theme.warningText)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else if let listing {
                 ScrollView {
@@ -164,7 +164,7 @@ struct WorkspaceRepositoryView: View {
             .frame(height: typography.metric(22))
             .help("History of \(path)")
             if let error = model.fileHistoryError {
-                hint(error).foregroundStyle(theme.warning)
+                hint(error).foregroundStyle(theme.warningText)
             } else if let commits = model.fileHistory {
                 commitList(commits)
             } else {
@@ -232,7 +232,7 @@ struct WorkspaceRepositoryView: View {
             Divider().padding(.vertical, 2)
 
             if let commitFilesError {
-                hint(commitFilesError).foregroundStyle(theme.warning)
+                hint(commitFilesError).foregroundStyle(theme.warningText)
             } else if let commitFiles {
                 let added = commitFiles.compactMap(\.additions).reduce(0, +)
                 let removed = commitFiles.compactMap(\.deletions).reduce(0, +)

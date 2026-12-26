@@ -278,13 +278,13 @@ private struct QuickOpenPanel: View {
             }
             if model.isWorkspaceSymbolSearch && model.workspaceSymbolsTruncated {
                 Text("· symbol index truncated")
-                    .foregroundStyle(theme.warning)
+                    .foregroundStyle(theme.warningText)
             } else if model.isTruncated {
                 Text("· first \(WorkspaceFiles.maximumFiles.formatted()) files only")
-                    .foregroundStyle(theme.warning)
+                    .foregroundStyle(theme.warningText)
             } else if model.isPartial {
                 Text("· folders near the root only")
-                    .foregroundStyle(theme.warning)
+                    .foregroundStyle(theme.warningText)
                     .help("Outside a Git repository, Go to File reads \(WorkspaceFiles.folderWalkMaximumDepth) folder levels for at most \(Int(WorkspaceFiles.folderWalkBudget)) seconds")
             }
             Spacer(minLength: 8)

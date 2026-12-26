@@ -371,8 +371,7 @@ final class WoolooThemeTests: XCTestCase {
 
     func testWarningAndErrorTextAreReadableOnPanelAndBackgroundInEveryTheme() {
         for theme in WoolooTheme.all {
-            for (name, color) in [("warning", theme.makeReadable(WoolooTheme.nsColor(theme.herdr.peach))),
-                                  ("error", theme.makeErrorText())] {
+            for (name, color) in [("warning", NSColor(theme.warningText)), ("error", NSColor(theme.errorText))] {
                 for ground in [theme.herdr.panel, theme.background] {
                     let ratio = WoolooTheme.contrastRatio(color, WoolooTheme.nsColor(ground))
                     XCTAssertGreaterThanOrEqual(ratio, WoolooTheme.minimumTextContrast - 0.01,
@@ -382,15 +381,16 @@ final class WoolooThemeTests: XCTestCase {
         }
     }
 
+    private func over(_ ground: NSColor, _ fill: NSColor) -> NSColor {
+        let fill = fill.usingColorSpace(.sRGB)!, share = fill.alphaComponent
+        func mix(_ below: CGFloat, _ above: CGFloat) -> CGFloat { below + (above - below) * share }
+        return NSColor(srgbRed: mix(ground.redComponent, fill.redComponent), green: mix(ground.greenComponent, fill.greenComponent),
+                       blue: mix(ground.blueComponent, fill.blueComponent), alpha: 1)
+    }
+
     /// The grounds state text is drawn on, from the fills the views draw and not from `stateTextGrounds`, which the
     /// colors are made from.
     private func grounds(_ theme: WoolooTheme) -> [(String, NSColor)] {
-        func over(_ ground: NSColor, _ fill: NSColor) -> NSColor {
-            let fill = fill.usingColorSpace(.sRGB)!, share = fill.alphaComponent
-            func mix(_ below: CGFloat, _ above: CGFloat) -> CGFloat { below + (above - below) * share }
-            return NSColor(srgbRed: mix(ground.redComponent, fill.redComponent), green: mix(ground.greenComponent, fill.greenComponent),
-                           blue: mix(ground.blueComponent, fill.blueComponent), alpha: 1)
-        }
         let panel = WoolooTheme.nsColor(theme.herdr.panel), content = WoolooTheme.nsColor(theme.background)
         let palette = DiffPalette(theme: theme)
         return [("panel", panel), ("content", content),
@@ -411,13 +411,32 @@ final class WoolooThemeTests: XCTestCase {
             let palette = DiffPalette(theme: theme)
             let colors = kinds.map { ("\($0)", NSColor(theme.vcsText($0))) }
                 + [("added count", palette.addedText), ("removed count", palette.removedText), ("hunk", palette.hunkText),
-                   ("success", NSColor(theme.successText))]
+                   ("success", NSColor(theme.successText)), ("warning", palette.warningText), ("error", NSColor(theme.errorText))]
             // A selected line's sign and numbers have the plain text's color: the tints and the selection add up.
             XCTAssertEqual(palette.color(for: .added, selected: true), palette.text)
             XCTAssertEqual(palette.color(for: .removed, selected: true), palette.text)
             for (name, color) in colors {
                 for (place, ground) in grounds(theme) {
                     let ratio = WoolooTheme.contrastRatio(color, ground)
+                    if ratio < WoolooTheme.minimumTextContrast - 0.05 {
+                        failures.append("\(theme.id) \(name) on \(place) \(String(format: "%.2f", ratio))")
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(failures, [])
+    }
+
+    /// #584: a port's tag has the state's color as its text on a tint of it; the problems of a settings page and the strips
+    /// of a warning have weaker tints.
+    func testStateTextIsReadableOnATintOfItsOwnColorInEveryTheme() {
+        var failures: [String] = []
+        for theme in WoolooTheme.all {
+            let panel = WoolooTheme.nsColor(theme.herdr.panel), content = WoolooTheme.nsColor(theme.background)
+            for (name, text, fill) in [("success", theme.successText, theme.success), ("warning", theme.warningText, theme.warning),
+                                       ("error", theme.errorText, theme.error)] {
+                for (place, ground) in [("panel", panel), ("content", content)] {
+                    let ratio = WoolooTheme.contrastRatio(NSColor(text), over(ground, NSColor(fill.opacity(0.14))))
                     if ratio < WoolooTheme.minimumTextContrast - 0.05 {
                         failures.append("\(theme.id) \(name) on \(place) \(String(format: "%.2f", ratio))")
                     }
