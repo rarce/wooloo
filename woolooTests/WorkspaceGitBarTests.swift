@@ -1,3 +1,5 @@
+import os
+import SwiftUI
 import XCTest
 @testable import wooloo
 
@@ -453,5 +455,97 @@ final class WorkspaceBranchPickerTests: XCTestCase {
                                                         remotes: ["origin"]))
         XCTAssertFalse(WorkspaceBranchPicker.canCheckOut(branch("origin/main", remote: true), among: branches,
                                                          remotes: ["origin"]), "main tracks it")
+    }
+}
+
+/// The commit box goes with the Changes tab and comes back with what was typed (#585).
+@MainActor
+final class WorkspaceCommitBoxTests: XCTestCase {
+    private final class Tab: ObservableObject { @Published var showsChanges = true }
+
+    private struct Fixture: View {
+        @ObservedObject var tab: Tab
+        let repo: WorkspaceFileLocation
+        let changes: [WorkspaceFileChange]
+        var body: some View {
+            WorkspaceGitBar(location: repo, reloadToken: 0, listingIdentity: repo.identity, changes: tab.showsChanges ? changes : nil,
+                            onChange: {}, onOpenWorktree: nil, onError: { XCTFail($0 + ": " + $1) })
+                .frame(width: 300)
+        }
+    }
+
+    /// The commit box in the whole column: GitHub's section growing or shrinking when it knows its answer, and folding away,
+    /// leaves Explorer as it is, so the message in progress stays.
+    func testATypedMessageSurvivesGitHubChangingItsHeight() async throws {
+        let sandbox = try WorkspaceGitSandbox()
+        defer { sandbox.tearDown() }
+        let repo = try sandbox.repository("repo", files: ["a.txt": "one\n"])
+        try sandbox.write(["a.txt": "two\n"], in: "repo")
+        let answer = OSAllocatedUnfairLock(initialState: "auth login")
+        let github = WorkspaceGitHubModel(loadRepository: { _ in
+            let text = answer.withLock { $0 }
+            guard text.isEmpty else { throw WorkspaceFileError.message(text) }
+            return WorkspaceGitHubRepository(nameWithOwner: "a/b", url: "https://github.com/a/b", hasIssuesEnabled: true)
+        }, loadItems: { _, _, _ in
+            [WorkspaceGitHubItem(number: 1, title: "One", url: "https://github.com/a/b/issues/1", author: nil)]
+        })
+        let explorer = WorkspaceExplorerModel()
+        explorer.showsChanges = true
+        let host = NSHostingView(rootView: WorkspaceBrowserView(
+            location: repo, machine: nil, refreshVersion: 0, onOpenFile: { _, _, _ in }, onOpenDiff: { _, _, _, _ in }, onNewTab: { _ in },
+            onNewSpace: { _, _ in }, onFindInFolder: { _, _ in }, onOpenWorktree: { _, _ in }, onOpenCommitFile: { _, _, _ in },
+            model: explorer, explorerTab: "changes", githubModel: github).frame(width: 300, height: 700))
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 700)
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        func editor(in view: NSView? = nil) -> NSTextView? {
+            let view = view ?? host
+            if let text = view as? NSTextView { return text }
+            return view.subviews.lazy.compactMap { editor(in: $0) }.first
+        }
+        await waitUntil("the commit box is ready and GitHub answered") { editor()?.isEditable == true && github.error != nil }
+        let box = try XCTUnwrap(editor())
+        box.insertText("Half a message", replacementRange: NSRange(location: 0, length: 0))
+        for (text, settled) in [("", { github.needsRoom }), ("WOOL_GH_NO_REMOTE", { github.unavailableReason != nil }),
+                                ("auth login", { github.unavailableReason == nil && github.error != nil })] as [(String, () -> Bool)] {
+            answer.withLock { $0 = text }
+            await github.load(repo, kind: .issues, refresh: true)
+            await waitUntil(text) { settled() }
+            try await Task.sleep(nanoseconds: 200_000_000)
+            XCTAssertTrue(editor() === box, "the same box after “\(text)”")
+            XCTAssertEqual(editor()?.string, "Half a message", text)
+        }
+    }
+
+    func testATypedMessageSurvivesLeavingChanges() async throws {
+        let sandbox = try WorkspaceGitSandbox()
+        defer { sandbox.tearDown() }
+        let repo = try sandbox.repository("repo", files: ["a.txt": "one\n"])
+        try sandbox.write(["a.txt": "two\n"], in: "repo")
+        let tab = Tab()
+        let change = WorkspaceFileChange(path: "a.txt", indexStatus: " ", worktreeStatus: "M", originalPath: nil)
+        let host = NSHostingView(rootView: Fixture(tab: tab, repo: repo, changes: [change]))
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        func editor(in view: NSView? = nil) -> NSTextView? {
+            let view = view ?? host
+            if let text = view as? NSTextView { return text }
+            return view.subviews.lazy.compactMap { editor(in: $0) }.first
+        }
+        await waitUntil("the commit box is ready") { editor()?.isEditable == true }
+        let box = try XCTUnwrap(editor())
+        box.insertText("Half a message", replacementRange: NSRange(location: 0, length: 0))
+
+        tab.showsChanges = false
+        await waitUntil("History shows no commit box") { editor() == nil }
+        tab.showsChanges = true
+        await waitUntil("the commit box is back") { editor()?.string == "Half a message" }
     }
 }

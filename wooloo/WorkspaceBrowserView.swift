@@ -45,9 +45,13 @@ struct WorkspaceBrowserView: View {
     @State private var shortcutRoute = ExplorerShortcutRoute()
     @State private var windowBox = WindowBox()
     @AppStorage("GitHubCollapsed") private var githubCollapsed = false
+    /// The height GitHub's list was dragged to; nil shares the column evenly.
+    @State private var githubHeight: Double?
+    @State private var githubDragStart: Double?
     @State var explorerTab = "files"
     @StateObject private var repositoryModel = WorkspaceRepositoryModel()
-    @StateObject private var githubModel = WorkspaceGitHubModel()
+    /// Not private so tests can give GitHub's answers.
+    @StateObject var githubModel = WorkspaceGitHubModel()
     @State private var selectedHistoryCommit: WorkspaceCommit?
     @State private var loadedLineCounts: (identity: String, counts: [String: WorkspaceLineCounts])?
     /// A file whose history Explorer shows.
@@ -62,29 +66,7 @@ struct WorkspaceBrowserView: View {
 
     var body: some View {
         let _ = shortcutRoute.update(handle: handleFileShortcut, perform: performFileCommand)
-        Group {
-            // A collapsed GitHub panel, or one that does not apply to this Space, leaves the
-            // available height to Explorer.
-            if !githubApplies {
-                VStack(spacing: 0) {
-                    explorer.frame(maxHeight: .infinity)
-                    github.frame(height: 0).clipped().hidden().accessibilityHidden(true)
-                }
-            } else if githubFolded {
-                VStack(spacing: 0) {
-                    explorer.frame(maxHeight: .infinity)
-                    Divider()
-                    github
-                }
-            } else {
-                VSplitView {
-                    explorer
-                        .frame(minHeight: 190)
-                    github
-                        .frame(minHeight: 160)
-                }
-            }
-        }
+        GeometryReader { geometry in column(height: geometry.size.height) }
         .onChange(of: explorerTab) { _, tab in
             treeFocused = false
             if tab == "files" || tab == "changes" { model.showsChanges = tab == "changes" }
@@ -155,6 +137,39 @@ struct WorkspaceBrowserView: View {
         }
     }
 
+    /// Explorer over GitHub. One structure whatever GitHub shows, so its panel opening or folding by itself never rebuilds
+    /// Explorer: the tree keeps its scroll position and focus, and the commit box its message.
+    private func column(height total: CGFloat) -> some View {
+        let panel = GitHubPanelHeight(applies: githubApplies, folded: githubCollapsed, needsRoom: githubModel.needsRoom)
+        let height: CGFloat? = panel.height(in: total, chosen: githubHeight).map { CGFloat($0) }
+        return VStack(spacing: 0) {
+            explorer.frame(maxHeight: .infinity)
+            if githubApplies {
+                Divider()
+                    .overlay {
+                        if panel == .shared { githubHandle(panel, total: total) }
+                    }
+                    .zIndex(1)
+            }
+            github
+                .fixedSize(horizontal: false, vertical: height == nil)
+                .frame(height: height, alignment: .top)
+                .clipped()
+                .opacity(githubApplies ? 1 : 0)
+                .allowsHitTesting(githubApplies)
+                .accessibilityHidden(!githubApplies)
+        }
+    }
+
+    private func githubHandle(_ panel: GitHubPanelHeight, total: CGFloat) -> some View {
+        ResizeHandleArea(vertical: true, onDrag: { translation in
+            let start = githubDragStart ?? panel.height(in: total, chosen: githubHeight) ?? 0
+            githubDragStart = start
+            githubHeight = panel.height(in: total, chosen: start - translation)
+        }, onDragEnd: { githubDragStart = nil }, onReset: { githubHeight = nil })
+        .frame(height: 9)
+    }
+
     private func showHistory(_ path: String) {
         selectedHistoryCommit = nil
         historyPath = path
@@ -165,11 +180,6 @@ struct WorkspaceBrowserView: View {
     /// out of view, still loaded so a refresh can bring it back.
     private var githubApplies: Bool {
         !(githubModel.context == location.map(WorkspaceGitHubModel.contextKey) && githubModel.unavailableReason != nil)
-    }
-
-    private var githubFolded: Bool {
-        githubCollapsed || (githubModel.context == location.map(WorkspaceGitHubModel.contextKey)
-                            && githubModel.unavailableReason != nil)
     }
 
     private var github: some View {
@@ -381,7 +391,8 @@ struct WorkspaceBrowserView: View {
                 Divider()
                 WorkspaceGitBar(location: location, reloadToken: model.gitReloadToken,
                                 listingIdentity: model.listedIdentity,
-                                changes: model.showsChanges ? model.listing?.changes ?? [] : nil,
+                                // The commit box only where the changes are; the bar keeps what was typed (#585).
+                                changes: explorerTab == "changes" ? model.listing?.changes ?? [] : nil,
                                 onChange: {
                                     loadListing()
                                 },
