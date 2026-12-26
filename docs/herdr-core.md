@@ -180,7 +180,7 @@ wooloo would need a terminal emulator and input encoding on the attach path, plu
 
 The last active viewer owns the terminal size; attaching, typing, resizing, or gaining focus counts as activity. Observe-only viewers neither type nor resize. Optional `resize_notifications` must be negotiated; confirmed observers apply incoming RESIZE before subsequent DATA. Automatic query replies use AUTOMATIC_INPUT only when both `hello.features` and the attach result confirm support. Sending kind 6 without negotiation can lose input on old cores; otherwise use DATA with its legacy activity semantics.
 
-Streams start with 256 KiB of credit. The viewer acknowledges consumed bytes with CREDIT. A stream more than 4 MiB behind receives a fresh repaint instead of the accumulated backlog. A stalled stream does not block channel 0 or other streams. Reconnection must establish new streams and reconcile authoritative state.
+Streams start with 256 KiB of credit. The viewer acknowledges consumed bytes with CREDIT. wooloo sends one frame per 32 KiB consumed on a stream, not one per DATA frame, so that a burst does not fill the way out that typing shares (#471); a smaller debt goes out once the connection has been quiet for 5 ms, or before each read on a transport that cannot tell. While another stream goes on without a pause it can wait longer, which leaves its own stream at least 224 KiB of window. A stream more than 4 MiB behind receives a fresh repaint instead of the accumulated backlog. A stalled stream does not block channel 0 or other streams. Reconnection must establish new streams and reconcile authoritative state.
 
 ### Events, status, and persistence
 

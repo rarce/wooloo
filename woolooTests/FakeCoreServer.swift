@@ -398,6 +398,16 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
     private var decoder = CoreFrameDecoder()
     private(set) var streamFrames: [CoreFrame] = []
     private(set) var credits: [UInt32: Int] = [:]
+    /// Every CREDIT frame received, in order.
+    private(set) var creditFrames: [(channel: UInt32, bytes: Int)] = []
+    /// The most each `read` returns. A real core's output comes about one frame at a time; nil returns all there is.
+    var readLimit: Int?
+    /// Holds a stream's output back beyond what it was credited, as a real core does from the 256 KiB it starts with.
+    var enforcesWindow = false
+    private var windows: [UInt32: Int] = [:]
+    private var backlog: [UInt32: [Data]] = [:]
+    /// Given to the next stream opened instead of a new number, as a core does with one that is free again.
+    var recycledChannel: UInt32?
     private var nextChannel: UInt32 = 1
     private(set) var eventsChannel: UInt32?
     private var eventsChannels: Set<UInt32> = []
@@ -418,7 +428,11 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
     func read() throws -> Data {
         while true {
             let data = lock.withLock { () -> Data? in
-                if !outgoing.isEmpty { defer { outgoing = Data() }; return outgoing }
+                if !outgoing.isEmpty {
+                    let taken = Data(outgoing.prefix(readLimit ?? outgoing.count))
+                    outgoing = Data(outgoing.dropFirst(taken.count))
+                    return taken
+                }
                 return closed ? Data() : nil
             }
             if let data { return data }
@@ -436,6 +450,9 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
             try process()
         }
     }
+
+    /// Answers from what is queued, without waiting: a burst queued at once has no pauses, whatever the machine does.
+    func hasInput(within seconds: TimeInterval) -> Bool { lock.withLock { closed || !outgoing.isEmpty } }
 
     var isClosed: Bool { lock.withLock { closed } }
 
@@ -475,7 +492,38 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
 
     /// Sends a terminal's output on an attach channel.
     func send(_ data: Data, on channel: UInt32) {
-        lock.withLock { enqueue(CoreFrame(channel: channel, kind: .data, payload: data).encoded()) }
+        send([(channel, data)])
+    }
+
+    /// Sends output on several streams, or in several frames, with nothing read in between.
+    func send(_ frames: [(channel: UInt32, data: Data)]) {
+        lock.withLock {
+            for frame in frames {
+                if enforcesWindow {
+                    backlog[frame.channel, default: []].append(frame.data)
+                    sendBacklog(of: frame.channel)
+                } else {
+                    outgoing.append(CoreFrame(channel: frame.channel, kind: .data, payload: frame.data).encoded())
+                }
+            }
+            available.signal()
+        }
+    }
+
+    /// Sends what the stream's window allows, cutting the last frame to fit as herdr-core does.
+    private func sendBacklog(of channel: UInt32) {
+        var window = windows[channel] ?? 256 * 1024
+        var waiting = backlog[channel] ?? [], sent = 0
+        while window > 0, sent < waiting.count {
+            let part = Data(waiting[sent].prefix(window))
+            window -= part.count
+            outgoing.append(CoreFrame(channel: channel, kind: .data, payload: part).encoded())
+            if part.count < waiting[sent].count { waiting[sent] = Data(waiting[sent].dropFirst(part.count)) } else { sent += 1 }
+        }
+        waiting.removeFirst(sent)
+        backlog[channel] = waiting
+        windows[channel] = window
+        available.signal()
     }
 
     /// Stream frames the client sent, read under the core's lock.
@@ -527,7 +575,13 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
         while let frame = try decoder.next() {
             if frame.channel == 0, frame.kind == .data { try answer(frame.payload) }
             else if frame.kind == .credit {
-                credits[frame.channel, default: 0] += Int(frame.payload.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) })
+                let bytes = Int(frame.payload.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) })
+                credits[frame.channel, default: 0] += bytes
+                creditFrames.append((frame.channel, bytes))
+                if enforcesWindow {
+                    windows[frame.channel, default: 256 * 1024] += bytes
+                    sendBacklog(of: frame.channel)
+                }
             } else {
                 if frame.kind == .close, !core.eventsOutliveTheirClose { eventsChannels.remove(frame.channel) }
                 core.trace.append("frame:\(frame.channel):\(frame.kind)")
@@ -690,8 +744,11 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
             case "terminal.attach" where (core.refusesHistoryAbove.map { ($0 < (params["history"] as? Int ?? 0)) } ?? false):
                 result = nil
             case "terminal.attach":
-                let channel = nextChannel
-                nextChannel += 1
+                let channel = recycledChannel ?? nextChannel
+                if recycledChannel == nil { nextChannel += 1 }
+                recycledChannel = nil
+                windows[channel] = nil
+                backlog[channel] = nil
                 attachChannels.append(channel)
                 let terminal = core.terminals.first { $0.address == params["terminal"] as? String }
                 result = ["channel": channel, "terminal": try terminal.map(encoded) ?? [:],
