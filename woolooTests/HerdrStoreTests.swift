@@ -2417,8 +2417,68 @@ final class HerdrStoreTests: XCTestCase {
         notifier.reset()
         XCTAssertTrue(destinations.stores.isEmpty)
         XCTAssertFalse(store.destinationEnabled)
-        XCTAssertNotNil(destinations.catalogError)
+        XCTAssertEqual(destinations.restorationFailure, .invalid)
+        XCTAssertNil(destinations.catalogError, "the main panel says it, once")
         XCTAssertEqual(defaults.data(forKey: "HerdrConnectionsWindow.\(key)"), corrupt)
+    }
+
+    /// The window says why its connections were not restored only where the record tells (#585).
+    func testARecordThatOpensNothingNamesItsCauseOnlyWhereItIsKnown() throws {
+        func load(_ change: (inout HerdrConnectionWindowState) -> Void = { _ in }) throws -> HerdrConnectionWindowState.Failure? {
+            var state = HerdrConnectionWindowState(root: "/config/herdr", opened: [HerdrWindowConnection(session: "work")],
+                                                   retired: [], selected: "work")
+            change(&state)
+            switch HerdrConnectionWindowState.load(try JSONEncoder().encode(state), root: "/config/herdr") {
+            case .success: return nil
+            case .failure(let failure): return failure
+            }
+        }
+        XCTAssertNil(try load())
+        let moved = try XCTUnwrap(load { $0.root = "/old/herdr" })
+        XCTAssertEqual(moved, .otherFolder(saved: "/old/herdr", current: "/config/herdr"))
+        XCTAssertTrue(moved.message.contains("/old/herdr") && moved.message.contains("/config/herdr"), moved.message)
+        XCTAssertEqual(try load { $0.version = 2 }, .newerVersion)
+        XCTAssertEqual(try load { $0.version = 0 }, .invalid)
+        XCTAssertEqual(try load { $0.selected = "gone" }, .invalid)
+        XCTAssertEqual(try load { $0.opened.append($0.opened[0]) }, .invalid)
+        XCTAssertEqual(try load { $0.opened = [HerdrWindowConnection(session: "../x")]; $0.selected = nil }, .invalid)
+        // A newer version may keep the rest in another shape.
+        for (text, expected) in [("{\"version\": 3, \"windows\": []}", HerdrConnectionWindowState.Failure.newerVersion),
+                                 ("{\"version\": 1}", .invalid), ("not a record", .invalid)] {
+            guard case .failure(let failure) = HerdrConnectionWindowState.load(Data(text.utf8), root: "/") else {
+                return XCTFail(text)
+            }
+            XCTAssertEqual(failure, expected, text)
+            XCTAssertTrue(failure.message.hasSuffix("Open a connection to start again. wooloo keeps a copy of the old record."))
+        }
+    }
+
+    /// Opening a connection is the way on that the message gives: it replaces the record, and the old one is kept.
+    func testOpeningAConnectionEndsAFailedRestoreAndKeepsTheOldRecord() throws {
+        let suite = "connections-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = UUID().uuidString
+        let corrupt = Data("unsupported or corrupt".utf8)
+        defaults.set(corrupt, forKey: "HerdrConnectionsWindow.\(key)")
+        let notifier = HerdrNotifier()
+        let destinations = HerdrDestinations(store: store, notifier: notifier)
+        destinations.restoreWindow(key, defaults: defaults)
+        destinations.start()
+        defer { destinations.stop(); notifier.reset() }
+        destinations.localSession("wooloo-ui-test")
+        XCTAssertNil(destinations.restorationFailure)
+        XCTAssertTrue(destinations.canAccessActiveDestination)
+        XCTAssertEqual(defaults.data(forKey: "HerdrConnectionsWindowBackup.\(key)"), corrupt)
+        let saved = try XCTUnwrap(defaults.data(forKey: "HerdrConnectionsWindow.\(key)"))
+        XCTAssertEqual(try JSONDecoder().decode(HerdrConnectionWindowState.self, from: saved).opened.map(\.session), ["wooloo-ui-test"])
+    }
+
+    func testTheStatusBarNamesTheServerOfAConnectionWithNoSpace() {
+        XCTAssertEqual(SidebarSpaceCopy.crumb(space: "work", backend: .core, isOpen: true), "work")
+        XCTAssertEqual(SidebarSpaceCopy.crumb(space: nil, backend: .core, isOpen: true), "herdr-core")
+        XCTAssertEqual(SidebarSpaceCopy.crumb(space: nil, backend: .tui, isOpen: true), "Herdr")
+        XCTAssertNil(SidebarSpaceCopy.crumb(space: nil, backend: .tui, isOpen: false), "no connection, nothing to name")
     }
 
     func testMetadataPoolSharesOneSubscriptionAndKeepsWindowSelectionsIndependent() async throws {

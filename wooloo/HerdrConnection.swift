@@ -11,6 +11,17 @@ enum HerdrSnapshotOrder {
     static func next() -> UInt64 { counter.withLock { $0 += 1; return $0 } }
 }
 
+/// What a window with nothing to show says under its message: prose, and the command that may help, which is
+/// drawn apart, as something to copy.
+struct HerdrConnectionDetail: Equatable {
+    /// A socket's path, or a sentence.
+    var text: String
+    var isPath = false
+    var command: String?
+    /// The other way on, after the command.
+    var next: String?
+}
+
 private struct SnapshotResponse: Decodable {
     let result: SnapshotResult
 }
@@ -844,19 +855,21 @@ final class HerdrStore: ObservableObject {
 
     /// The line under the window's message while there is nothing to show: a Herdr connection's socket; for herdr-core,
     /// which has none of its own, what is not answering and what to do (#575).
-    var connectionDetail: String? {
-        guard backendKind == .core else { return socketPath }
+    var connectionDetail: HerdrConnectionDetail? {
+        guard backendKind == .core else { return HerdrConnectionDetail(text: socketPath, isPath: true) }
         guard destinationEnabled, !isConnected else { return nil }
         let place = machine?.label ?? "this Mac"
         let core = "herdr-core session “\(sessionName)” on \(place)"
         // Without a backend (no `hc` here) nothing is retrying, and the message says what to install.
-        guard coreBackend != nil, errorMessage != nil || isServerStopped else { return core }
+        guard coreBackend != nil, errorMessage != nil || isServerStopped else { return HerdrConnectionDetail(text: core) }
         // A stopped session's screen already says it is disconnected.
         let state = isServerStopped ? "Waiting for \(core) to restart." : "\(core) is not answering."
         // `start`, not `status`: that one starts a core too, for a session that has none, without saying so.
-        return "\(state) wooloo keeps trying; if it stays down, this starts it there if it is stopped:\n"
-            + CrewMachines.command("server start", session: sessionName)
-            + "\nOr choose another session in the sidebar."
+        let runs = machine == nil ? "running this in Terminal" : "running this on \(place)"
+        return HerdrConnectionDetail(
+            text: "\(state) wooloo keeps trying. If the session is stopped, start it by \(runs):",
+            command: CrewMachines.command("server start", session: sessionName),
+            next: "Or choose another session in the sidebar.")
     }
 
     var isConnected: Bool { snapshot != nil && errorMessage == nil }

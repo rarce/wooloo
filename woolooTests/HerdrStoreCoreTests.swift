@@ -262,9 +262,13 @@ final class HerdrStoreCoreTests: XCTestCase {
         store.connect(toCore: "wooloo-ui-test")
         await waitUntil("down") { store.errorMessage != nil }
         let detail = try XCTUnwrap(store.connectionDetail)
-        XCTAssertFalse(detail.contains("herdr.sock"), detail)
-        XCTAssertTrue(detail.hasPrefix("herdr-core session “wooloo-ui-test” on this Mac is not answering."), detail)
-        XCTAssertTrue(detail.contains("\nenv -u HC_SOCKET HC_SESSION=wooloo-ui-test hc server start\n"), detail)
+        XCTAssertFalse(detail.isPath)
+        XCTAssertFalse(detail.text.contains("herdr.sock"), detail.text)
+        XCTAssertTrue(detail.text.hasPrefix("herdr-core session “wooloo-ui-test” on this Mac is not answering."), detail.text)
+        XCTAssertTrue(detail.text.contains("start it by running this in Terminal:"), detail.text)
+        // Apart from the prose, so the view can set it as code and copy it alone (#585).
+        XCTAssertEqual(detail.command, "env -u HC_SOCKET HC_SESSION=wooloo-ui-test hc server start")
+        XCTAssertFalse(detail.text.contains("hc server start"), detail.text)
 
         fails.withLock { $0 = false }
         await waitUntil("back") { store.isConnected }
@@ -272,7 +276,7 @@ final class HerdrStoreCoreTests: XCTestCase {
 
         // A Herdr connection keeps naming its socket.
         store.connect(to: "wooloo-ui-test", startImmediately: false)
-        XCTAssertEqual(store.connectionDetail, store.socketPath)
+        XCTAssertEqual(store.connectionDetail, HerdrConnectionDetail(text: store.socketPath, isPath: true))
         XCTAssertTrue(store.socketPath.hasSuffix("herdr.sock"))
     }
 
@@ -305,10 +309,9 @@ final class HerdrStoreCoreTests: XCTestCase {
             store.connect(toCore: "wooloo-ui-test")
             await waitUntil("down") { store.errorMessage != nil && store.isServerStopped == isStopped }
             let detail = try XCTUnwrap(store.connectionDetail)
-            XCTAssertEqual(detail.contains("is not answering"), !isStopped, detail)
-            XCTAssertEqual(detail.hasPrefix("Waiting for "), isStopped, detail)
-            let line = try XCTUnwrap(detail.split(separator: "\n").first { $0.contains(" hc server start") }, detail)
-            XCTAssertEqual(try reached(line), "none|wooloo-ui-test")
+            XCTAssertEqual(detail.text.contains("is not answering"), !isStopped, detail.text)
+            XCTAssertEqual(detail.text.hasPrefix("Waiting for "), isStopped, detail.text)
+            XCTAssertEqual(try reached(XCTUnwrap(detail.command)), "none|wooloo-ui-test")
             store.stop()
         }
         for name in ["my core", "it's", "$(false); `false`"] {

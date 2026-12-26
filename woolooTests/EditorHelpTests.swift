@@ -103,7 +103,7 @@ final class EditorHelpTests: XCTestCase {
         let item = try XCTUnwrap(WoolooCommandItem.named("editor_help"))
         var availability = WoolooCommandAvailability()
         XCTAssertTrue(item.isAvailable(availability))
-        availability.hasOtherSheet = true
+        availability.hasSheet = true
         XCTAssertFalse(item.isAvailable(availability))
     }
 

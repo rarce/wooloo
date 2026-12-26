@@ -102,9 +102,21 @@ final class ContentWindowModel: ObservableObject {
     @Published var pendingCloseDocumentID: String?
     /// The untitled document the Save As sheet asks a path for.
     @Published var saveAsDocumentID: String?
-    /// A sheet of the window other than the editor help is shown: SwiftUI shows one at a time, so the help is not offered
-    /// then. One answer for the availability and for the command itself, so the two cannot diverge (#482).
-    var showsOtherSheet: Bool { showsSettings || showsSessionPicker || saveAsDocumentID != nil }
+    /// AppKit has a sheet attached to the window: any of its views' sheets, alerts and confirmations, or a file panel.
+    @Published private(set) var hasAttachedSheet = false
+    /// A sheet covers the window, or one of the window's own is about to: SwiftUI shows one at a time. One answer for the
+    /// availability and for the commands themselves, so the two cannot diverge (#482, #585).
+    var hasSheet: Bool {
+        hasAttachedSheet || showsSettings || showsSessionPicker || showsEditorHelp || saveAsDocumentID != nil
+    }
+
+    /// Follows `NSWindow.willBeginSheetNotification` and `didEndSheetNotification` of `window`. A sheet that begins is not
+    /// attached yet; when one ends, another may have taken its place.
+    func sheetChanged(_ notification: Notification, in window: NSWindow?) {
+        guard let window, notification.object as? NSWindow === window else { return }
+        let attached = notification.name == NSWindow.willBeginSheetNotification || window.attachedSheet != nil
+        if hasAttachedSheet != attached { hasAttachedSheet = attached }
+    }
     /// Bumped to reload the explorer and repository views.
     @Published var fileRefreshVersion = 0
     @Published var showsSearchTab = false
@@ -268,7 +280,10 @@ struct ContentCommands {
                                          hasCrew: hasCrew)
         // Somewhere to open a review: the selected Space's files, which are a Git worktree or say why not.
         availability.canOpenReview = canOpenReview
-        availability.hasOtherSheet = window.showsOtherSheet
+        availability.canSaveDocument = document.map { $0.canSave && !$0.isLoading && !$0.isSaving } ?? false
+        availability.hasUntitledDocument = document?.isUntitled ?? false
+        if availability.hasUntitledDocument { availability.titles[EditorCommand.save.rawValue] = "Save…" }
+        availability.hasSheet = window.hasSheet
         return availability
     }
 
@@ -300,15 +315,18 @@ struct ContentCommands {
         documents.open(kind, path: path, at: source.location)
     }
 
+    /// Runs what a menu item, a key or the palette asked for. The menu shows a snapshot, so a sheet that has just come up
+    /// is checked here again.
     func perform(_ action: String) {
-        guard let command = HerdrCommand(action: action) else { return }
+        guard let command = HerdrCommand(action: action),
+              !window.hasSheet || WoolooCommandItem.worksOverSheet.contains(action) else { return }
         perform(command)
     }
 
     /// Opens the in-app help for the editor and Review, at a topic (the first one from the Help menu).
     func showEditorHelp(_ topic: EditorHelp.Topic = .changedOnDisk) {
         // One sheet at a time: with Settings or Connections shown the flag would stay set and the help appear when they close.
-        guard !window.showsOtherSheet else { return }
+        guard !window.hasSheet else { return }
         window.editorHelpTopic = topic
         window.showsEditorHelp = true
     }
@@ -365,7 +383,8 @@ struct ContentCommands {
         case .zoom: herdr.zoomPane()
         case .reloadConfig:
             effects.reloadAppConfig()
-            herdr.reloadConfig()
+            // herdr-core reads no configuration to reload: only wooloo's own part of the file is read again.
+            if herdr.backendKind != .core { herdr.reloadConfig() }
         case .toggleFilesSidebar: window.showsFilesSidebar.toggle()
         case .toggleWrapLines: effects.toggleLineWrapping()
         case .refreshFiles:

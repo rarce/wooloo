@@ -167,6 +167,11 @@ final class WorkspaceGitHubModel: ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var kind: WorkspaceGitHubKind?
     @Published private(set) var context: String?
+    /// The last answer has rows to list. Kept while something else loads, so the panel changes height once, when it knows.
+    @Published private(set) var hasRows = false
+    /// An issue or pull request is open over the list.
+    @Published var showsDetail = false
+    var needsRoom: Bool { hasRows || showsDetail }
     private var generation = UUID()
     private var repositories: [String: WorkspaceGitHubRepository] = [:]
     private var cache: [String: [WorkspaceGitHubItem]] = [:]
@@ -200,10 +205,11 @@ final class WorkspaceGitHubModel: ObservableObject {
         if context != key { repository = nil; items = nil; unavailableReason = nil }
         context = key
         error = nil
-        guard let location, let key else { isLoading = false; return }
+        guard let location, let key else { isLoading = false; settleRoom(); return }
         let previous = repositories[key]
         repository = previous
         items = previous.flatMap { cache[key + "|" + $0.url + "|" + kind.rawValue] }
+        if items != nil { settleRoom() }
         if !refresh, previous != nil, (!includeItems || items != nil) { isLoading = false; return }
         isLoading = true
         defer { if generation == request { isLoading = false } }
@@ -226,15 +232,48 @@ final class WorkspaceGitHubModel: ObservableObject {
                 if !includeItems { items = nil }
             }
             guard includeItems else { return }
-            if kind == .issues, !repo.hasIssuesEnabled { items = []; return }
+            if kind == .issues, !repo.hasIssuesEnabled { items = []; settleRoom(); return }
             let entries = try await loadItems(location, kind, repo)
             guard !Task.isCancelled, generation == request else { return }
             items = entries
             cache[cacheKey] = entries
+            settleRoom()
         } catch {
             guard !Task.isCancelled, generation == request else { return }
             self.error = WorkspaceGitHub.message(for: error, machine: location.machineLabel)
             unavailableReason = WorkspaceGitHub.unavailableReason(for: error)
+            settleRoom()
+        }
+    }
+
+    private func settleRoom() {
+        let rows = items?.isEmpty == false
+        if hasRows != rows { hasRows = rows }
+    }
+}
+
+/// The height of the GITHUB section under Explorer: half the column, or as dragged, for a list; what it says needs for
+/// everything else (nothing open, a sign-in, an error, folded), so the files keep the rest (#585).
+enum GitHubPanelHeight: Equatable {
+    /// Out of view: GitHub does not apply to the Space.
+    case none
+    case content
+    case shared
+
+    static let minimumList = 160.0
+    static let minimumExplorer = 190.0
+
+    init(applies: Bool, folded: Bool, needsRoom: Bool) {
+        self = !applies ? .none : folded || !needsRoom ? .content : .shared
+    }
+
+    /// Nil is the content's own height. A column too short for both minimums is the list's down to its minimum.
+    func height(in column: Double, chosen: Double?) -> Double? {
+        switch self {
+        case .none: 0
+        case .content: nil
+        case .shared:
+            min(max(chosen ?? column / 2, Self.minimumList), max(column - Self.minimumExplorer, Self.minimumList))
         }
     }
 }
@@ -350,6 +389,7 @@ struct WorkspaceGitHubView: View {
         .background(theme.sidebarBackground)
         .onChange(of: location.map(WorkspaceGitHubModel.contextKey)) { _, _ in selectedItem = nil }
         .onChange(of: model.repository?.url) { _, _ in selectedItem = nil }
+        .onChange(of: selectedItem != nil) { _, shown in model.showsDetail = shown }
         .task(id: loadKey) {
             let forceRefresh = reload != appliedReload || (unavailableReason != nil && refreshVersion != appliedRefresh)
             appliedReload = reload
@@ -378,14 +418,15 @@ struct WorkspaceGitHubView: View {
         if location == nil {
             hint("Select a Space to browse GitHub.")
         } else if model.context != location.map(WorkspaceGitHubModel.contextKey) || model.kind != kind || (model.isLoading && model.items == nil) {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            ProgressView().controlSize(.small).padding(11)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             VStack(alignment: .leading, spacing: 0) {
                 if let error = model.error {
                     VStack(alignment: .leading, spacing: 5) {
                         if model.items != nil { Text("Showing previous results").fontWeight(.medium) }
                         Text(error)
-                        Button("Retry") { reload += 1 }.buttonStyle(.link).disabled(model.isLoading)
+                        Button("Retry") { reload += 1 }.controlSize(.small).disabled(model.isLoading)
                     }
                     .font(.system(size: typography.caption))
                     .foregroundStyle(.secondary)
@@ -520,7 +561,7 @@ struct WorkspaceGitHubDetailView: View {
                         Text(WorkspaceGitHub.message(for: error, machine: location.machineLabel))
                             .foregroundStyle(.secondary)
                         Button("Retry") { retry += 1 }
-                            .buttonStyle(.link)
+                            .controlSize(.small)
                     case nil:
                         ProgressView("Loading details…").controlSize(.small)
                     }

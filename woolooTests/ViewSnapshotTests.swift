@@ -322,6 +322,9 @@ final class ViewSnapshotTests: XCTestCase {
         let size = NSSize(width: 880, height: 620)
         try assertSnapshot(render(HerdrSettingsView(socketPath: "/nonexistent.sock", sessionName: "work"), size: size),
                            named: "settings-terminal")
+        // From a herdr-core window: whose file it is, and Save without a reload (#585).
+        try assertSnapshot(render(HerdrSettingsView(socketPath: "", sessionName: "work", isCoreSession: true), size: size),
+                           named: "settings-terminal-core")
         try assertSnapshot(render(HerdrSettingsView(socketPath: "/nonexistent.sock", sessionName: "work",
                                                     showShortcuts: true), size: size),
                            named: "settings-shortcuts")
@@ -763,6 +766,51 @@ final class ViewSnapshotTests: XCTestCase {
                 model.items != nil && !model.isLoading
             }, named: "github-\(tab)")
         }
+        try skipIfRecorded()
+    }
+
+    /// The files column at 700 pt with GitHub asking to sign in, which leaves the room to the files and has a Retry that
+    /// looks like a button, and with a list, which shares the column (#585).
+    func testExplorerOverGitHub() throws {
+        let (sandbox, repo) = try snapshotRepository()
+        defer { sandbox.tearDown() }
+        let defaults = UserDefaults.standard
+        let savedCollapsed = defaults.object(forKey: "GitHubCollapsed")
+        defer { defaults.set(savedCollapsed, forKey: "GitHubCollapsed") }
+        defaults.set(false, forKey: "GitHubCollapsed")
+        for (name, signedIn) in [("explorer-github-sign-in", false), ("explorer-github-list", true)] {
+            let github = WorkspaceGitHubModel(loadRepository: { _ in
+                guard signedIn else { throw WorkspaceFileError.message("To get started with GitHub CLI, please run:  gh auth login") }
+                return WorkspaceGitHubRepository(nameWithOwner: "rarce/wooloo", url: "https://github.com/rarce/wooloo", hasIssuesEnabled: true)
+            }, loadItems: { _, _, _ in
+                [WorkspaceGitHubItem(number: 142, title: "Improve SSH reconnection", url: "https://github.com/rarce/wooloo/issues/142",
+                                     author: .init(login: "roberto"))]
+            })
+            let model = WorkspaceExplorerModel()
+            let view = WorkspaceBrowserView(location: repo, machine: nil, refreshVersion: 0,
+                                            onOpenFile: { _, _, _ in }, onOpenDiff: { _, _, _, _ in }, onNewTab: { _ in },
+                                            onNewSpace: { _, _ in },
+                                            onFindInFolder: { _, _ in }, onOpenWorktree: { _, _ in },
+                                            onOpenCommitFile: { _, _, _ in }, model: model, githubModel: github)
+            try assertSnapshot(render(view, size: NSSize(width: 244, height: 700), settle: 5) {
+                model.listing != nil && !model.isLoading && !github.isLoading && github.needsRoom == signedIn
+                    && (signedIn || github.error != nil)
+            }, named: name)
+        }
+        try skipIfRecorded()
+    }
+
+    /// What a window says of a herdr-core session that is down: the command is code to copy, apart from the prose (#585).
+    func testDownCoreConnection() throws {
+        let detail = HerdrConnectionDetail(
+            text: "Waiting for herdr-core session “work” on this Mac to restart. wooloo keeps trying. If the session is stopped, start it by running this in Terminal:",
+            command: CrewMachines.command("server start", session: "work"), next: "Or choose another session in the sidebar.")
+        let view = ContentUnavailableView {
+            Label("Disconnected", systemImage: "network.slash")
+        } description: {
+            HerdrConnectionDetailView(detail: detail)
+        }
+        try assertSnapshot(render(view, size: NSSize(width: 640, height: 320)), named: "core-disconnected")
         try skipIfRecorded()
     }
 

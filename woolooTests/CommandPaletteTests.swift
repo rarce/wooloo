@@ -158,6 +158,8 @@ final class CommandPaletteTests: XCTestCase {
         let save = WoolooCommandItem.named("editor_save")!
         let cursor = WoolooCommandItem.named("editor_add_cursor_below")!
         XCTAssertFalse(save.isAvailable(everything), "No file is open")
+        XCTAssertFalse(save.isAvailable(preview), "Nothing to save")
+        preview.canSaveDocument = true
         XCTAssertTrue(save.isAvailable(preview))
         XCTAssertFalse(cursor.isAvailable(preview), "A Markdown preview takes no cursors")
         preview.showsSource = true
@@ -369,6 +371,7 @@ final class CommandPaletteTests: XCTestCase {
 
         documents.open(.file, path: "b.md", at: repo)
         await waitUntil("b.md is read") { documents.document(documents.activeID!)?.isLoading == false }
+        documents.documents[documents.documents.firstIndex { $0.id == documents.activeID }!].text += "edited\n"
         commands.perform(.commandPalette)
         let actions = Set(window.commandPalette.results.map(\.item.action))
         XCTAssertTrue(actions.contains("editor_find"), "A Markdown preview can be searched")

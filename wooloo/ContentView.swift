@@ -335,6 +335,7 @@ private struct DestinationContentView: View {
             if !destinations.canAccessActiveDestination { window.showsSettings = false }
         }
         .onReceive(Self.diskChanges) { checkDisk(after: $0) }
+        .onReceive(Self.sheetChanges) { window.sheetChanged($0, in: destinations.nativeWindow) }
         // The poll skips a hidden window; one shown again is checked at once, as on activation.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { notification in
             guard let shown = notification.object as? NSWindow, shown === destinations.nativeWindow,
@@ -412,7 +413,8 @@ private struct DestinationContentView: View {
         }
         .sheet(isPresented: $window.showsSettings) {
             if destinations.canAccessActiveDestination {
-                // A herdr-core connection has no Herdr TUI to reload: its window edits this Mac's settings.
+                // A herdr-core connection has no Herdr TUI to reload: its window edits this Mac's settings, and says so
+                // (`HerdrSettingsScope`).
                 HerdrSettingsView(socketPath: herdr.backendKind == .tui ? herdr.socketPath : "", sessionName: herdr.sessionName,
                               machine: herdr.backendKind == .tui ? herdr.machine : nil,
                               showShortcuts: window.settingsShowShortcuts,
@@ -829,7 +831,8 @@ private struct DestinationContentView: View {
                         set: { destinations.setCollapsed(store, $0) }))
             }
             if let error = destinations.catalogError {
-                SidebarNoticeView(message: error, actionTitle: "Connections…",
+                // With no connection open, the main panel has the button.
+                SidebarNoticeView(message: error, actionTitle: destinations.canAccessActiveDestination ? "Connections…" : nil,
                                   action: { window.showsSessionPicker = true },
                                   dismiss: { destinations.dismissCatalogError() }, inset: 8)
             }
@@ -938,9 +941,13 @@ private struct DestinationContentView: View {
                 if destinations.canAccessActiveDestination { mainContent }
                 else {
                     ContentUnavailableView {
-                        Label(destinations.isActiveDestinationOpen ? "Checking connection…" : "Connection closed in this window", systemImage: "network")
+                        Label(destinations.restorationFailure != nil ? HerdrConnectionWindowState.Failure.title
+                              : destinations.isActiveDestinationOpen ? "Checking connection…" : "Connection closed in this window",
+                              systemImage: "network")
                     } description: {
-                        Text("Your drafts are preserved. Open a connection or save a copy from Connections.")
+                        Text(destinations.restorationFailure?.message
+                             ?? "Your drafts are preserved. Open a connection or save a copy from Connections.")
+                            .textSelection(.enabled)
                     } actions: {
                         Button("Connections…") { window.showsSessionPicker = true }
                     }
@@ -970,12 +977,15 @@ private struct DestinationContentView: View {
                 .lineLimit(1)
                 .help(herdr.machine?.target ?? "This Mac")
             // Session, then the Space inside it: a path, not one phrase.
-            Image(systemName: "chevron.right")
-                .font(.system(size: typography.tiny, weight: .semibold))
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
-            Text(selectedWorkspace?.label ?? "Herdr")
-                .lineLimit(1)
+            if let crumb = SidebarSpaceCopy.crumb(space: selectedWorkspace?.label, backend: herdr.backendKind,
+                                                  isOpen: destinations.canAccessActiveDestination) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: typography.tiny, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+                Text(crumb)
+                    .lineLimit(1)
+            }
             if shortcutPrefixActive {
                 Text("PREFIX")
                     .font(.system(size: typography.caption, weight: .semibold, design: .monospaced))
@@ -1849,6 +1859,10 @@ private struct DestinationContentView: View {
         .merge(with: NotificationCenter.default.publisher(for: WorkspaceFiles.filesDidChange))
         .receive(on: DispatchQueue.main)
 
+    /// Sheets coming and going, in any window; whatever view of this one presents them.
+    private static let sheetChanges = NotificationCenter.default.publisher(for: NSWindow.willBeginSheetNotification)
+        .merge(with: NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification))
+
     /// Open files may have changed on disk: at one location, or anywhere without one.
     private func checkDisk(after notification: Notification) {
         documentStore.checkDisk(at: notification.object as? String)
@@ -2530,9 +2544,11 @@ private struct DestinationContentView: View {
     @ViewBuilder
     private var connectionState: some View {
         if herdr.backendKind == .core, herdr.isServerStopped {
-            ContentUnavailableView("Disconnected", systemImage: "network.slash",
-                                   description: Text(herdr.connectionDetail ?? ""))
-                .textSelection(.enabled)
+            ContentUnavailableView {
+                Label("Disconnected", systemImage: "network.slash")
+            } description: {
+                if let detail = herdr.connectionDetail { HerdrConnectionDetailView(detail: detail) }
+            }
         } else if managesRuntime && herdr.machine == nil && herdr.isServerStopped {
             VStack(spacing: 8) {
                 Image(systemName: "power")
@@ -2590,14 +2606,7 @@ private struct DestinationContentView: View {
                 .font(.system(size: typography.body))
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 440)
-            if let detail = herdr.connectionDetail {
-                Text(detail)
-                    // A socket is a path; herdr-core's line is prose.
-                    .font(.system(size: typography.caption, design: herdr.backendKind == .core ? .default : .monospaced))
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 440)
-                    .textSelection(.enabled)
-            }
+            if let detail = herdr.connectionDetail { HerdrConnectionDetailView(detail: detail) }
         }
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2965,6 +2974,43 @@ struct AgentStatusDot: View {
             }
         }
         .frame(width: 6, height: 6)
+    }
+}
+
+/// What a window whose connection is down says below its message. The command is code: monospaced, on lines of its own
+/// and one click to copy.
+struct HerdrConnectionDetailView: View {
+    let detail: HerdrConnectionDetail
+    @Environment(\.woolooTypography) private var typography
+    @Environment(\.woolooTheme) private var theme
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text(detail.text)
+                .font(.system(size: typography.caption, design: detail.isPath ? .monospaced : .default))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 440)
+            if let command = detail.command {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(command)
+                        .font(typography.swiftUICodeFont)
+                        .foregroundStyle(theme.text)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Copy") { AppActions.copy(command) }
+                        .controlSize(.small)
+                        .accessibilityLabel("Copy the start command")
+                }
+                // Wider than the prose: the command stays on one line where the view around it has room.
+                .frame(maxWidth: 640)
+            }
+            if let next = detail.next {
+                Text(next)
+                    .font(.system(size: typography.caption))
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .textSelection(.enabled)
     }
 }
 

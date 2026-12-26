@@ -915,7 +915,7 @@ final class EditorMultiCursorCoordinator: TextViewCoordinator {
             controller?.handleIndent()
         case .outdentLines:
             controller?.handleIndent(inwards: true)
-        case .save, .find, .findAndReplace, .findNext, .findPrevious, .goToLine, .showChange, .revertChange, .reviewFile,
+        case .save, .saveAs, .find, .findAndReplace, .findNext, .findPrevious, .goToLine, .showChange, .revertChange, .reviewFile,
              .reviewChange, .goBack, .goForward, .toggleOutline, .toggleBlame:
             return false
         }

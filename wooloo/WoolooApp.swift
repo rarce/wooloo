@@ -104,6 +104,9 @@ private struct WoolooCommands: Commands {
 
             // Command-W closes the tab in the main panel rather than the window.
             CommandGroup(replacing: .saveItem) {
+                item(EditorCommand.save.rawValue)
+                item(EditorCommand.saveAs.rawValue)
+                Divider()
                 item("close_current_tab")
                 Button("Close Window") { NSApp.keyWindow?.performClose(nil) }
                     .keyboardShortcut("w", modifiers: [.command, .shift])
