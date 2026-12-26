@@ -561,6 +561,33 @@ final class CoreTerminalInputTests: XCTestCase {
         }
     }
 
+    /// `ctrl+shift+comma` is the key that types a comma without Shift in the layout in use, whatever text macOS gives the
+    /// press (#581), and comes before a `ctrl+comma` recorded the old way.
+    func testABindingWithShiftNamesTheKeyOfTheLayout() throws {
+        func action(_ match: HerdrShortcutMap.Match) -> String? { if case .action(let name) = match { name } else { nil } }
+        func map(_ keys: String) -> HerdrShortcutMap { HerdrShortcutMap(document: HerdrConfigDocument(text: "[keys]\n" + keys)) }
+        for id in ["US", "Spanish-ISO", "LatinAmerican", "German", "Italian-Pro"] {
+            let layout = try keyboardLayout(id)
+            func press(_ symbol: String, _ keys: String) throws -> String? {
+                let code = try XCTUnwrap((UInt16(0)...50).first { TerminalKeyboardLayout.translate($0, modifiers: 0, in: layout).text == symbol }, id)
+                return action(map(keys).match(try event(code, [.control, .shift], in: layout), prefixPending: false, layout: { layout }))
+            }
+            let names = [",": "comma", ".": "period", "-": "minus"]
+            for (symbol, name) in names {
+                XCTAssertEqual(try press(symbol, "zoom = \"ctrl+shift+\(name)\"\nhelp = \"ctrl+\(name)\"\n"), "zoom", "\(id) \(symbol)")
+                // No other key of the layout runs it.
+                for (other, _) in names where other != symbol {
+                    XCTAssertNil(try press(other, "zoom = \"ctrl+shift+\(name)\"\n"), "\(id) \(other) for \(symbol)")
+                }
+                XCTAssertNil(try press(symbol, "zoom = \"ctrl+shift+slash\"\n"), "\(id) \(symbol) for /")
+            }
+        }
+        let us = try keyboardLayout("US"), tabs = map("switch_tab = \"ctrl+shift+1..9\"\n")
+        for (number, code) in zip(1...9, [18, 19, 20, 21, 23, 22, 26, 28, 25] as [UInt16]) {
+            XCTAssertEqual(action(tabs.match(try event(code, [.control, .shift], in: us), prefixPending: false, layout: { us })), "switch_tab_\(number)")
+        }
+    }
+
     /// wooloo's shortcuts take the same key as the programs: ⌃И on Russian and ⌃Β on Greek are the ⌃B prefix, and the key
     /// after it is the Latin letter too.
     func testShortcutsAreTheirLatinLettersOnALayoutWithoutThem() throws {
@@ -568,7 +595,7 @@ final class CoreTerminalInputTests: XCTestCase {
         func isPrefix(_ match: HerdrShortcutMap.Match) -> Bool { if case .prefix = match { true } else { false } }
         func map(_ keys: String) -> HerdrShortcutMap { HerdrShortcutMap(document: HerdrConfigDocument(text: "[keys]\n" + keys)) }
         let bindings = map("prefix = \"ctrl+b\"\nzoom = \"ctrl+g\"\nsettings = \"prefix+shift+v\"\n")
-        for id in ["Russian", "Greek", "Ukrainian", "Hebrew", "Arabic", "US"] {
+        for id in ["Russian", "Greek", "Ukrainian", "Hebrew", "Arabic", "ArabicPC", "Arabic-AZERTY", "US"] {
             let layout = try keyboardLayout(id)
             func match(_ keyCode: UInt16, _ flags: NSEvent.ModifierFlags, in map: HerdrShortcutMap, pending: Bool = false) throws -> HerdrShortcutMap.Match {
                 map.match(try event(keyCode, flags, in: layout), prefixPending: pending, layout: { layout })
@@ -576,6 +603,7 @@ final class CoreTerminalInputTests: XCTestCase {
             XCTAssertTrue(isPrefix(try match(11, .control, in: bindings)), id)
             XCTAssertTrue(isPrefix(try match(11, [.control, .command], in: map(""))), "\(id): wooloo's own ⌃⌘B")
             XCTAssertEqual(action(try match(5, .control, in: bindings)), "zoom", id)
+            XCTAssertEqual(action(try match(11, [], in: map("zoom = \"prefix+b\"\n"), pending: true)), "zoom", id)
             XCTAssertEqual(action(try match(9, [], in: bindings, pending: true)), "split_vertical", "\(id): prefix+v, a default")
             if id == "Russian" || id == "Greek" {
                 XCTAssertEqual(action(try match(9, .shift, in: bindings, pending: true)), "settings", id)
