@@ -201,8 +201,8 @@ public final class VTTerminal {
     private var mouseEncoder: GhosttyMouseEncoder?
     private var mouseEvent: GhosttyMouseEvent?
     private var imageIterator: GhosttyRenderStateImageIterator?
-    private var search: GhosttySearch?
-    private var searchNeedle: String?
+    private var search: VTSearchIndex?
+    private var selectionPins: [Bool: SelectionPin] = [:]
     private var shownImagesGeneration: UInt64 = 0
     /// Converted pixels of the images last shown, by `imageID:generation`.
     private var imagePixels: [String: (data: Data, format: TerminalImage.Format)] = [:]
@@ -297,7 +297,7 @@ public final class VTTerminal {
 
     deinit {
         ghostty_tracked_grid_ref_free(historyAnchor)
-        ghostty_search_free(search)
+        for pin in selectionPins.values { ghostty_tracked_grid_ref_free(pin.row) }
         ghostty_render_state_image_iterator_free(imageIterator)
         ghostty_mouse_event_free(mouseEvent)
         ghostty_mouse_encoder_free(mouseEncoder)
@@ -644,218 +644,287 @@ public final class VTTerminal {
     /// users of the terminal a turn between calls, and selects a match with `selectMatch`.
     public func beginFind(_ needle: String) -> Bool {
         guard !needle.isEmpty else { endSearch(); return false }
-        if search == nil, ghostty_search_new(nil, &search, terminal) != GHOSTTY_SUCCESS { return false }
-        if searchNeedle != needle {
-            let bytes = Array(needle.utf8)
-            let set = bytes.withUnsafeBufferPointer { buffer -> GhosttyResult in
-                var value = GhosttyString(ptr: buffer.baseAddress, len: buffer.count)
-                return ghostty_search_set(search, GHOSTTY_SEARCH_OPT_NEEDLE, &value)
-            }
-            guard set == GHOSTTY_SUCCESS else { return false }
-            searchNeedle = needle
+        let index = VTSearchIndex(needle: needle)
+        if search?.needle != index.needle {
+            endSearch()
+            search = index
         }
         return true
     }
 
-    /// One bounded step of the search: feeds it the terminal's next chunk and searches that
-    /// chunk. True once it has caught up with the terminal.
+    /// One bounded step of the search: copies the next rows and searches them. True once it has caught up with the
+    /// terminal.
     public func continueFind() -> Bool {
-        guard let search else { return true }
-        let started = searchClock()
-        defer { lastFindStepNanoseconds = searchClock() &- started }
-        guard timedFeed(search) else { return true }
-        var status = GHOSTTY_SEARCH_STATUS_RUNNING
-        repeat {
-            guard ghostty_search_tick(search, &status) == GHOSTTY_SUCCESS else { return true }
-        } while status == GHOSTTY_SEARCH_STATUS_RUNNING
-        return status == GHOSTTY_SEARCH_STATUS_COMPLETE
+        guard search != nil else { return true }
+        let started = DispatchTime.now().uptimeNanoseconds
+        defer { lastFindStepNanoseconds = DispatchTime.now().uptimeNanoseconds &- started }
+        stepSearch()
+        return search?.isComplete != false
     }
 
-    /// The clock the search's pacing reads (nanoseconds); tests replace it.
-    public var searchClock: () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
     /// How long the last `continueFind` step took: a caller that holds a lock around it sleeps
     /// a multiple of this between steps to keep the lock's duty low.
     public private(set) var lastFindStepNanoseconds: UInt64 = 0
-    /// After a feed slower than this, `followMatch` waits for the terminal to be quiet.
-    public static let slowFeedNanoseconds: UInt64 = 3_000_000
-    /// How long the terminal must be quiet before a put-off feed runs.
-    public static let quietNanoseconds: UInt64 = 250_000_000
-    private var lastChangeAt: UInt64?
-    private var firstPendingAt: UInt64?
-    /// The longest a put-off feed waits while the terminal keeps changing.
-    public static let maximumStalenessNanoseconds: UInt64 = 1_000_000_000
-    /// How many times the search was fed, for tests of the pacing.
-    public private(set) var searchFeedCount = 0
-    private var lastFeedNanoseconds: UInt64 = 0
+    /// How many cells of history one step copies and searches, besides the screen: well under a millisecond, and a full
+    /// 10 MB history in about 20 steps. Tests make it smaller.
+    public var searchStepCells = 60_000
+    /// How many steps the search made, each of which reads the matches in the viewport again.
+    public private(set) var searchStepCount = 0
+    /// The matches in the viewport after the last step.
+    private var shownMatches: [(start: (column: Int, row: Int), end: (column: Int, row: Int), isSelected: Bool)] = []
 
-    /// Where the viewport was at the last feed: a scroll since then makes the cached match list wrong.
-    private var viewportAtFeed = ViewportKey(place: 0, cols: 0, rows: 0)
-
-    /// A key for the viewport's place that output at the bottom does not change: the live screen, or the
-    /// first row of the older lines shown.
-    private struct ViewportKey: Equatable {
-        let place: Int
-        let cols: Int
-        let rows: Int
-    }
-
-    /// A resize counts as moving the viewport: the cached match list is in the old grid's cells.
-    private var viewportKey: ViewportKey {
+    private func stepSearch() {
         let position = scrollPosition
-        return ViewportKey(place: position.offset + position.length >= position.total ? -1 : position.offset,
-                           cols: cols, rows: rows)
+        let screen = VTSearchIndex.Screen(generation: historyGeneration, firstRow: prunedRows,
+                                          activeRow: prunedRows + max(0, position.total - position.length),
+                                          endRow: prunedRows + position.total, cols: cols)
+        // A program that opens the alternate screen again finds it empty.
+        if isAlternateScreen, historyGeneration != searchedGeneration { dropPin(alternate: true) }
+        let pinned = pinnedSelection()
+        if historyGeneration == searchedGeneration, let pinned { search?.moveSelection(toRow: pinned.row) }
+        searchedGeneration = historyGeneration
+        search?.advance(to: screen, rows: max(1, searchStepCells / cols),
+                        isWrapped: { isRowSoftWrapped($0 - prunedRows) }, read: searchText)
+        // Back from a full-screen program, its match is selected again.
+        if let pinned, search?.isComplete == true, search?.selected == nil { search?.select(at: pinned) }
+        pinSelection()
+        readShownMatches()
     }
 
-    private func timedFeed(_ search: GhosttySearch) -> Bool {
-        viewportAtFeed = viewportKey
-        let started = searchClock()
-        let result = ghostty_search_feed(search)
-        searchFeedCount += 1
-        cachedViewportMatches = result == GHOSTTY_SUCCESS ? readViewportMatches() : []
-        followPending = false
-        firstPendingAt = nil
-        lastFeedNanoseconds = searchClock() &- started
-        return result == GHOSTTY_SUCCESS
+    /// The row of the selected match, which libghostty moves with its text, and the match's offset in it. One for each
+    /// screen (the alternate one is true): a full-screen program leaves the main screen's selection as it was.
+    private struct SelectionPin {
+        let row: GhosttyTrackedGridRef
+        let offset: Int
+        let size: [Int]
+    }
+    private var searchedGeneration: UInt64 = 0
+
+    /// Where the text of this screen's selected match is now: above the first row once it is gone, nil after a resize.
+    private func pinnedSelection() -> VTSearchPlace? {
+        guard let pin = selectionPins[isAlternateScreen], pin.size == [cols, rows] else { return nil }
+        var point = GhosttyPointCoordinate()
+        let found = ghostty_tracked_grid_ref_point(pin.row, GHOSTTY_POINT_TAG_SCREEN, &point) == GHOSTTY_SUCCESS
+        return VTSearchPlace(row: found ? prunedRows + Int(point.y) : prunedRows - 1, offset: pin.offset)
+    }
+
+    private func pinSelection() {
+        let alternate = isAlternateScreen
+        guard let selected = search?.selected else {
+            if search?.isComplete != false { dropPin(alternate: alternate) }
+            return
+        }
+        let point = GhosttyPoint(tag: GHOSTTY_POINT_TAG_SCREEN, value: GhosttyPointValue(
+            coordinate: GhosttyPointCoordinate(x: 0, y: UInt32(clamping: selected.row - prunedRows))))
+        if let pin = selectionPins[alternate] {
+            guard ghostty_tracked_grid_ref_set(pin.row, terminal, point) == GHOSTTY_SUCCESS else { return dropPin(alternate: alternate) }
+            selectionPins[alternate] = SelectionPin(row: pin.row, offset: selected.offset, size: [cols, rows])
+        } else {
+            var row: GhosttyTrackedGridRef?
+            guard ghostty_terminal_grid_ref_track(terminal, point, &row) == GHOSTTY_SUCCESS, let row else { return }
+            selectionPins[alternate] = SelectionPin(row: row, offset: selected.offset, size: [cols, rows])
+        }
+    }
+
+    private func dropPin(alternate: Bool) {
+        if let pin = selectionPins.removeValue(forKey: alternate) { ghostty_tracked_grid_ref_free(pin.row) }
+    }
+
+    /// How many cells without text end a row that wraps, as an erase or a resize can leave it; nil when it does not wrap.
+    private func blanksBeforeWrap(inRow screenRow: Int) -> Int? {
+        guard isRowSoftWrapped(screenRow) else { return nil }
+        var blanks = 0
+        for x in stride(from: cols - 1, through: 0, by: -1) {
+            let point = GhosttyPoint(tag: GHOSTTY_POINT_TAG_SCREEN, value: GhosttyPointValue(
+                coordinate: GhosttyPointCoordinate(x: UInt16(clamping: x), y: UInt32(clamping: screenRow))))
+            var ref = GhosttyGridRef()
+            var cell: GhosttyCell = 0
+            var wide = GHOSTTY_CELL_WIDE_NARROW, hasText = false
+            guard ghostty_terminal_grid_ref(terminal, point, &ref) == GHOSTTY_SUCCESS,
+                  ghostty_grid_ref_cell(&ref, &cell) == GHOSTTY_SUCCESS,
+                  ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &wide) == GHOSTTY_SUCCESS,
+                  ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_TEXT, &hasText) == GHOSTTY_SUCCESS else { break }
+            // The last cell is left out when a wide character did not fit in it.
+            if wide == GHOSTTY_CELL_WIDE_SPACER_HEAD { continue }
+            if hasText || wide == GHOSTTY_CELL_WIDE_SPACER_TAIL { break }
+            blanks += 1
+        }
+        return blanks
+    }
+
+    /// Copies the text of some rows, by their absolute numbers, to search it.
+    private func searchText(_ range: Range<Int>) -> VTSearchText {
+        func text(_ bytes: UnsafeRawBufferPointer) -> VTSearchText {
+            VTSearchText(bytes, rows: range, blanksBeforeWrap: { blanksBeforeWrap(inRow: $0 - prunedRows) })
+        }
+        let empty = UnsafeRawBufferPointer(start: nil, count: 0)
+        guard !range.isEmpty else { return text(empty) }
+        func ref(x: Int, row: Int) -> GhosttyGridRef? {
+            var ref = GhosttyGridRef()
+            let point = GhosttyPoint(tag: GHOSTTY_POINT_TAG_SCREEN, value: GhosttyPointValue(
+                coordinate: GhosttyPointCoordinate(x: UInt16(clamping: x), y: UInt32(clamping: row - prunedRows))))
+            return ghostty_terminal_grid_ref(terminal, point, &ref) == GHOSTTY_SUCCESS ? ref : nil
+        }
+        guard let start = ref(x: 0, row: range.lowerBound), let end = ref(x: cols - 1, row: range.upperBound - 1) else { return text(empty) }
+        var formatter: GhosttyFormatter?
+        guard ghostty_formatter_terminal_new(nil, &formatter, terminal) == GHOSTTY_SUCCESS, let formatter else { return text(empty) }
+        defer { ghostty_formatter_free(formatter) }
+        // One line per row of the screen, with the spaces the program wrote: `VTSearchText` joins the wrapped ones.
+        var selection = GhosttySelection(start: start, end: end, rectangle: false)
+        var trim = false
+        var bytes: UnsafeMutablePointer<UInt8>?
+        var count = 0
+        guard ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_TRIM, &trim) == GHOSTTY_SUCCESS,
+              ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection) == GHOSTTY_SUCCESS,
+              ghostty_formatter_format_alloc(formatter, nil, &bytes, &count) == GHOSTTY_SUCCESS else { return text(empty) }
+        defer { ghostty_free(nil, bytes, count) }
+        return text(UnsafeRawBufferPointer(start: bytes, count: count))
+    }
+
+    /// Searches the rows in the viewport, whose matches are therefore never older than what is on screen.
+    private func readShownMatches() {
+        shownMatches = []
+        searchStepCount += 1
+        guard let search else { return }
+        let position = scrollPosition
+        let shown = prunedRows + position.offset ..< prunedRows + position.offset + position.length
+        let reach = search.reach(cols: cols)
+        // A match can start above the viewport or end below it.
+        let from = max(prunedRows, shown.lowerBound - reach)
+        let text = searchText(from..<min(prunedRows + position.total, shown.upperBound + reach))
+        let isASCII = text.rows.map(\.isASCII)
+        var columns: [Int: [Int]] = [:]
+        func column(_ place: VTSearchPlace) -> Int {
+            if isASCII[place.row - from] { return min(place.offset, cols - 1) }
+            let map = columns[place.row] ?? byteColumns(ofViewportRow: place.row - shown.lowerBound)
+            columns[place.row] = map
+            return place.offset < map.count ? map[place.offset] : cols - 1
+        }
+        text.matches(of: search.needle, startingIn: from..<shown.upperBound) { start, end in
+            guard end.row >= shown.lowerBound else { return }
+            shownMatches.append((
+                start: start.row < shown.lowerBound ? (0, 0) : (column(start), start.row - shown.lowerBound),
+                end: end.row >= shown.upperBound ? (cols - 1, shown.count - 1) : (column(end), end.row - shown.lowerBound),
+                isSelected: start == search.selected))
+        }
+    }
+
+    /// The column of each byte of a row's text, for a row with characters of more than one byte.
+    private func byteColumns(ofViewportRow row: Int) -> [Int] {
+        var columns: [Int] = []
+        var codepoints = [UInt32](repeating: 0, count: 32)
+        for x in 0..<cols {
+            let point = GhosttyPoint(tag: GHOSTTY_POINT_TAG_VIEWPORT, value: GhosttyPointValue(
+                coordinate: GhosttyPointCoordinate(x: UInt16(clamping: x), y: UInt32(clamping: row))))
+            var ref = GhosttyGridRef()
+            var cell: GhosttyCell = 0
+            var wide = GHOSTTY_CELL_WIDE_NARROW
+            guard ghostty_terminal_grid_ref(terminal, point, &ref) == GHOSTTY_SUCCESS,
+                  ghostty_grid_ref_cell(&ref, &cell) == GHOSTTY_SUCCESS,
+                  ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &wide) == GHOSTTY_SUCCESS else { break }
+            if wide == GHOSTTY_CELL_WIDE_SPACER_TAIL || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD { continue }
+            var count = 0
+            if ghostty_grid_ref_graphemes(&ref, &codepoints, codepoints.count, &count) == GHOSTTY_OUT_OF_SPACE {
+                codepoints = [UInt32](repeating: 0, count: count)
+                _ = ghostty_grid_ref_graphemes(&ref, &codepoints, codepoints.count, &count)
+            }
+            // A cell nothing was written to is a space.
+            let length = count == 0 ? 1 : codepoints[..<min(count, codepoints.count)].reduce(0) {
+                $0 + (Unicode.Scalar($1).map { UTF8.width($0) } ?? 3)
+            }
+            columns.append(contentsOf: repeatElement(x, count: length))
+        }
+        return columns
     }
 
     /// Selects the next older or newer match, wrapping around, and scrolls to show it.
     public func selectMatch(older: Bool) -> TerminalSearchMatch? {
-        guard let search,
-              (older ? ghostty_search_select_next(search) : ghostty_search_select_prev(search)) == GHOSTTY_SUCCESS
-        else { return nil }
-        var total = 0, index = 0
-        _ = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_TOTAL_MATCHES, &total)
-        _ = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, &index)
+        guard search != nil else { return nil }
+        stepSearch()
+        guard let place = search?.select(older: older), let search, let number = search.ordinal(of: place) else { return nil }
+        pinSelection()
+        let position = scrollPosition
+        let top = prunedRows + position.offset
+        var last = place.row
+        searchText(place.row..<min(place.row + search.reach(cols: cols) + 1, prunedRows + position.total))
+            .matches(of: search.needle, startingIn: place.row..<place.row + 1) { start, end in if start == place { last = end.row } }
+        // As libghostty: a match with any row in view does not scroll; another goes to the first row.
+        if last < top || place.row >= top + position.length { scroll(by: place.row - top) }
+        readShownMatches()
         let shown = selectedMatchInViewport()
-        return TerminalSearchMatch(index: index + 1, total: total, start: shown?.start, end: shown?.end)
+        return TerminalSearchMatch(index: number, total: search.total, start: shown?.start, end: shown?.end)
     }
 
-    /// Where the selected match is in the viewport now, after output or a scroll moved it;
-    /// nil when nothing is selected or it is out of view.
+    /// Where the selected match was in the viewport at the last step, clamped as in `viewportMatches`; nil when nothing
+    /// is selected or it is out of view.
     public func selectedMatchInViewport() -> (start: (column: Int, row: Int), end: (column: Int, row: Int))? {
-        guard let search else { return nil }
-        var selection = GhosttySelection()
-        guard ghostty_search_get(search, GHOSTTY_SEARCH_DATA_SELECTED_MATCH, &selection) == GHOSTTY_SUCCESS else { return nil }
-        var start = GhosttyPointCoordinate(), end = GhosttyPointCoordinate()
-        guard ghostty_terminal_point_from_grid_ref(terminal, &selection.start, GHOSTTY_POINT_TAG_VIEWPORT, &start) == GHOSTTY_SUCCESS,
-              ghostty_terminal_point_from_grid_ref(terminal, &selection.end, GHOSTTY_POINT_TAG_VIEWPORT, &end) == GHOSTTY_SUCCESS,
-              Int(start.y) < rows, Int(end.y) < rows
-        else { return nil }
-        return ((Int(start.x), Int(start.y)), (Int(end.x), Int(end.y)))
+        shownMatches.first { $0.isSelected }.map { ($0.start, $0.end) }
     }
 
-    /// The selected match's place after the terminal changed: the search first catches up
-    /// (one bounded step), which also drops a match that left the scrollback.
-    ///
-    /// With a long history a feed takes tens of milliseconds, under the lock a frame holds. After a
-    /// slow one, frames that keep changing do not feed: the match keeps its place and the feed
-    /// follows once the terminal has been quiet (`followIsDue`, then `followWhenQuiet`).
+    /// The selected match's place after the terminal changed or was scrolled: the search first catches up, by one
+    /// bounded step.
     public func followMatch() -> (start: (column: Int, row: Int), end: (column: Int, row: Int))? {
-        guard let search else { return nil }
-        // A scroll moved what the cached viewport matches refer to: the list is read after a feed.
-        if lastFeedNanoseconds > Self.slowFeedNanoseconds, viewportKey == viewportAtFeed {
-            let now = searchClock()
-            lastChangeAt = now
-            if !followPending { firstPendingAt = now }
-            followPending = true
-            // Output that never pauses still catches the search up once its staleness bound is reached.
-            if followIsDue { _ = timedFeed(search) }
-            return selectedMatchInViewport()
-        }
-        _ = timedFeed(search)
+        guard search != nil else { return nil }
+        stepSearch()
         return selectedMatchInViewport()
     }
 
-    /// Whether a feed was put off and the terminal has been quiet long enough for it.
-    public var followIsDue: Bool {
-        guard followPending, let last = lastChangeAt else { return false }
-        let now = searchClock()
-        if now &- last >= Self.quietNanoseconds { return true }
-        // A terminal that never goes quiet (an agent redrawing its status line) still catches up:
-        // at most one feed per max(1 s, 10 × a feed), so about 10% of the lock at the worst.
-        if let first = firstPendingAt, now &- first >= max(Self.maximumStalenessNanoseconds, lastFeedNanoseconds &* 10) { return true }
-        return false
-    }
+    /// Whether rows of the terminal are still to be searched: the caller should call `followMatch` again soon. Output
+    /// alone does not get there; a resize or a program that leaves the other screen does, since everything is searched
+    /// again, and a large burst.
+    public var followPending: Bool { search?.isComplete == false }
 
-    /// Whether a feed is waiting for the terminal to be quiet (the caller should look again later).
-    public private(set) var followPending = false
-
-    /// The trailing feed: catches the search up after the terminal went quiet.
-    public func followWhenQuiet() -> (start: (column: Int, row: Int), end: (column: Int, row: Int))? {
-        guard let search else { followPending = false; return nil }
-        _ = timedFeed(search)
-        return selectedMatchInViewport()
-    }
-
-    /// The matches in the viewport after the last feed, in viewport cells (both ends included), clipped to the
-    /// visible rows: libghostty lists whole pages, so a match above or below is dropped, and one that starts
-    /// above (or ends below) is clamped to the first (or last) cell. In reading order.
-    ///
-    /// The list is read from libghostty only right after a feed, when its page references are fresh, and kept
-    /// here: reading it later, with the terminal changed and a feed pending, could follow stale references.
-    /// So this returns that copy, in the viewport as it was at the feed.
+    /// The matches in the viewport after the last step, in viewport cells (both ends included): one that starts above
+    /// (or ends below) is clamped to the first (or last) cell. In reading order.
     public func viewportMatches() -> [(start: (column: Int, row: Int), end: (column: Int, row: Int))] {
-        search == nil ? [] : cachedViewportMatches
+        shownMatches.map { ($0.start, $0.end) }
     }
 
-    /// How many times the list was read from libghostty: once per feed, never between feeds.
-    public private(set) var viewportMatchReads = 0
-    private var cachedViewportMatches: [(start: (column: Int, row: Int), end: (column: Int, row: Int))] = []
-
-    private func readViewportMatches() -> [(start: (column: Int, row: Int), end: (column: Int, row: Int))] {
-        viewportMatchReads += 1
-        guard let search else { return [] }
-        var probe = GhosttySelectionBuffer(ptr: nil, cap: 0, len: 0)
-        let asked = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &probe)
-        guard asked == GHOSTTY_OUT_OF_SPACE, probe.len > 0 else { return [] }
-        var storage = [GhosttySelection](repeating: GhosttySelection(), count: probe.len)
-        let written = storage.withUnsafeMutableBufferPointer { buffer -> Int in
-            var out = GhosttySelectionBuffer(ptr: buffer.baseAddress, cap: buffer.count, len: 0)
-            guard ghostty_search_get(search, GHOSTTY_SEARCH_DATA_VIEWPORT_MATCHES, &out) == GHOSTTY_SUCCESS else { return 0 }
-            return out.len
-        }
-        var found: [(start: (column: Int, row: Int), end: (column: Int, row: Int))] = []
-        for index in 0..<min(written, storage.count) {
-            var selection = storage[index]
-            var start = GhosttyPointCoordinate(), end = GhosttyPointCoordinate()
-            let startShown = ghostty_terminal_point_from_grid_ref(terminal, &selection.start, GHOSTTY_POINT_TAG_VIEWPORT, &start) == GHOSTTY_SUCCESS
-                && Int(start.y) < rows
-            let endShown = ghostty_terminal_point_from_grid_ref(terminal, &selection.end, GHOSTTY_POINT_TAG_VIEWPORT, &end) == GHOSTTY_SUCCESS
-                && Int(end.y) < rows
-            switch (startShown, endShown) {
-            case (true, true): found.append(((Int(start.x), Int(start.y)), (Int(end.x), Int(end.y))))
-            case (false, true): found.append(((0, 0), (Int(end.x), Int(end.y))))
-            case (true, false): found.append(((Int(start.x), Int(start.y)), (cols - 1, rows - 1)))
-            case (false, false): continue
-            }
-        }
-        return found.sorted { ($0.start.row, $0.start.column) < ($1.start.row, $1.start.column) }
-    }
-
-    /// Where the open search stands, read from the search's own state: it never reads the terminal,
-    /// so it is cheap and does not feed. Nil when no search is open.
+    /// Where the open search stands as of its last step. It never reads the terminal. Nil when no search is open.
     public func searchStatus() -> TerminalSearchStatus? {
         guard let search else { return nil }
-        var total = 0
-        var status = GHOSTTY_SEARCH_STATUS_FEED_REQUIRED
-        _ = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_TOTAL_MATCHES, &total)
-        _ = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_STATUS, &status)
-        var index = 0
-        let selected = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, &index) == GHOSTTY_SUCCESS
-        return TerminalSearchStatus(total: total, selected: selected ? index + 1 : nil,
-                                    complete: status == GHOSTTY_SEARCH_STATUS_COMPLETE)
+        return TerminalSearchStatus(total: search.total, selected: search.selected.flatMap(search.ordinal(of:)),
+                                    complete: search.isComplete)
     }
 
     /// Whether a search is open: it is kept up to date as output arrives, until `endSearch()`.
     public var isSearching: Bool { search != nil }
 
-    /// Ends a search and frees what it tracks in the terminal.
+    /// Ends a search and frees what it found.
     public func endSearch() {
-        ghostty_search_free(search)
         search = nil
-        searchNeedle = nil
-        lastFeedNanoseconds = 0
-        followPending = false
+        dropPin(alternate: false)
+        dropPin(alternate: true)
+        shownMatches = []
+    }
+
+    /// Every match of `needle` as libghostty's own search finds them, oldest first, in rows from the first one held
+    /// (tests only: what ours is checked against).
+    public func libraryMatches(_ needle: String) -> [(start: (column: Int, row: Int), end: (column: Int, row: Int))] {
+        var search: GhosttySearch?
+        guard ghostty_search_new(nil, &search, terminal) == GHOSTTY_SUCCESS else { return [] }
+        defer { ghostty_search_free(search) }
+        let bytes = Array(needle.utf8)
+        bytes.withUnsafeBufferPointer { buffer in
+            var value = GhosttyString(ptr: buffer.baseAddress, len: buffer.count)
+            _ = ghostty_search_set(search, GHOSTTY_SEARCH_OPT_NEEDLE, &value)
+        }
+        guard ghostty_search_run(search) == GHOSTTY_SUCCESS else { return [] }
+        var count = 0
+        _ = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_TOTAL_MATCHES, &count)
+        var found = [GhosttySelection](repeating: GhosttySelection(), count: count)
+        found.withUnsafeMutableBufferPointer { buffer in
+            var out = GhosttySelectionBuffer(ptr: buffer.baseAddress, cap: buffer.count, len: 0)
+            _ = ghostty_search_get(search, GHOSTTY_SEARCH_DATA_MATCHES, &out)
+        }
+        return found.reversed().compactMap { match in
+            var match = match
+            var start = GhosttyPointCoordinate(), end = GhosttyPointCoordinate()
+            guard ghostty_terminal_point_from_grid_ref(terminal, &match.start, GHOSTTY_POINT_TAG_SCREEN, &start) == GHOSTTY_SUCCESS,
+                  ghostty_terminal_point_from_grid_ref(terminal, &match.end, GHOSTTY_POINT_TAG_SCREEN, &end) == GHOSTTY_SUCCESS
+            else { return nil }
+            return ((Int(start.x), Int(start.y)), (Int(end.x), Int(end.y)))
+        }
     }
 
     // MARK: Images

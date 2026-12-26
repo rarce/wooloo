@@ -504,8 +504,8 @@ final class CoreTerminalInputTests: XCTestCase {
     }
 
     /// #574 on a Herdr connection, where the server encodes the key: ⌃- and ⌃⌥- carry "_" as their generated text, which
-    /// has its encoder send ^_ to a program with no keyboard protocol. Everything else carries none. The bytes are what
-    /// Herdr 0.9.5 was measured with; what it then writes to the program cannot be checked without a server.
+    /// has its encoder send ^_ to a program with no keyboard protocol. Everything else carries none. Herdr 0.9.5, given
+    /// these, wrote 1f, 1b 1f and (for ⌃@) 00 to a raw-mode program, and `CSI u` to one that asked for the kitty protocol.
     func testHerdrIsGivenTheTextOfControlMinus() {
         func wire(_ key: UInt8, modifiers: UInt8, text: [UInt8]) -> Data {
             // ClientShellPaneInput of one key: pane, count, Key, Char, the character, modifiers, Press, repeat,
@@ -625,74 +625,112 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertGreaterThan(vt.scrollbackState.minRow, 0)
     }
 
-    /// With a long history one feed of the search takes tens of milliseconds, under the presentation's lock:
-    /// after a slow one, frames that keep changing do not feed, and a quiet 250 ms does, once.
-    func testASlowSearchFeedWaitsForTheTerminalToBeQuiet() throws {
+    /// #484: a search reads the history in steps of a bounded number of rows, newest first, and each frame of output is
+    /// searched at once whatever the history holds: it is never put off, and never searches the history again.
+    func testASearchReadsTheHistoryInBoundedStepsAndFollowsEveryFrame() throws {
         let vt = try VTTerminal(cols: 100, rows: 24)
-        vt.write(Data((1...500).map { "needle \($0)" }.joined(separator: "\r\n").utf8))
-        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000; var tick: UInt64 = 10_000_000 }
-        let clock = Clock()
-        vt.searchClock = { clock.now += clock.tick; return clock.now }
-        // An explicit find feeds at once, and times its feed.
-        XCTAssertNotNil(vt.find("needle 4"))
-        let feeds = vt.searchFeedCount
-        XCTAssertGreaterThan(vt.lastFindStepNanoseconds, VTTerminal.slowFeedNanoseconds, "A step is timed")
-        let place = vt.selectedMatchInViewport()
-        // Frames that keep changing do not feed, however long they go on.
-        clock.tick = 1_000_000
-        for _ in 0..<40 { _ = vt.followMatch() }
-        XCTAssertEqual(vt.searchFeedCount, feeds, "No feed while the terminal keeps changing")
-        XCTAssertTrue(vt.followPending)
-        XCTAssertFalse(vt.followIsDue, "Not quiet yet")
-        XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, place?.start.row, "The highlight keeps its place")
-        // Quiet for 250 ms: one feed.
-        clock.now += VTTerminal.quietNanoseconds
-        XCTAssertTrue(vt.followIsDue)
-        clock.tick = 10_000_000
-        _ = vt.followWhenQuiet()
-        XCTAssertEqual(vt.searchFeedCount, feeds + 1, "The quiet feed runs once")
-        XCTAssertFalse(vt.followPending)
-        XCTAssertFalse(vt.followIsDue)
-        // Another explicit find feeds at once, with a change pending.
+        vt.write(Data((1...1000).map { "needle \($0)" }.joined(separator: "\r\n").utf8))
+        vt.searchStepCells = 10_000
+        XCTAssertTrue(vt.beginFind("needle"))
+        var totals: [Int] = []
+        while !vt.continueFind() { totals.append(try XCTUnwrap(vt.searchStatus()?.total)) }
+        XCTAssertEqual(totals, (1...9).map { 24 + $0 * 100 }, "The screen, and 100 rows of history a step")
+        XCTAssertEqual(vt.searchStatus(), TerminalSearchStatus(total: 1000, selected: nil, complete: true))
+        for frame in 1...50 {
+            vt.write(Data("\r\nneedle again".utf8))
+            _ = vt.followMatch()
+            XCTAssertFalse(vt.followPending)
+            XCTAssertEqual(vt.searchStatus()?.total, 1000 + frame)
+        }
+        // A burst of more rows than a step takes several, and the matches on screen are right meanwhile.
+        vt.write(Data((1...250).map { "\r\nneedle \($0)" }.joined().utf8))
         _ = vt.followMatch()
         XCTAssertTrue(vt.followPending)
-        XCTAssertNotNil(vt.find("needle 4", older: false))
-        XCTAssertGreaterThan(vt.searchFeedCount, feeds + 1, "An explicit find feeds")
-        XCTAssertFalse(vt.followPending, "and settles what was waiting")
+        XCTAssertEqual(vt.viewportMatches().count, 24)
+        while vt.followPending { _ = vt.followMatch() }
+        XCTAssertEqual(vt.searchStatus()?.total, 1300)
     }
 
-    /// A terminal that redraws every 100 ms is never quiet for 250 ms: its search still catches up, at most
-    /// about once per max(1 s, 10 × a feed).
-    func testASearchOnATerminalThatNeverGoesQuietStillCatchesUp() throws {
-        let vt = try VTTerminal(cols: 100, rows: 24)
-        vt.write(Data((1...500).map { "needle \($0)" }.joined(separator: "\r\n").utf8))
-        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000; var tick: UInt64 = 10_000_000 }
-        let clock = Clock()
-        vt.searchClock = { clock.now += clock.tick; return clock.now }
-        XCTAssertNotNil(vt.find("needle 4"))
-        let feeds = vt.searchFeedCount
-        // 40 frames over 3 s, one every 75 ms, the feed itself 20 ms.
-        clock.tick = 10_000_000
-        for _ in 0..<40 {
-            clock.now += 75_000_000
+    /// Our search against libghostty's own, over output that wraps, erases, scrolls regions, resizes and prunes. Two of
+    /// libghostty's answers are not expected here: it misses a match in the first cell of the terminal, and it joins the
+    /// text on both sides of blank cells in a line that wraps, so rows are not left with blanks before a wrap.
+    func testTheSearchFindsWhatLibghosttysSearchFinds() throws {
+        var random = SplitMix64(seed: 484)
+        let pieces = ["e", "E", "ee", "needle", "Needle ", "ne", "edle", "日本", "語", "é", "e\u{301}", "👩‍👩‍👧", "ñ", "a", "-", "\u{1b}[31m", "\r\n"]
+        let needles = ["e", "ee", "needle", "日", "本語", "é", "ñ", "zzz", "edlene", "eeee"]
+        var compared = 0
+        for _ in 0..<150 {
+            let vt = try VTTerminal(cols: [2, 5, 10, 40][random.next(4)], rows: [1, 2, 5, 10][random.next(4)],
+                                    scrollbackBytes: [0, 20_000, 1 << 20][random.next(3)])
+            vt.searchStepCells = [1, 30, 200, 60_000][random.next(4)]
+            var needle = needles[random.next(needles.count)]
+            XCTAssertTrue(vt.beginFind(needle))
+            for _ in 0..<30 {
+                switch random.next(12) {
+                case 0: vt.write(Data("\u{1b}[3J".utf8))
+                case 1: vt.write(Data(["\u{1b}[?1049h", "\u{1b}[?1049l", "\u{1b}[2J\u{1b}[H", "\u{1b}c"][random.next(4)].utf8))
+                case 2: vt.scroll(by: random.next(30) - 15)
+                case 3:
+                    needle = needles[random.next(needles.count)]
+                    XCTAssertTrue(vt.beginFind(needle))
+                case 4: _ = vt.selectMatch(older: random.next(2) == 0)
+                default: vt.write(Data(((0..<random.next(120)).map { _ in pieces[random.next(pieces.count)] }.joined() + "\r\n").utf8))
+                }
+                guard random.next(3) > 0 else { continue }
+                while !vt.continueFind() {}
+                let state = vt.scrollbackState
+                let offset = state.topRow - state.minRow
+                let ours = vt.viewportMatches().map { [$0.start.row, $0.start.column, $0.end.row, $0.end.column] }
+                var theirs = vt.libraryMatches(needle)
+                if offset == 0, ours.first?.prefix(2) == [0, 0], theirs.first.map({ $0.start != (0, 0) }) ?? true {
+                    theirs.insert(((0, 0), (ours[0][3], ours[0][2])), at: 0)
+                }
+                var shown: [[Int]] = []
+                for match in theirs where match.end.row >= offset && match.start.row < offset + state.viewportRows {
+                    let start = match.start.row < offset ? [0, 0] : [match.start.row - offset, match.start.column]
+                    let end = match.end.row >= offset + state.viewportRows ? [state.viewportRows - 1, state.cols - 1]
+                        : [match.end.row - offset, match.end.column]
+                    shown.append(start + end)
+                }
+                XCTAssertEqual(vt.searchStatus()?.total, theirs.count, needle)
+                XCTAssertEqual(ours, shown, needle)
+                compared += 1
+            }
+        }
+        XCTAssertGreaterThan(compared, 2000)
+    }
+
+    /// The selected match is the same text whatever arrives, also behind a full-screen program, and when it leaves the
+    /// history the oldest match takes its place.
+    func testTheSelectedMatchStaysOnItsText() throws {
+        let vt = try VTTerminal(cols: 40, rows: 5, scrollbackBytes: 20_000)
+        vt.write(Data((1...50).map { "needle \($0)" }.joined(separator: "\r\n").utf8))
+        XCTAssertEqual(vt.find("needle")?.index, 1)
+        XCTAssertEqual(vt.find("needle")?.index, 2, "needle 49")
+        vt.write(Data("\r\nneedle 51\r\nneedle 52".utf8))
+        _ = vt.followMatch()
+        XCTAssertEqual(vt.searchStatus(), TerminalSearchStatus(total: 52, selected: 4, complete: true))
+        XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, 1)
+        vt.write(Data("\u{1b}[?1049h\u{1b}[Hneedle in vim".utf8))
+        _ = vt.followMatch()
+        XCTAssertEqual(vt.searchStatus(), TerminalSearchStatus(total: 1, selected: nil, complete: true))
+        XCTAssertEqual(vt.selectMatch(older: true)?.index, 1, "The program's own match")
+        vt.write(Data("\u{1b}[5;1Hneedle below\u{1b}[1;1H\u{1b}[L".utf8))
+        _ = vt.followMatch()
+        XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, 1, "A line inserted above moves the text it is on")
+        vt.write(Data("\u{1b}[?1049l".utf8))
+        while !vt.continueFind() {}
+        XCTAssertEqual(vt.searchStatus(), TerminalSearchStatus(total: 52, selected: 4, complete: true))
+        // The selected line is written over and leaves the screen in one write: the newest match takes its place.
+        vt.write(Data(("\u{1b}[2;1H\u{1b}[Kgone\u{1b}[5;1H" + String(repeating: "\r\nneedle", count: 8)).utf8))
+        _ = vt.followMatch()
+        XCTAssertEqual(vt.searchStatus(), TerminalSearchStatus(total: 59, selected: 1, complete: true))
+        while vt.scrollbackState.minRow <= 60 {
+            vt.write(Data("\r\nneedle more".utf8))
             _ = vt.followMatch()
         }
-        let fed = vt.searchFeedCount - feeds
-        XCTAssertGreaterThanOrEqual(fed, 1, "It catches up although it was never quiet")
-        XCTAssertLessThanOrEqual(fed, 4, "but about once a second at most: \(fed)")
-    }
-
-    func testFastSearchFeedsFollowEveryFrame() throws {
-        let vt = try VTTerminal(cols: 100, rows: 24)
-        vt.write(Data((1...50).map { "needle \($0)" }.joined(separator: "\r\n").utf8))
-        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000 }
-        let clock = Clock()
-        vt.searchClock = { clock.now += 1_000; return clock.now }
-        XCTAssertNotNil(vt.find("needle 4"))
-        let feeds = vt.searchFeedCount
-        for _ in 0..<5 { _ = vt.followMatch() }
-        XCTAssertEqual(vt.searchFeedCount, feeds + 5, "A feed of 3 ms or less follows every frame")
-        XCTAssertFalse(vt.followPending)
+        let status = try XCTUnwrap(vt.searchStatus())
+        XCTAssertEqual(status.selected, status.total)
     }
 
     func testAnEmulatorWithoutHistoryKeepsAlmostNone() throws {
@@ -887,16 +925,16 @@ final class CoreTerminalInputTests: XCTestCase {
         terminal.endSearch()
     }
 
-    /// The status is the search's own: no search, no status; a search that has not been fed is incomplete
+    /// The status is the search's own: no search, no status; a search that made no step is incomplete
     /// with nothing; once caught up it is complete, and the selection shows after `selectMatch`.
-    func testSearchStatusReadsTheSearchWithoutFeedingIt() throws {
+    func testSearchStatusReadsTheSearchWithoutAStep() throws {
         let terminal = try terminal((1...100).map { "line \($0)" }.joined(separator: "\r\n"))
         XCTAssertNil(terminal.searchStatus())
         XCTAssertTrue(terminal.beginFind("line 7"))
         XCTAssertEqual(terminal.searchStatus(), TerminalSearchStatus(total: 0, selected: nil, complete: false))
-        let feeds = terminal.searchFeedCount
+        let steps = terminal.searchStepCount
         _ = terminal.searchStatus()
-        XCTAssertEqual(terminal.searchFeedCount, feeds, "Reading the status feeds nothing")
+        XCTAssertEqual(terminal.searchStepCount, steps, "Reading the status searches nothing")
         while !terminal.continueFind() {}
         XCTAssertEqual(terminal.searchStatus(), TerminalSearchStatus(total: 11, selected: nil, complete: true))
         _ = terminal.selectMatch(older: true)
@@ -918,50 +956,38 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertEqual(CoreTerminalPresentation.findPause(afterStepNanoseconds: 0), 0.001, "A floor for a step too fast to time")
     }
 
-    /// libghostty's grid references are valid until the terminal changes; the match list is read after
-    /// feeds that are put off while output keeps coming and a small scrollback keeps pruning pages. It must
-    /// not crash, and every match must lie inside the viewport.
-    func testReadingTheViewportMatchesWhileOutputFlowsAndFeedsArePutOff() throws {
+    /// While output flows and a small scrollback keeps pruning pages, the matches in view are the ones the text on screen
+    /// has, after every frame: none missing, none left from before.
+    func testTheViewportMatchesAreTheTextsWhileOutputFlowsAndPagesArePruned() throws {
         let terminal = try VTTerminal(cols: 40, rows: 10, scrollbackBytes: 20_000)
-        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000 }
-        let clock = Clock()
-        // Every reading of the clock moves 10 ms: each feed looks slow, so later ones are put off.
-        terminal.searchClock = { clock.now += 10_000_000; return clock.now }
+        terminal.searchStepCells = 2_000
         XCTAssertTrue(terminal.beginFind("e"))
         while !terminal.continueFind() {}
-        var frames = 0, fresh = 0, deferred = 0
+        var frames = 0, pruned = 0
         let end = Date().addingTimeInterval(3)
         while Date() < end {
-            terminal.write(Data("every line has several e letters here \(frames)\r\n".utf8))
-            let fedBefore = terminal.searchFeedCount
-            _ = terminal.followMatch()
+            let burst = frames % 13 == 0 ? 200 : 1
+            for line in 0..<burst { terminal.write(Data("every line has several e letters here \(frames) \(line)\r\n".utf8)) }
+            if frames % 5 == 0 { _ = terminal.selectMatch(older: frames % 2 == 0) }
             if frames % 7 == 0 { terminal.scroll(by: -3) }
             if frames % 11 == 0 { terminal.scrollToBottom() }
-            // A scroll forces a feed even while feeds are put off, so the list read after it is fresh.
-            if frames % 7 == 0 || frames % 11 == 0 { _ = terminal.followMatch() }
-            let fed = terminal.searchFeedCount != fedBefore
+            if frames % 17 == 0 { terminal.write(Data("\u{1b}[2J\u{1b}[H".utf8)) }
+            if frames % 201 == 0 { try terminal.resize(cols: 30 + frames % 11, rows: 10, cellWidth: 8, cellHeight: 16) }
+            _ = terminal.followMatch()
             let state = terminal.scrollbackState
-            for match in terminal.viewportMatches() {
-                XCTAssertTrue((0..<10).contains(match.start.row) && (0..<10).contains(match.end.row), "rows \(match)")
-                XCTAssertTrue((0..<40).contains(match.start.column) && (0..<40).contains(match.end.column), "columns \(match)")
-                if fed, match.start.row == match.end.row {
-                    // Right after a feed the list is the grid's: each range is an "e".
-                    let row = state.topRow + match.start.row
-                    let text = terminal.text(fromRow: row, column: match.start.column, toRow: row,
-                                             column: match.end.column + 1, generation: state.generation)
-                    XCTAssertEqual(text?.lowercased(), "e", "match \(match) after a feed")
-                }
+            if state.minRow > 0 { pruned += 1 }  // a resize counts the rows from zero again
+            var expected: [[Int]] = []
+            for row in 0..<10 {
+                let text = terminal.text(fromRow: state.topRow + row, column: 0, toRow: state.topRow + row, column: state.cols,
+                                         generation: state.generation) ?? ""
+                for (column, letter) in text.enumerated() where letter == "e" { expected.append([row, column]) }
             }
-            XCTAssertEqual(terminal.viewportMatchReads, terminal.searchFeedCount,
-                           "libghostty's list is read once per feed and never between feeds")
-            if fed { fresh += 1 } else { deferred += 1 }
+            XCTAssertEqual(terminal.viewportMatches().map { [$0.start.row, $0.start.column] }, expected, "frame \(frames)")
             frames += 1
         }
         XCTAssertGreaterThan(frames, 500)
-        XCTAssertGreaterThan(fresh, 0, "Some feeds ran")
-        XCTAssertGreaterThan(deferred, 0, "Some were put off")
         // The cap evicted: a 20 KB scrollback cannot hold what was written.
-        XCTAssertGreaterThan(terminal.scrollbackState.minRow, 0, "Rows were pruned from the scrollback")
+        XCTAssertGreaterThan(pruned, 0, "Rows were pruned from the scrollback")
         terminal.endSearch()
     }
 
@@ -1073,23 +1099,16 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertFalse(TerminalFindBar.searchesAfterComposition(waiting: false, composing: false))
     }
 
-    /// A resize moves the cells the cached match list refers to, so it forces a feed like a scroll does.
-    func testAResizeAfterASlowFeedForcesAFeedAndNewMatches() throws {
+    /// A resize wraps the lines again: the matches are read again with it.
+    func testAResizeReadsTheMatchesAgain() throws {
         let terminal = try VTTerminal(cols: 40, rows: 10, scrollbackBytes: 20_000)
-        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000 }
-        let clock = Clock()
-        terminal.searchClock = { clock.now += 10_000_000; return clock.now }  // every feed looks slow
         for line in 0..<30 { terminal.write(Data("every line has several e letters \(line)\r\n".utf8)) }
         XCTAssertTrue(terminal.beginFind("e"))
         while !terminal.continueFind() {}
-        _ = terminal.followMatch()
-        let fed = terminal.searchFeedCount
-        terminal.write(Data("more e\r\n".utf8))
-        _ = terminal.followMatch()
-        XCTAssertEqual(terminal.searchFeedCount, fed, "Put off after a slow feed")
+        let total = terminal.searchStatus()?.total
         try terminal.resize(cols: 20, rows: 6, cellWidth: 8, cellHeight: 16)
         _ = terminal.followMatch()
-        XCTAssertEqual(terminal.searchFeedCount, fed + 1, "A resize forces a feed")
+        XCTAssertEqual(terminal.searchStatus()?.total, total)
         let state = terminal.scrollbackState
         let matches = terminal.viewportMatches()
         XCTAssertFalse(matches.isEmpty)
@@ -1116,7 +1135,7 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertNil(TerminalFindBar.reachNote(status: done, lines: 0))
     }
 
-    /// Output that pushes a match out of the scrollback lowers the total at the next feed.
+    /// Output that pushes a match out of the scrollback lowers the total at the next step.
     func testAMatchPrunedFromTheScrollbackLeavesTheCount() throws {
         let terminal = try VTTerminal(cols: 40, rows: 5, scrollbackBytes: 8_000)
         func lines(_ range: ClosedRange<Int>) -> Data {
@@ -1210,7 +1229,7 @@ final class CoreTerminalInputTests: XCTestCase {
         }
     }
 
-    /// Every match in the viewport, in reading order and clipped: libghostty lists whole pages.
+    /// Every match in the viewport, in reading order and clipped.
     func testViewportMatchesAreClippedToTheVisibleRows() throws {
         let terminal = try terminal((1...100).map { "line \($0)" }.joined(separator: "\r\n"))
         XCTAssertTrue(terminal.viewportMatches().isEmpty, "No search, no matches")
@@ -1222,7 +1241,7 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertEqual(shown.first?.start.row, 13)
         XCTAssertTrue(shown.allSatisfy { $0.start.row < 24 && $0.end.row < 24 && $0.start.column == 0 && $0.end.column == 5 })
         XCTAssertEqual(shown.map(\.start.row), shown.map(\.start.row).sorted())
-        // A scroll without output: the list is read after a feed that saw the new viewport.
+        // A scroll without output: the next step reads the new viewport.
         terminal.scroll(by: -80)
         _ = terminal.followMatch()
         let scrolled = terminal.viewportMatches()
