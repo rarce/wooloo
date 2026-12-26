@@ -356,21 +356,13 @@ final class CoreTerminalInputTests: XCTestCase {
     /// which is what AppKit puts in them; the layout in use is not touched.
     func testNoControlChordIsLostInCommonLayouts() throws {
         var lost: [String] = []
-        for id in ["US", "LatinAmerican", "Spanish-ISO", "German", "French"] {
+        for id in ["US", "LatinAmerican", "Spanish-ISO", "German", "French", "Russian", "Greek"] {
             let layout = try keyboardLayout(id)
             for keyCode in (UInt16(0)...50) where ![36, 48, 49].contains(keyCode) {
-                let combinations: [(NSEvent.ModifierFlags, Int)] = [
-                    (.control, controlKey), ([.control, .shift], controlKey | shiftKey),
-                    ([.control, .option], controlKey | optionKey)]
-                for (flags, carbon) in combinations {
-                    let ignoring = TerminalKeyboardLayout.translate(keyCode, modifiers: carbon & shiftKey, in: layout,
-                                                                    deadKeys: false).text
+                for flags in [.control, [.control, .shift], [.control, .option]] as [NSEvent.ModifierFlags] {
+                    let event = try event(keyCode, flags, in: layout), ignoring = event.charactersIgnoringModifiers ?? ""
                     guard let scalar = ignoring.unicodeScalars.first, ignoring.unicodeScalars.count == 1,
                           !CharacterSet.controlCharacters.contains(scalar) else { continue }
-                    let characters = TerminalKeyboardLayout.translate(keyCode, modifiers: carbon, in: layout).text
-                    let event = try XCTUnwrap(NSEvent.keyEvent(
-                        with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
-                        characters: characters, charactersIgnoringModifiers: ignoring, isARepeat: false, keyCode: keyCode))
                     if TerminalKeyInput.name(for: event, layout: { layout }) == nil {
                         lost.append("\(id) \(keyCode) \(ignoring)")
                     }
@@ -484,15 +476,106 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertEqual(TerminalKeyInput.name(for: try event(24, .control, in: layout), layout: { layout }), "ctrl+=")
     }
 
-    /// The event AppKit makes of a key: its texts are what `layout` translates.
+    /// #581: a layout without Latin letters gives a ⌃ chord the control code of the letter a US keyboard has there. The
+    /// chord is that letter's, as in Terminal, also where the key types a symbol (⌃Q on Greek) or two characters (⌃B on
+    /// Arabic PC).
+    func testControlOnALayoutWithoutLatinLettersIsTheLetterItsControlCodeNames() throws {
+        let control: NSEvent.ModifierFlags = .control
+        let chords: [(String, UInt16, String, NSEvent.ModifierFlags, String)] = [
+            ("Russian", 8, "с", control, "ctrl+c"), ("Russian", 2, "в", control, "ctrl+d"), ("Russian", 6, "я", control, "ctrl+z"),
+            ("Russian", 34, "ш", control, "ctrl+i"), ("Russian", 33, "х", control, "ctrl+["),
+            ("Russian", 8, "С", [.control, .shift], "ctrl+shift+c"), ("Russian", 8, "с", [.control, .option], "ctrl+alt+c"),
+            ("Greek", 8, "ψ", control, "ctrl+c"), ("Greek", 2, "δ", control, "ctrl+d"), ("Greek", 6, "ζ", control, "ctrl+z"),
+            ("Greek", 12, ";", control, "ctrl+q"), ("Ukrainian", 8, "с", control, "ctrl+c"), ("Bulgarian", 8, "ъ", control, "ctrl+c"),
+            ("Hebrew", 8, "ב", control, "ctrl+c"), ("Hebrew", 12, "/", control, "ctrl+q"), ("Arabic", 8, "ذ", control, "ctrl+c"),
+            ("ArabicPC", 11, "لا", control, "ctrl+b"),
+        ]
+        let legacy = try terminal(), kitty = try terminal("\u{1b}[>1u"), modifyOtherKeys = try terminal("\u{1b}[>4;2m")
+        for (id, keyCode, typed, flags, expected) in chords {
+            let layout = try keyboardLayout(id)
+            let event = try event(keyCode, flags, in: layout)
+            XCTAssertEqual(event.charactersIgnoringModifiers, typed, "\(id) \(keyCode)")
+            XCTAssertEqual(TerminalKeyInput.name(for: event, layout: { layout }), expected, "\(id) \(keyCode)")
+        }
+        // herdr-core: the bytes of the letter in each mode.
+        for (id, letter, code) in [("Russian", "c", 8), ("Russian", "d", 2), ("Russian", "z", 6),
+                                   ("Greek", "c", 8), ("Greek", "d", 2), ("Greek", "z", 6)] as [(String, Character, UInt16)] {
+            let layout = try keyboardLayout(id), scalar = letter.unicodeScalars.first!.value
+            let name = try XCTUnwrap(TerminalKeyInput.name(for: try event(code, .control, in: layout), layout: { layout }))
+            XCTAssertEqual(legacy.encodeKey(name), Data([UInt8(scalar & 0x1f)]), "\(id) \(letter)")
+            XCTAssertEqual(text(kitty.encodeKey(name)), "\u{1b}[\(scalar);5u", "\(id) \(letter)")
+            XCTAssertEqual(text(modifyOtherKeys.encodeKey(name)), "\u{1b}[27;5;\(scalar)~", "\(id) \(letter)")
+            // Herdr: the same input as from a US keyboard, which its server encodes for the program's mode.
+            XCTAssertEqual(SurfaceWriter.paneInput(paneID: "w1:p1", event: .key(name)),
+                           SurfaceWriter.paneInput(paneID: "w1:p1", event: .key("ctrl+\(letter)")))
+        }
+    }
+
+    /// #581: accented letters of a Latin layout have control codes that are no name for them: ⌃Ö on German has the one of
+    /// ⌃\, which would send SIGQUIT, and ⌃Ò on Italian Pro the one of Return.
+    func testControlOnALetterOfALatinLayoutKeepsItsName() throws {
+        for (id, keyCode, expected) in [("German", 41, "ctrl+ö"), ("Italian-Pro", 41, "ctrl+ò"), ("Turkish-Standard", 11, "ctrl+ç"),
+                                        ("DVORAK-QWERTYCMD", 13, "ctrl+,")] as [(String, UInt16, String)] {
+            let layout = try keyboardLayout(id)
+            let event = try event(keyCode, .control, in: layout)
+            XCTAssertEqual(event.characters?.unicodeScalars.first.map { $0.value < 0x20 }, true, id)
+            XCTAssertEqual(TerminalKeyInput.name(for: event, layout: { layout }), expected, id)
+        }
+        // Its vowels are dead keys, so no key types a plain "a".
+        XCTAssertTrue(TerminalKeyboardLayout.typesLatin(try keyboardLayout("Vietnamese")))
+        XCTAssertFalse(TerminalKeyboardLayout.typesLatin(try keyboardLayout("Greek")))
+    }
+
+    /// An input method can type another script over a Latin layout: the letter decides.
+    func testControlOnALetterOfAnotherScriptDoesNotNeedItsLayout() throws {
+        let russian = try event(8, .control, in: try keyboardLayout("Russian")), us = try keyboardLayout("US")
+        XCTAssertEqual(TerminalKeyInput.name(for: russian, layout: { us }), "ctrl+c")
+        XCTAssertEqual(TerminalKeyInput.name(for: russian, layout: { nil }), "ctrl+c")
+    }
+
+    /// The known limit of #581: libghostty keeps no modifyOtherKeys 1, where xterm sends `CSI 27;5;46~`.
+    func testControlWithASymbolAtModifyOtherKeysOneIsTheSymbol() throws {
+        XCTAssertEqual(try terminal("\u{1b}[>4;1m").encodeKey("ctrl+."), Data(".".utf8))
+        XCTAssertEqual(text(try terminal("\u{1b}[>4;2m").encodeKey("ctrl+.")), "\u{1b}[27;5;46~")
+    }
+
+    /// The event AppKit makes of a key: its texts are what `layout` translates, but for ⌃@ and ⌃^, which AppKit makes the
+    /// control characters they are where the layout only has the digit (measured with ABC, macOS 26).
     private func event(_ keyCode: UInt16, _ flags: NSEvent.ModifierFlags, in layout: Data) throws -> NSEvent {
         let shift = flags.contains(.shift) ? shiftKey : 0
         let held = shift | (flags.contains(.control) ? controlKey : 0) | (flags.contains(.option) ? optionKey : 0)
+        let ignoring = TerminalKeyboardLayout.translate(keyCode, modifiers: shift, in: layout, deadKeys: false).text
+        var characters = TerminalKeyboardLayout.translate(keyCode, modifiers: held, in: layout).text
+        if flags.contains([.control, .shift]), let control = ["@": "\0", "^": "\u{1e}"][ignoring] { characters = control }
         return try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
-            characters: TerminalKeyboardLayout.translate(keyCode, modifiers: held, in: layout).text,
-            charactersIgnoringModifiers: TerminalKeyboardLayout.translate(keyCode, modifiers: shift, in: layout, deadKeys: false).text,
-            isARepeat: false, keyCode: keyCode))
+            characters: characters, charactersIgnoringModifiers: ignoring, isARepeat: false, keyCode: keyCode))
+    }
+
+    /// AppKit's own event of each ⌃ chord of the layout in use has the texts `event(_:_:in:)` gives it. Nothing is posted.
+    func testTheEventsOfTheseTestsAreAppKits() throws {
+        let layout = try XCTUnwrap(TerminalKeyboardLayout.current())
+        let measured = [try keyboardLayout("US"), try keyboardLayout("ABC")]
+        try XCTSkipUnless(measured.contains(layout), "measured with US and ABC")
+        for keyCode in (UInt16(0)...50) where ![36, 48, 49].contains(keyCode) {
+            for (flags, cgFlags) in [(.control, .maskControl), ([.control, .shift], [.maskControl, .maskShift])]
+                as [(NSEvent.ModifierFlags, CGEventFlags)] {
+                let raw = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true))
+                raw.flags = cgFlags
+                let real = try XCTUnwrap(NSEvent(cgEvent: raw)), ours = try event(keyCode, flags, in: layout)
+                XCTAssertEqual(real.characters, ours.characters, "\(keyCode)")
+                XCTAssertEqual(real.charactersIgnoringModifiers, ours.charactersIgnoringModifiers, "\(keyCode)")
+            }
+        }
+    }
+
+    /// #581: ⌃⇧2 is ⌃@, whose text AppKit makes NUL.
+    func testControlShiftTwoIsNUL() throws {
+        let layout = try keyboardLayout("US"), event = try event(19, [.control, .shift], in: layout)
+        XCTAssertEqual(event.characters, "\0")
+        let name = try XCTUnwrap(TerminalKeyInput.name(for: event, layout: { layout }))
+        XCTAssertEqual(name, "ctrl+shift+@")
+        XCTAssertEqual(try terminal().encodeKey(name), Data([0]))
     }
 
     /// `pane.send_input` carries no text, so ⌃- goes as the chord it stands for (#581).

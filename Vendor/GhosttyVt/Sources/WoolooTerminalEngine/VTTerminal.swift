@@ -1319,13 +1319,18 @@ public final class VTTerminal {
         }
     }
 
-    /// What Control and a key that types `text` send to a program that asked for no keyboard protocol, for the keys that
-    /// Ghostty has no control byte for: it reports them as `CSI u` there too, which a shell shows as junk (#574, #581).
-    /// Under the kitty protocol the same `CSI u` is the right answer.
+    /// What Control and a key that types `text` send to a program that set neither the kitty protocol nor modifyOtherKeys
+    /// 2, for the keys that Ghostty has no control byte for: it reports them as `CSI u` there too, which a shell shows as
+    /// junk (#574, #581). Under the kitty protocol the same `CSI u` is the right answer.
+    ///
+    /// A program that set modifyOtherKeys 1 (`CSI > 4 ; 1 m`, as Emacs can) gets these bytes too, where xterm sends it
+    /// `CSI 27;5;46~` for ⌃. : libghostty does not keep level 1, nor does what Core replays to a new attachment.
     ///
     /// Characters from `@` on lose their high bits, as in xterm: `⌃@` is NUL, `⌃[` and `⌃{` are ESC, ⌃I is Tab. `⌃-` is
-    /// ^_, as in Terminal. Every other key (`.` `,` `;` `=` `'` `ñ`…) types itself, as in xterm and Terminal, and as
-    /// Ghostty itself does for ⌃1. Option puts ESC before it.
+    /// ^_, as in Terminal. Every other symbol (`.` `,` `;` `=` `'`…) types itself, as in xterm and Terminal, and as
+    /// Ghostty itself does for ⌃1, and so does a backtick, as in Terminal and kitty (xterm sends NUL). A letter that is
+    /// not ASCII types itself too, but `TerminalKeyInput` has given the Latin letter to a chord of a Russian or Greek
+    /// layout by then: what is left is `ñ` or `ö`. Option puts ESC before it.
     ///
     /// Nil for ⌃⇧ and a letter: Ghostty and kitty tell it from ⌃ and the letter on purpose.
     private static func legacyControl(_ text: String, mods: GhosttyMods) -> Data? {
