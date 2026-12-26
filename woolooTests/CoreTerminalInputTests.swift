@@ -526,6 +526,74 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertFalse(TerminalKeyboardLayout.typesLatin(try keyboardLayout("Greek")))
     }
 
+    /// With Shift, a key of those layouts that types an ASCII symbol is the symbol: ⌃] is ^], and nothing sends `CSI u` to
+    /// a shell.
+    func testControlShiftOnAnASCIISymbolOfALayoutWithoutLatinLettersIsTheSymbol() throws {
+        let vt = try terminal()
+        for (id, keyCode, name, bytes) in [("Arabic", 31, "ctrl+shift+]", [0x1d]), ("Arabic", 35, "ctrl+shift+[", [0x1b]),
+                                           ("Persian", 31, "ctrl+shift+]", [0x1d]), ("ArabicPC", 9, "ctrl+shift+{", [0x1b]),
+                                           ("ArabicPC", 6, "ctrl+shift+~", [0x1e]), ("ArabicPC", 37, "ctrl+shift+/", [0x1f]),
+                                           ("Lao", 15, "ctrl+shift+_", [0x1f]), ("Lao", 37, "ctrl+shift+?", nil),
+                                           ("Thai", 46, "ctrl+shift+?", nil)] as [(String, UInt16, String, [UInt8]?)] {
+            let layout = try keyboardLayout(id)
+            let named = TerminalKeyInput.name(for: try event(keyCode, [.control, .shift], in: layout), layout: { layout })
+            XCTAssertEqual(named, name, id)
+            // The same as the symbol has always sent from a US keyboard.
+            XCTAssertEqual(vt.encodeKey(try XCTUnwrap(named)), bytes.map { Data($0) } ?? vt.encodeKey("ctrl+shift+?"), "\(id) \(name)")
+            XCTAssertNotEqual(vt.encodeKey(name)?.last, UInt8(ascii: "u"), "\(id) \(name)")
+        }
+    }
+
+    /// Ukrainian gives ⌃⌥ and a key its Latin letter, not a control code.
+    func testControlOptionOnUkrainianIsTheLatinLetter() throws {
+        let legacy = try terminal()
+        for id in ["Ukrainian", "Ukrainian-PC"] {
+            let layout = try keyboardLayout(id)
+            for (keyCode, letter) in [(8, "c"), (2, "d"), (6, "z")] as [(UInt16, String)] {
+                let event = try event(keyCode, [.control, .option], in: layout)
+                XCTAssertEqual(event.characters, letter)
+                let name = TerminalKeyInput.name(for: event, layout: { layout })
+                XCTAssertEqual(name, "ctrl+alt+" + letter, id)
+                XCTAssertEqual(legacy.encodeKey(try XCTUnwrap(name)), Data([0x1b, letter.utf8.first! & 0x1f]), id)
+                XCTAssertEqual(TerminalKeyInput.name(for: try self.event(keyCode, [.control, .option, .shift], in: layout), layout: { layout }),
+                               "ctrl+alt+shift+" + letter, id)
+            }
+        }
+    }
+
+    /// wooloo's shortcuts take the same key as the programs: ⌃И on Russian and ⌃Β on Greek are the ⌃B prefix, and the key
+    /// after it is the Latin letter too.
+    func testShortcutsAreTheirLatinLettersOnALayoutWithoutThem() throws {
+        func action(_ match: HerdrShortcutMap.Match) -> String? { if case .action(let name) = match { name } else { nil } }
+        func isPrefix(_ match: HerdrShortcutMap.Match) -> Bool { if case .prefix = match { true } else { false } }
+        func map(_ keys: String) -> HerdrShortcutMap { HerdrShortcutMap(document: HerdrConfigDocument(text: "[keys]\n" + keys)) }
+        let bindings = map("prefix = \"ctrl+b\"\nzoom = \"ctrl+g\"\nsettings = \"prefix+shift+v\"\n")
+        for id in ["Russian", "Greek", "Ukrainian", "Hebrew", "Arabic", "US"] {
+            let layout = try keyboardLayout(id)
+            func match(_ keyCode: UInt16, _ flags: NSEvent.ModifierFlags, in map: HerdrShortcutMap, pending: Bool = false) throws -> HerdrShortcutMap.Match {
+                map.match(try event(keyCode, flags, in: layout), prefixPending: pending, layout: { layout })
+            }
+            XCTAssertTrue(isPrefix(try match(11, .control, in: bindings)), id)
+            XCTAssertTrue(isPrefix(try match(11, [.control, .command], in: map(""))), "\(id): wooloo's own ⌃⌘B")
+            XCTAssertEqual(action(try match(5, .control, in: bindings)), "zoom", id)
+            XCTAssertEqual(action(try match(9, [], in: bindings, pending: true)), "split_vertical", "\(id): prefix+v, a default")
+            if id == "Russian" || id == "Greek" {
+                XCTAssertEqual(action(try match(9, .shift, in: bindings, pending: true)), "settings", id)
+            }
+            guard case .pass = try match(9, [], in: bindings) else { return XCTFail("\(id): V on its own is typed") }
+            guard case .pass = try match(8, .control, in: bindings) else { return XCTFail("\(id): ⌃C is not bound") }
+        }
+        // What was recorded as the letter typed still answers, and comes first after the prefix.
+        let russian = try keyboardLayout("Russian")
+        let old = map("prefix = \"ctrl+и\"\nzoom = \"ctrl+п\"\nhelp = \"prefix+м\"\n")
+        XCTAssertTrue(isPrefix(old.match(try event(11, .control, in: russian), prefixPending: false, layout: { russian })))
+        XCTAssertEqual(action(old.match(try event(5, .control, in: russian), prefixPending: false, layout: { russian })), "zoom")
+        XCTAssertEqual(action(old.match(try event(9, [], in: russian), prefixPending: true, layout: { russian })), "help")
+        var recording = HerdrShortcutRecording(action: "zoom", prefix: "ctrl+b")
+        XCTAssertEqual(recording.take(try event(5, .control, in: russian)), .recorded("ctrl+g"))
+        XCTAssertEqual(recording.take(try event(11, .control, in: russian)), .prefixed)
+    }
+
     /// An input method can type another script over a Latin layout: the letter decides.
     func testControlOnALetterOfAnotherScriptDoesNotNeedItsLayout() throws {
         let russian = try event(8, .control, in: try keyboardLayout("Russian")), us = try keyboardLayout("US")
@@ -544,6 +612,7 @@ final class CoreTerminalInputTests: XCTestCase {
     private func event(_ keyCode: UInt16, _ flags: NSEvent.ModifierFlags, in layout: Data) throws -> NSEvent {
         let shift = flags.contains(.shift) ? shiftKey : 0
         let held = shift | (flags.contains(.control) ? controlKey : 0) | (flags.contains(.option) ? optionKey : 0)
+            | (flags.contains(.command) ? cmdKey : 0)
         let ignoring = TerminalKeyboardLayout.translate(keyCode, modifiers: shift, in: layout, deadKeys: false).text
         var characters = TerminalKeyboardLayout.translate(keyCode, modifiers: held, in: layout).text
         if flags.contains([.control, .shift]), let control = ["@": "\0", "^": "\u{1e}"][ignoring] { characters = control }

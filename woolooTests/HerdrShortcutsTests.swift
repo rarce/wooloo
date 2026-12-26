@@ -163,6 +163,17 @@ final class HerdrShortcutsTests: XCTestCase {
             return XCTFail("a prefix recorded the old way")
         }
         XCTAssertEqual(record(shiftComma, key("z"), prefix: "ctrl+comma"), .recorded("prefix+z"))
+        // The binding that names the press as it is comes before the old recording.
+        let exact = map("zoom = \"ctrl+comma\"\nhelp = \"ctrl+shift+comma\"\n")
+        XCTAssertEqual(action(exact.match(comma, prefixPending: false)), "zoom")
+        XCTAssertEqual(action(exact.match(shiftComma, prefixPending: false)), "help")
+        // Tab numbers were always recorded with their Shift, so ⌃⇧1 is not ⌃1; another action was not.
+        let one = key("1", .control), shiftOne = key("1", ignoringModifiers: "!", [.control, .shift])
+        let tabs = map("switch_tab = \"ctrl+1..9\"\n")
+        XCTAssertEqual(action(tabs.match(one, prefixPending: false)), "switch_tab_1")
+        XCTAssertNil(action(tabs.match(shiftOne, prefixPending: false)))
+        XCTAssertEqual(action(map("switch_tab = \"ctrl+shift+1..9\"\n").match(shiftOne, prefixPending: false)), "switch_tab_1")
+        XCTAssertEqual(action(map("zoom = \"ctrl+1\"\n").match(shiftOne, prefixPending: false)), "zoom")
         // Without Control nothing changed, and an unbound chord still goes to the terminal.
         guard case .pass = old.match(key(";", ignoringModifiers: ":", [.control, .shift]), prefixPending: false) else {
             return XCTFail("⌃⇧; is not bound")
