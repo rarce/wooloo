@@ -95,7 +95,7 @@ final class CoreTerminalBenchmarks: XCTestCase {
 
     /// Typing in a pane with a full 10 MB scrollback and a one-letter search open (the hottest query), against
     /// the same typing with no search: what each frame costs while the bar is open. The search follows each
-    /// frame as the drain does (`followMatch`, which feeds at the pace #472 set).
+    /// frame as the drain does (`followMatch`).
     func testTypingWithAHotSearchOpen() throws {
         guard environment["WOOLOO_BENCH"] == "1" else { throw XCTSkip("Set WOOLOO_BENCH=1 to run benchmarks") }
         for (width, height) in [(80, 24), (columns, rows)] {
@@ -219,7 +219,7 @@ final class CoreTerminalBenchmarks: XCTestCase {
                 var random = SplitMix64(seed: UInt64(linesPerSecond))
                 var revision: UInt64 = 0, index = 0
                 var times: [UInt64] = [], followHolds: [UInt64] = []
-                let feedsBefore = emulator.searchFeedCount
+                let stepsBefore = emulator.searchStepCount
                 let perFrame = max(1, linesPerSecond / 60)
                 let start = now()
                 var next = start
@@ -245,8 +245,8 @@ final class CoreTerminalBenchmarks: XCTestCase {
                     if wait > 0 { Thread.sleep(forTimeInterval: Double(wait) / 1e9) }
                 }
                 sortedFrames = times.sorted()
-                let feeds = emulator.searchFeedCount - feedsBefore
-                report(#"{"scenario":"stream-\#(linesPerSecond)lps-at-cap-\#(width)x\#(height)","stage":"frame","n":\#(sortedFrames.count),"p50_us":\#(micros(percentile(sortedFrames, 0.5))),"p95_us":\#(micros(percentile(sortedFrames, 0.95))),"p99_us":\#(micros(percentile(sortedFrames, 0.99))),"max_us":\#(micros(sortedFrames.last ?? 0)),"longest_hold_us":\#(micros(followHolds.max() ?? 0)),"feeds":\#(feeds),"frames":\#(sortedFrames.count),"slow_feeds_over_3ms":\#(followHolds.filter { $0 > 3_000_000 }.count),"lines":\#(index)}"#)
+                let steps = emulator.searchStepCount - stepsBefore
+                report(#"{"scenario":"stream-\#(linesPerSecond)lps-at-cap-\#(width)x\#(height)","stage":"frame","n":\#(sortedFrames.count),"p50_us":\#(micros(percentile(sortedFrames, 0.5))),"p95_us":\#(micros(percentile(sortedFrames, 0.95))),"p99_us":\#(micros(percentile(sortedFrames, 0.99))),"max_us":\#(micros(sortedFrames.last ?? 0)),"longest_hold_us":\#(micros(followHolds.max() ?? 0)),"steps":\#(steps),"frames":\#(sortedFrames.count),"steps_over_3ms":\#(followHolds.filter { $0 > 3_000_000 }.count),"lines":\#(index)}"#)
             }
         }
     }

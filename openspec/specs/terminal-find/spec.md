@@ -33,6 +33,16 @@ While a search is open, the terminal SHALL draw every match in the visible rows 
 - **WHEN** the user scrolls the scrollback and no output arrives
 - **THEN** the highlighted rows change with the text.
 
+### Requirement: A search never holds the terminal for long (#484)
+The search SHALL read the terminal only while it holds the presentation's lock, in steps that copy a bounded number of cells and search the copy: libghostty allows no reading beside output, so nothing is searched outside the lock. A step SHALL not grow with the history or with the number of matches found before (with a one-letter query, usually under about 3 ms; combining characters cost more, about 7 ms for a step and 10 ms to select a match with a 400×100 screen where every cell has one). The rows on screen SHALL be searched again on every step and every frame of output SHALL make one, so the highlights are always those of the text shown; rows still to be read, after a burst, a resize or a change of screen, follow in further steps about every 16 ms without waiting for output to stop.
+The matches SHALL be those of libghostty's own search: bytes exactly, except ASCII letters in either case; across a line that wraps; not in the spaces that end a line (for a query that ends in a space, a run of more than 20,000 blank cells may count as the end of its line); overlapping ones each.
+#### Scenario: Output at the scrollback's cap
+- **WHEN** a program writes without pause over a full history with a one-letter query open
+- **THEN** each frame searches only the new rows and the screen, and the count and the highlights follow every frame.
+#### Scenario: A full-screen program
+- **WHEN** a program opens the alternate screen and leaves it with the bar open
+- **THEN** its screen is searched meanwhile, and the match selected before is selected again.
+
 ### Requirement: Each pane remembers its query
 The window SHALL remember the query last searched in each pane of each connection, identified by the connection's own id (its store's `contextID`, so that the same pane id on two connections, or a new store at a freed store's address, never shares a query), forget it when the pane leaves the connection's tree and when the window no longer has the connection, and show it, selected, when the bar opens on that pane. With the bar open, moving to a pane that has a query uses it; otherwise the text carries over. Nothing SHALL be searched while the field holds an input method's marked text, and searching SHALL write nothing to the terminal's program (no bytes, no focus report).
 

@@ -356,21 +356,13 @@ final class CoreTerminalInputTests: XCTestCase {
     /// which is what AppKit puts in them; the layout in use is not touched.
     func testNoControlChordIsLostInCommonLayouts() throws {
         var lost: [String] = []
-        for id in ["US", "LatinAmerican", "Spanish-ISO", "German", "French"] {
+        for id in ["US", "LatinAmerican", "Spanish-ISO", "German", "French", "Russian", "Greek"] {
             let layout = try keyboardLayout(id)
             for keyCode in (UInt16(0)...50) where ![36, 48, 49].contains(keyCode) {
-                let combinations: [(NSEvent.ModifierFlags, Int)] = [
-                    (.control, controlKey), ([.control, .shift], controlKey | shiftKey),
-                    ([.control, .option], controlKey | optionKey)]
-                for (flags, carbon) in combinations {
-                    let ignoring = TerminalKeyboardLayout.translate(keyCode, modifiers: carbon & shiftKey, in: layout,
-                                                                    deadKeys: false).text
+                for flags in [.control, [.control, .shift], [.control, .option]] as [NSEvent.ModifierFlags] {
+                    let event = try event(keyCode, flags, in: layout), ignoring = event.charactersIgnoringModifiers ?? ""
                     guard let scalar = ignoring.unicodeScalars.first, ignoring.unicodeScalars.count == 1,
                           !CharacterSet.controlCharacters.contains(scalar) else { continue }
-                    let characters = TerminalKeyboardLayout.translate(keyCode, modifiers: carbon, in: layout).text
-                    let event = try XCTUnwrap(NSEvent.keyEvent(
-                        with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
-                        characters: characters, charactersIgnoringModifiers: ignoring, isARepeat: false, keyCode: keyCode))
                     if TerminalKeyInput.name(for: event, layout: { layout }) == nil {
                         lost.append("\(id) \(keyCode) \(ignoring)")
                     }
@@ -424,9 +416,179 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertEqual(text(modifyOtherKeys.encodeKey(bracket)), "\u{1b}[27;5;91~")
     }
 
+    /// #581: the keys Ghostty has no control byte for, to a program that asked for no keyboard protocol. From `@` on, as in
+    /// xterm; the others type themselves, as in xterm and Terminal. None of them may be an escape sequence.
+    func testControlWithASymbolSendsNoSequenceUntilTheProgramAsksForAProtocol() throws {
+        let legacy = try terminal(), kitty = try terminal("\u{1b}[>1u"), modifyOtherKeys = try terminal("\u{1b}[>4;2m")
+        let bytes: [(String, [UInt8])] = [
+            ("ctrl+shift+@", [0]), ("ctrl+@", [0]), ("ctrl+shift+-", [0x1f]), ("ctrl+shift+_", [0x1f]),
+            ("ctrl+shift+{", [0x1b]), ("ctrl+shift+[", [0x1b]), ("ctrl+shift+|", [0x1c]), ("ctrl+shift+}", [0x1d]),
+            ("ctrl+shift+~", [0x1e]), ("ctrl+i", [9]), ("ctrl+m", [13]),
+            ("ctrl+.", Array(".".utf8)), ("ctrl+,", Array(",".utf8)), ("ctrl+;", Array(";".utf8)), ("ctrl+=", Array("=".utf8)),
+            ("ctrl++", Array("+".utf8)), ("ctrl+'", Array("'".utf8)), ("ctrl+`", Array("`".utf8)),
+            ("ctrl+shift+>", Array(">".utf8)), ("ctrl+shift+\"", Array("\"".utf8)), ("ctrl+shift+!", Array("!".utf8)),
+            ("ctrl+ñ", Array("ñ".utf8)), ("ctrl+¿", Array("¿".utf8)),
+        ]
+        for (name, expected) in bytes {
+            XCTAssertEqual(legacy.encodeKey(name), Data(expected), name)
+            let option = "ctrl+alt+" + name.dropFirst("ctrl+".count)
+            XCTAssertEqual(legacy.encodeKey(option), Data([0x1b] + expected), option)
+            for name in [name, option] {
+                let report = text(kitty.encodeKey(name)) ?? ""
+                XCTAssertTrue(report.hasPrefix("\u{1b}[") && report.hasSuffix("u"), "\(name) under the kitty protocol: \(report.debugDescription)")
+            }
+            XCTAssertTrue(text(modifyOtherKeys.encodeKey(name))?.hasPrefix("\u{1b}[27;") == true, "\(name) with modifyOtherKeys")
+        }
+        XCTAssertEqual(text(kitty.encodeKey("ctrl+.")), "\u{1b}[46;5u")
+        XCTAssertEqual(text(legacy.encodeKey("ctrl+shift+c")), "\u{1b}[99;6u", "not ⌃C: Ghostty and kitty tell them apart")
+        XCTAssertEqual(text(legacy.encodeKey(".")), ".")
+        XCTAssertEqual(legacy.encodeKey("ctrl+c"), Data([3]))
+        XCTAssertEqual(legacy.encodeKey("ctrl+2"), Data([0]))
+    }
+
+    /// #581: a chord on an accent is what the layout makes of it, as in Terminal: ⌃´ is ESC on Latin American, where a US
+    /// keyboard has `[`. An accent without a control character, or one that is ASCII, keeps its name.
+    func testControlOnADeadKeyIsTheLayoutsControlCharacter() throws {
+        func name(_ id: String, _ keyCode: UInt16, _ flags: NSEvent.ModifierFlags = .control) throws -> String? {
+            let layout = try keyboardLayout(id)
+            return TerminalKeyInput.name(for: try event(keyCode, flags, in: layout), layout: { layout })
+        }
+        XCTAssertEqual(try name("LatinAmerican", 33), "ctrl+[")
+        XCTAssertEqual(try name("LatinAmerican", 33, [.control, .shift]), "ctrl+[")
+        XCTAssertEqual(try name("LatinAmerican", 33, [.control, .option]), "ctrl+alt+[")
+        XCTAssertEqual(try name("Portuguese", 30), "ctrl+]")
+        XCTAssertEqual(try name("German", 24), "ctrl+´", "the layout gives it no control character")
+        XCTAssertEqual(try name("Spanish-ISO", 33), "ctrl+`")
+        XCTAssertEqual(try name("German", 10), "ctrl+^")
+        XCTAssertEqual(try name("LatinAmerican", 41), "ctrl+ñ", "not dead")
+    }
+
+    /// #581: these keys are dead only with ⌃ or ⌃⌥ held, so nothing is sent for them, as for any dead key.
+    func testAKeyThatIsDeadOnlyUnderControlSendsNothing() throws {
+        let layout = try keyboardLayout("Canadian-CSA")
+        let keys: [(UInt16, NSEvent.ModifierFlags)] = [(39, .control), (50, .control), (24, [.control, .option]),
+                                                       (39, [.control, .option, .shift])]
+        for (keyCode, flags) in keys {
+            let shift = flags.contains(.shift) ? shiftKey : 0
+            XCTAssertFalse(TerminalKeyboardLayout.translate(keyCode, modifiers: shift, in: layout).isDead)
+            XCTAssertNil(TerminalKeyInput.name(for: try event(keyCode, flags, in: layout), layout: { layout }), "\(keyCode)")
+        }
+        XCTAssertEqual(TerminalKeyInput.name(for: try event(24, .control, in: layout), layout: { layout }), "ctrl+=")
+    }
+
+    /// #581: a layout without Latin letters gives a ⌃ chord the control code of the letter a US keyboard has there. The
+    /// chord is that letter's, as in Terminal, also where the key types a symbol (⌃Q on Greek) or two characters (⌃B on
+    /// Arabic PC).
+    func testControlOnALayoutWithoutLatinLettersIsTheLetterItsControlCodeNames() throws {
+        let control: NSEvent.ModifierFlags = .control
+        let chords: [(String, UInt16, String, NSEvent.ModifierFlags, String)] = [
+            ("Russian", 8, "с", control, "ctrl+c"), ("Russian", 2, "в", control, "ctrl+d"), ("Russian", 6, "я", control, "ctrl+z"),
+            ("Russian", 34, "ш", control, "ctrl+i"), ("Russian", 33, "х", control, "ctrl+["),
+            ("Russian", 8, "С", [.control, .shift], "ctrl+shift+c"), ("Russian", 8, "с", [.control, .option], "ctrl+alt+c"),
+            ("Greek", 8, "ψ", control, "ctrl+c"), ("Greek", 2, "δ", control, "ctrl+d"), ("Greek", 6, "ζ", control, "ctrl+z"),
+            ("Greek", 12, ";", control, "ctrl+q"), ("Ukrainian", 8, "с", control, "ctrl+c"), ("Bulgarian", 8, "ъ", control, "ctrl+c"),
+            ("Hebrew", 8, "ב", control, "ctrl+c"), ("Hebrew", 12, "/", control, "ctrl+q"), ("Arabic", 8, "ذ", control, "ctrl+c"),
+            ("ArabicPC", 11, "لا", control, "ctrl+b"),
+        ]
+        let legacy = try terminal(), kitty = try terminal("\u{1b}[>1u"), modifyOtherKeys = try terminal("\u{1b}[>4;2m")
+        for (id, keyCode, typed, flags, expected) in chords {
+            let layout = try keyboardLayout(id)
+            let event = try event(keyCode, flags, in: layout)
+            XCTAssertEqual(event.charactersIgnoringModifiers, typed, "\(id) \(keyCode)")
+            XCTAssertEqual(TerminalKeyInput.name(for: event, layout: { layout }), expected, "\(id) \(keyCode)")
+        }
+        // herdr-core: the bytes of the letter in each mode.
+        for (id, letter, code) in [("Russian", "c", 8), ("Russian", "d", 2), ("Russian", "z", 6),
+                                   ("Greek", "c", 8), ("Greek", "d", 2), ("Greek", "z", 6)] as [(String, Character, UInt16)] {
+            let layout = try keyboardLayout(id), scalar = letter.unicodeScalars.first!.value
+            let name = try XCTUnwrap(TerminalKeyInput.name(for: try event(code, .control, in: layout), layout: { layout }))
+            XCTAssertEqual(legacy.encodeKey(name), Data([UInt8(scalar & 0x1f)]), "\(id) \(letter)")
+            XCTAssertEqual(text(kitty.encodeKey(name)), "\u{1b}[\(scalar);5u", "\(id) \(letter)")
+            XCTAssertEqual(text(modifyOtherKeys.encodeKey(name)), "\u{1b}[27;5;\(scalar)~", "\(id) \(letter)")
+            // Herdr: the same input as from a US keyboard, which its server encodes for the program's mode.
+            XCTAssertEqual(SurfaceWriter.paneInput(paneID: "w1:p1", event: .key(name)),
+                           SurfaceWriter.paneInput(paneID: "w1:p1", event: .key("ctrl+\(letter)")))
+        }
+    }
+
+    /// #581: accented letters of a Latin layout have control codes that are no name for them: ⌃Ö on German has the one of
+    /// ⌃\, which would send SIGQUIT, and ⌃Ò on Italian Pro the one of Return.
+    func testControlOnALetterOfALatinLayoutKeepsItsName() throws {
+        for (id, keyCode, expected) in [("German", 41, "ctrl+ö"), ("Italian-Pro", 41, "ctrl+ò"), ("Turkish-Standard", 11, "ctrl+ç"),
+                                        ("DVORAK-QWERTYCMD", 13, "ctrl+,")] as [(String, UInt16, String)] {
+            let layout = try keyboardLayout(id)
+            let event = try event(keyCode, .control, in: layout)
+            XCTAssertEqual(event.characters?.unicodeScalars.first.map { $0.value < 0x20 }, true, id)
+            XCTAssertEqual(TerminalKeyInput.name(for: event, layout: { layout }), expected, id)
+        }
+        // Its vowels are dead keys, so no key types a plain "a".
+        XCTAssertTrue(TerminalKeyboardLayout.typesLatin(try keyboardLayout("Vietnamese")))
+        XCTAssertFalse(TerminalKeyboardLayout.typesLatin(try keyboardLayout("Greek")))
+    }
+
+    /// An input method can type another script over a Latin layout: the letter decides.
+    func testControlOnALetterOfAnotherScriptDoesNotNeedItsLayout() throws {
+        let russian = try event(8, .control, in: try keyboardLayout("Russian")), us = try keyboardLayout("US")
+        XCTAssertEqual(TerminalKeyInput.name(for: russian, layout: { us }), "ctrl+c")
+        XCTAssertEqual(TerminalKeyInput.name(for: russian, layout: { nil }), "ctrl+c")
+    }
+
+    /// The known limit of #581: libghostty keeps no modifyOtherKeys 1, where xterm sends `CSI 27;5;46~`.
+    func testControlWithASymbolAtModifyOtherKeysOneIsTheSymbol() throws {
+        XCTAssertEqual(try terminal("\u{1b}[>4;1m").encodeKey("ctrl+."), Data(".".utf8))
+        XCTAssertEqual(text(try terminal("\u{1b}[>4;2m").encodeKey("ctrl+.")), "\u{1b}[27;5;46~")
+    }
+
+    /// The event AppKit makes of a key: its texts are what `layout` translates, but for ⌃@ and ⌃^, which AppKit makes the
+    /// control characters they are where the layout only has the digit (measured with ABC, macOS 26).
+    private func event(_ keyCode: UInt16, _ flags: NSEvent.ModifierFlags, in layout: Data) throws -> NSEvent {
+        let shift = flags.contains(.shift) ? shiftKey : 0
+        let held = shift | (flags.contains(.control) ? controlKey : 0) | (flags.contains(.option) ? optionKey : 0)
+        let ignoring = TerminalKeyboardLayout.translate(keyCode, modifiers: shift, in: layout, deadKeys: false).text
+        var characters = TerminalKeyboardLayout.translate(keyCode, modifiers: held, in: layout).text
+        if flags.contains([.control, .shift]), let control = ["@": "\0", "^": "\u{1e}"][ignoring] { characters = control }
+        return try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+            characters: characters, charactersIgnoringModifiers: ignoring, isARepeat: false, keyCode: keyCode))
+    }
+
+    /// AppKit's own event of each ⌃ chord of the layout in use has the texts `event(_:_:in:)` gives it. Nothing is posted.
+    func testTheEventsOfTheseTestsAreAppKits() throws {
+        let layout = try XCTUnwrap(TerminalKeyboardLayout.current())
+        let measured = [try keyboardLayout("US"), try keyboardLayout("ABC")]
+        try XCTSkipUnless(measured.contains(layout), "measured with US and ABC")
+        for keyCode in (UInt16(0)...50) where ![36, 48, 49].contains(keyCode) {
+            for (flags, cgFlags) in [(.control, .maskControl), ([.control, .shift], [.maskControl, .maskShift])]
+                as [(NSEvent.ModifierFlags, CGEventFlags)] {
+                let raw = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true))
+                raw.flags = cgFlags
+                let real = try XCTUnwrap(NSEvent(cgEvent: raw)), ours = try event(keyCode, flags, in: layout)
+                XCTAssertEqual(real.characters, ours.characters, "\(keyCode)")
+                XCTAssertEqual(real.charactersIgnoringModifiers, ours.charactersIgnoringModifiers, "\(keyCode)")
+            }
+        }
+    }
+
+    /// #581: ⌃⇧2 is ⌃@, whose text AppKit makes NUL.
+    func testControlShiftTwoIsNUL() throws {
+        let layout = try keyboardLayout("US"), event = try event(19, [.control, .shift], in: layout)
+        XCTAssertEqual(event.characters, "\0")
+        let name = try XCTUnwrap(TerminalKeyInput.name(for: event, layout: { layout }))
+        XCTAssertEqual(name, "ctrl+shift+@")
+        XCTAssertEqual(try terminal().encodeKey(name), Data([0]))
+    }
+
+    /// `pane.send_input` carries no text, so ⌃- goes as the chord it stands for (#581).
+    func testTheJSONFallbackNamesTheChordsHerdrHasNoControlByteFor() {
+        XCTAssertEqual(["ctrl+-", "ctrl+shift+-", "ctrl+alt+-", "ctrl+alt+shift+-"].map(HerdrSocket.jsonKey),
+                       ["ctrl+_", "ctrl+_", "ctrl+alt+_", "ctrl+alt+_"])
+        XCTAssertEqual(["ctrl+shift+@", "ctrl+alt+shift+@"].map(HerdrSocket.jsonKey), ["ctrl+@", "ctrl+alt+@"])
+        XCTAssertEqual(["ctrl+c", "-", "alt+-", "up", "ctrl+["].map(HerdrSocket.jsonKey), ["ctrl+c", "-", "alt+-", "up", "ctrl+["])
+    }
+
     /// #574 on a Herdr connection, where the server encodes the key: ⌃- and ⌃⌥- carry "_" as their generated text, which
-    /// has its encoder send ^_ to a program with no keyboard protocol. Everything else carries none. The bytes are what
-    /// Herdr 0.9.5 was measured with; what it then writes to the program cannot be checked without a server.
+    /// has its encoder send ^_ to a program with no keyboard protocol. Everything else carries none. Herdr 0.9.5, given
+    /// these, wrote 1f, 1b 1f and (for ⌃@) 00 to a raw-mode program, and `CSI u` to one that asked for the kitty protocol.
     func testHerdrIsGivenTheTextOfControlMinus() {
         func wire(_ key: UInt8, modifiers: UInt8, text: [UInt8]) -> Data {
             // ClientShellPaneInput of one key: pane, count, Key, Char, the character, modifiers, Press, repeat,
@@ -437,7 +599,11 @@ final class CoreTerminalInputTests: XCTestCase {
         let underscore: [UInt8] = [1, 1, UInt8(ascii: "_")], none: [UInt8] = [0]
         XCTAssertEqual(sent("ctrl+-"), wire(UInt8(ascii: "-"), modifiers: 2, text: underscore))
         XCTAssertEqual(sent("ctrl+alt+-"), wire(UInt8(ascii: "-"), modifiers: 6, text: underscore))
-        XCTAssertEqual(sent("ctrl+shift+-"), wire(UInt8(ascii: "-"), modifiers: 3, text: none))
+        XCTAssertEqual(sent("ctrl+shift+-"), wire(UInt8(ascii: "-"), modifiers: 3, text: underscore), "Shift leaves -")
+        XCTAssertEqual(sent("ctrl+shift+@"), wire(UInt8(ascii: "@"), modifiers: 2, text: none), "⌃@ without its Shift")
+        XCTAssertEqual(sent("ctrl+alt+shift+@"), wire(UInt8(ascii: "@"), modifiers: 6, text: none))
+        XCTAssertEqual(sent("shift+@"), wire(UInt8(ascii: "@"), modifiers: 1, text: none))
+        XCTAssertEqual(sent("ctrl+."), wire(UInt8(ascii: "."), modifiers: 2, text: none))
         XCTAssertEqual(sent("alt+-"), wire(UInt8(ascii: "-"), modifiers: 4, text: none))
         XCTAssertEqual(sent("ctrl+_"), wire(UInt8(ascii: "_"), modifiers: 2, text: none))
         XCTAssertEqual(sent("ctrl+["), wire(UInt8(ascii: "["), modifiers: 2, text: none))
@@ -542,74 +708,258 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertGreaterThan(vt.scrollbackState.minRow, 0)
     }
 
-    /// With a long history one feed of the search takes tens of milliseconds, under the presentation's lock:
-    /// after a slow one, frames that keep changing do not feed, and a quiet 250 ms does, once.
-    func testASlowSearchFeedWaitsForTheTerminalToBeQuiet() throws {
+    /// #484: a search reads the history in steps of a bounded number of rows, newest first, and each frame of output is
+    /// searched at once whatever the history holds: it is never put off, and never searches the history again.
+    func testASearchReadsTheHistoryInBoundedStepsAndFollowsEveryFrame() throws {
         let vt = try VTTerminal(cols: 100, rows: 24)
-        vt.write(Data((1...500).map { "needle \($0)" }.joined(separator: "\r\n").utf8))
-        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000; var tick: UInt64 = 10_000_000 }
-        let clock = Clock()
-        vt.searchClock = { clock.now += clock.tick; return clock.now }
-        // An explicit find feeds at once, and times its feed.
-        XCTAssertNotNil(vt.find("needle 4"))
-        let feeds = vt.searchFeedCount
-        XCTAssertGreaterThan(vt.lastFindStepNanoseconds, VTTerminal.slowFeedNanoseconds, "A step is timed")
-        let place = vt.selectedMatchInViewport()
-        // Frames that keep changing do not feed, however long they go on.
-        clock.tick = 1_000_000
-        for _ in 0..<40 { _ = vt.followMatch() }
-        XCTAssertEqual(vt.searchFeedCount, feeds, "No feed while the terminal keeps changing")
-        XCTAssertTrue(vt.followPending)
-        XCTAssertFalse(vt.followIsDue, "Not quiet yet")
-        XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, place?.start.row, "The highlight keeps its place")
-        // Quiet for 250 ms: one feed.
-        clock.now += VTTerminal.quietNanoseconds
-        XCTAssertTrue(vt.followIsDue)
-        clock.tick = 10_000_000
-        _ = vt.followWhenQuiet()
-        XCTAssertEqual(vt.searchFeedCount, feeds + 1, "The quiet feed runs once")
-        XCTAssertFalse(vt.followPending)
-        XCTAssertFalse(vt.followIsDue)
-        // Another explicit find feeds at once, with a change pending.
+        vt.write(Data((1...1000).map { "needle \($0)" }.joined(separator: "\r\n").utf8))
+        vt.searchStepCells = 10_000
+        XCTAssertTrue(vt.beginFind("needle"))
+        var totals: [Int] = []
+        while !vt.continueFind() { totals.append(try XCTUnwrap(vt.searchStatus()?.total)) }
+        XCTAssertEqual(totals, (1...9).map { 24 + $0 * 100 }, "The screen, and 100 rows of history a step")
+        XCTAssertEqual(vt.searchStatus(), TerminalSearchStatus(total: 1000, selected: nil, complete: true))
+        for frame in 1...50 {
+            vt.write(Data("\r\nneedle again".utf8))
+            _ = vt.followMatch()
+            XCTAssertFalse(vt.followPending)
+            XCTAssertEqual(vt.searchStatus()?.total, 1000 + frame)
+        }
+        // A burst of more rows than a step takes several, and the matches on screen are right meanwhile.
+        vt.write(Data((1...250).map { "\r\nneedle \($0)" }.joined().utf8))
         _ = vt.followMatch()
         XCTAssertTrue(vt.followPending)
-        XCTAssertNotNil(vt.find("needle 4", older: false))
-        XCTAssertGreaterThan(vt.searchFeedCount, feeds + 1, "An explicit find feeds")
-        XCTAssertFalse(vt.followPending, "and settles what was waiting")
+        XCTAssertEqual(vt.viewportMatches().count, 24)
+        while vt.followPending { _ = vt.followMatch() }
+        XCTAssertEqual(vt.searchStatus()?.total, 1300)
     }
 
-    /// A terminal that redraws every 100 ms is never quiet for 250 ms: its search still catches up, at most
-    /// about once per max(1 s, 10 × a feed).
-    func testASearchOnATerminalThatNeverGoesQuietStillCatchesUp() throws {
-        let vt = try VTTerminal(cols: 100, rows: 24)
-        vt.write(Data((1...500).map { "needle \($0)" }.joined(separator: "\r\n").utf8))
-        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000; var tick: UInt64 = 10_000_000 }
-        let clock = Clock()
-        vt.searchClock = { clock.now += clock.tick; return clock.now }
-        XCTAssertNotNil(vt.find("needle 4"))
-        let feeds = vt.searchFeedCount
-        // 40 frames over 3 s, one every 75 ms, the feed itself 20 ms.
-        clock.tick = 10_000_000
-        for _ in 0..<40 {
-            clock.now += 75_000_000
+    /// Our search against libghostty's own, over output that wraps, clears and changes screen. It misses a match in the
+    /// first cell of the terminal, joins the text on both sides of blank cells in a line that wraps, and adds matches of
+    /// spaces alone, so those cases are in the tests below.
+    func testTheSearchFindsWhatLibghosttysSearchFinds() throws {
+        var random = SplitMix64(seed: 484)
+        let pieces = ["e", "E", "ee", "needle", "Needle ", "ne", "edle", "日本", "語", "é", "e\u{301}", "👩‍👩‍👧", "ñ", "a", "-", "\u{1b}[31m", "\r\n"]
+        let needles = ["e", "ee", "needle", "日", "本語", "é", "ñ", "zzz", "edlene", "eeee"]
+        var compared = 0
+        for _ in 0..<150 {
+            let vt = try VTTerminal(cols: [2, 5, 10, 40][random.next(4)], rows: [1, 2, 5, 10][random.next(4)],
+                                    scrollbackBytes: [0, 20_000, 1 << 20][random.next(3)])
+            vt.searchStepCells = [1, 30, 200, 60_000][random.next(4)]
+            var needle = needles[random.next(needles.count)]
+            XCTAssertTrue(vt.beginFind(needle))
+            for _ in 0..<30 {
+                switch random.next(12) {
+                case 0: vt.write(Data("\u{1b}[3J".utf8))
+                case 1: vt.write(Data(["\u{1b}[?1049h", "\u{1b}[?1049l", "\u{1b}[2J\u{1b}[H", "\u{1b}c"][random.next(4)].utf8))
+                case 2: vt.scroll(by: random.next(30) - 15)
+                case 3:
+                    needle = needles[random.next(needles.count)]
+                    XCTAssertTrue(vt.beginFind(needle))
+                case 4: _ = vt.selectMatch(older: random.next(2) == 0)
+                default: vt.write(Data(((0..<random.next(120)).map { _ in pieces[random.next(pieces.count)] }.joined() + "\r\n").utf8))
+                }
+                guard random.next(3) > 0 else { continue }
+                while !vt.continueFind() {}
+                let state = vt.scrollbackState
+                let offset = state.topRow - state.minRow
+                let ours = vt.viewportMatches().map { [$0.start.row, $0.start.column, $0.end.row, $0.end.column] }
+                var theirs = vt.libraryMatches(needle)
+                if offset == 0, ours.first?.prefix(2) == [0, 0], theirs.first.map({ $0.start != (0, 0) }) ?? true {
+                    theirs.insert(((0, 0), (ours[0][3], ours[0][2])), at: 0)
+                }
+                var shown: [[Int]] = []
+                for match in theirs where match.end.row >= offset && match.start.row < offset + state.viewportRows {
+                    let start = match.start.row < offset ? [0, 0] : [match.start.row - offset, match.start.column]
+                    let end = match.end.row >= offset + state.viewportRows ? [state.viewportRows - 1, state.cols - 1]
+                        : [match.end.row - offset, match.end.column]
+                    shown.append(start + end)
+                }
+                XCTAssertEqual(vt.searchStatus()?.total, theirs.count, needle)
+                XCTAssertEqual(ours, shown, needle)
+                compared += 1
+            }
+        }
+        XCTAssertGreaterThan(compared, 2000)
+    }
+
+    /// The same against a plain search of each row's text, with what moves rows (regions, inserted and deleted lines, both
+    /// scrolls, `CSI 22 J`, resizes) and queries with spaces. Narrow characters only: `text` gives a wide one that did not
+    /// fit at the end of its row to both rows.
+    func testTheSearchFindsWhatAPlainSearchFinds() throws {
+        var random = SplitMix64(seed: 585)
+        let pieces = ["e", "E", "ee", "needle", "Needle ", "ne", "edle", "é", "e\u{301}", "ñ", "a", "-", "\u{1b}[31m", "\r\n", " ", "   ", "a b"]
+        let needles = ["e", "ee", "needle", "é", "eeee", "e ", " e", "  ", "a b"]
+        var compared = 0, moved = 0
+        for _ in 0..<120 {
+            let vt = try VTTerminal(cols: [2, 5, 10, 40][random.next(4)], rows: [1, 2, 5, 10][random.next(4)],
+                                    scrollbackBytes: [0, 1 << 20][random.next(2)])
+            vt.searchStepCells = [1, 30, 200, 60_000][random.next(4)]
+            var needle = needles[random.next(needles.count)]
+            XCTAssertTrue(vt.beginFind(needle))
+            for _ in 0..<25 {
+                let row = 1 + random.next(vt.rows), count = 1 + random.next(3)
+                let moves = ["\u{1b}[\(row);\(min(vt.rows, row + count))r", "\u{1b}[r", "\u{1b}[\(row);1H\u{1b}[\(count)L",
+                             "\u{1b}[\(row);1H\u{1b}[\(count)M", "\u{1b}[\(count)S", "\u{1b}[\(count)T", "\u{1b}[H\u{1b}M", "\u{1b}[22J"]
+                switch random.next(16) {
+                case 0: vt.write(Data(["\u{1b}[?1049h", "\u{1b}[?1049l", "\u{1b}[2J\u{1b}[H", "\u{1b}[3J"][random.next(4)].utf8))
+                case 1: vt.scroll(by: random.next(30) - 15)
+                case 2:
+                    needle = needles[random.next(needles.count)]
+                    XCTAssertTrue(vt.beginFind(needle))
+                case 3: _ = vt.selectMatch(older: random.next(2) == 0)
+                case 4: try vt.resize(cols: [2, 5, 10, 40][random.next(4)], rows: [1, 2, 5, 10][random.next(4)], cellWidth: 8, cellHeight: 16)
+                case 5...8:
+                    vt.write(Data(moves[random.next(moves.count)].utf8))
+                    moved += 1
+                default: vt.write(Data(((0..<random.next(80)).map { _ in pieces[random.next(pieces.count)] }.joined() + "\r\n").utf8))
+                }
+                guard random.next(3) > 0 else { continue }
+                while !vt.continueFind() {}
+                let state = vt.scrollbackState, last = state.viewportRows - 1
+                let plain = plainMatches(of: needle, in: vt)
+                XCTAssertEqual(vt.searchStatus()?.total, plain.count, needle)
+                XCTAssertEqual(vt.viewportMatches().map { [$0.start.row, $0.end.row] },
+                               plain.map { [$0.first - state.topRow, $0.last - state.topRow] }.filter { $0[1] >= 0 && $0[0] <= last }
+                                   .map { [max($0[0], 0), min($0[1], last)] }, needle)
+                compared += 1
+            }
+        }
+        XCTAssertGreaterThan(compared, 1500)
+        XCTAssertGreaterThan(moved, 500)
+    }
+
+    /// The first and the last row of each match, from the text of one row at a time.
+    private func plainMatches(of needle: String, in vt: VTTerminal) -> [(first: Int, last: Int)] {
+        let state = vt.scrollbackState, end = state.minRow + state.totalRows, wanted = Array(needle.lowercased().utf8)
+        var found: [(first: Int, last: Int)] = [], line: [UInt8] = [], rows: [Int] = []
+        for row in state.minRow..<end {
+            let text = vt.text(fromRow: row, column: 0, toRow: row + 1, column: 0, generation: state.generation) ?? ""
+            let cells = text.filter { $0 != "\n" }
+            let bytes = (cells + String(repeating: " ", count: max(0, vt.cols - cells.count))).utf8.map { $0 &- 0x41 < 26 ? $0 | 0x20 : $0 }
+            line += bytes
+            rows += repeatElement(row, count: bytes.count)
+            guard text.hasSuffix("\n") || row == end - 1 else { continue }
+            while line.last == 0x20 { line.removeLast() }
+            for start in line.indices.dropLast(wanted.count - 1) where line[start..<start + wanted.count].elementsEqual(wanted) {
+                found.append((rows[start], rows[start + wanted.count - 1]))
+            }
+            line = []
+            rows = []
+        }
+        return found
+    }
+
+    /// The rows that leave a full history take their matches with them, both those found when the search began and those
+    /// that arrived since. The lines do not start with a match, because of libghostty's first cell.
+    func testMatchesLeaveWithTheRowsThatArePruned() throws {
+        var random = SplitMix64(seed: 586), pruned = 0
+        let vt = try VTTerminal(cols: 80, rows: 10, scrollbackBytes: 20_000)
+        func write(_ lines: Int) {
+            vt.write(Data((0..<lines).map { _ in "-" + String(repeating: "needle ", count: random.next(6)) + "\r\n" }.joined().utf8))
+        }
+        write(800)
+        XCTAssertEqual(vt.scrollbackState.minRow, 0)
+        XCTAssertTrue(vt.beginFind("e"))
+        while !vt.continueFind() {}
+        for _ in 0..<60 {
+            write(60)
+            while !vt.continueFind() {}
+            XCTAssertEqual(vt.searchStatus()?.total, vt.libraryMatches("e").count)
+            if vt.scrollbackState.minRow > 0 { pruned += 1 }
+        }
+        XCTAssertGreaterThan(pruned, 30)
+        XCTAssertGreaterThan(vt.scrollbackState.minRow, 1600, "Rows that arrived with the search open were pruned too")
+    }
+
+    /// Spaces at the end of a line are not there, whichever rows a step reads: also when only the rows after them tell.
+    func testASearchThatEndsInASpaceDoesNotDependOnItsSteps() throws {
+        for (rest, total) in [("", 0), ("x", 1)] {
+            for cells in [1, 5, 60_000] {
+                let vt = try VTTerminal(cols: 5, rows: 2, scrollbackBytes: 1 << 20)
+                vt.write(Data(("first\r\ne" + String(repeating: " ", count: 14) + rest).utf8))
+                vt.searchStepCells = cells
+                XCTAssertTrue(vt.beginFind("e "))
+                while !vt.continueFind() {}
+                XCTAssertEqual(vt.searchStatus()?.total, total, "\(cells) cells a step, on screen")
+                vt.write(Data(("\r\n" + (1...20).map(String.init).joined(separator: "\r\n")).utf8))
+                while !vt.continueFind() {}
+                XCTAssertEqual(vt.searchStatus()?.total, total, "\(cells) cells a step, in the history")
+                vt.endSearch()
+                XCTAssertTrue(vt.beginFind("e "))
+                while !vt.continueFind() {}
+                XCTAssertEqual(vt.searchStatus()?.total, total, "\(cells) cells a step, from the history")
+            }
+        }
+    }
+
+    /// `CSI 22 J` moves the screen's text above it, also on the alternate screen, which has no history: libghostty keeps
+    /// the rows out of sight, and neither the search nor a copy may read them.
+    func testTextClearedFromTheAlternateScreenIsGone() throws {
+        let vt = try terminal("\u{1b}[?1049hneedle one\r\nneedle two\r\nother")
+        XCTAssertNotNil(vt.find("needle"))
+        XCTAssertEqual(vt.searchStatus()?.total, 2)
+        vt.write(Data("\u{1b}[22J\u{1b}[Hplain text".utf8))
+        _ = vt.followMatch()
+        XCTAssertEqual(vt.searchStatus(), TerminalSearchStatus(total: 0, selected: nil, complete: true))
+        XCTAssertTrue(vt.viewportMatches().isEmpty)
+        XCTAssertEqual(vt.libraryMatches("needle").count, 0)
+        var state = vt.scrollbackState
+        XCTAssertEqual(vt.text(fromRow: state.topRow, column: 0, toRow: state.topRow, column: 10, generation: state.generation), "plain text")
+        vt.write(Data("\r\nneedle new\r\nneedle last".utf8))
+        XCTAssertEqual(vt.find("needle")?.index, 1)
+        XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, 2)
+        XCTAssertEqual(vt.find("needle")?.index, 2)
+        XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, 1)
+        state = vt.scrollbackState
+        XCTAssertEqual(vt.text(fromRow: state.topRow + 1, column: 0, toRow: state.topRow + 2, column: 11, generation: state.generation),
+                       "needle new\nneedle last")
+    }
+
+    /// The selection goes up with its text when the alternate screen or a region scrolls. Inserted and deleted lines leave
+    /// it on its row, whatever text is there then, as in libghostty.
+    func testTheSelectedMatchFollowsTextThatScrollsUp() throws {
+        for (bytes, row, index) in [("\u{1b}[5;1H\r\nneedle F", 1, 4), ("\u{1b}[2;4r\u{1b}[4;1H\nneedle X", 1, 4),
+                                    ("\u{1b}[H\u{1b}[L", 2, 3), ("\u{1b}[H\u{1b}[M", 2, 2)] {
+            let vt = try VTTerminal(cols: 40, rows: 5)
+            vt.write(Data(("\u{1b}[?1049h" + ["A", "B", "C", "D", "E"].map { "needle " + $0 }.joined(separator: "\r\n")).utf8))
+            for _ in 0..<3 { _ = vt.find("needle") }
+            XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, 2, "needle C")
+            vt.write(Data(bytes.utf8))
+            _ = vt.followMatch()
+            XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, row, bytes.debugDescription)
+            XCTAssertEqual(vt.searchStatus()?.selected, index, bytes.debugDescription)
+        }
+    }
+
+    /// The selected match is the same text as output arrives, also behind a full-screen program, and when it leaves the
+    /// history the oldest match takes its place.
+    func testTheSelectedMatchStaysOnItsText() throws {
+        let vt = try VTTerminal(cols: 40, rows: 5, scrollbackBytes: 20_000)
+        vt.write(Data((1...50).map { "needle \($0)" }.joined(separator: "\r\n").utf8))
+        XCTAssertEqual(vt.find("needle")?.index, 1)
+        XCTAssertEqual(vt.find("needle")?.index, 2, "needle 49")
+        vt.write(Data("\r\nneedle 51\r\nneedle 52".utf8))
+        _ = vt.followMatch()
+        XCTAssertEqual(vt.searchStatus(), TerminalSearchStatus(total: 52, selected: 4, complete: true))
+        XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, 1)
+        vt.write(Data("\u{1b}[?1049h\u{1b}[Hneedle in vim".utf8))
+        _ = vt.followMatch()
+        XCTAssertEqual(vt.searchStatus(), TerminalSearchStatus(total: 1, selected: nil, complete: true))
+        XCTAssertEqual(vt.selectMatch(older: true)?.index, 1, "The program's own match")
+        vt.write(Data("\u{1b}[?1049l".utf8))
+        while !vt.continueFind() {}
+        XCTAssertEqual(vt.searchStatus(), TerminalSearchStatus(total: 52, selected: 4, complete: true))
+        // The selected line is written over and leaves the screen in one write: the newest match takes its place.
+        vt.write(Data(("\u{1b}[2;1H\u{1b}[Kgone\u{1b}[5;1H" + String(repeating: "\r\nneedle", count: 8)).utf8))
+        _ = vt.followMatch()
+        XCTAssertEqual(vt.searchStatus(), TerminalSearchStatus(total: 59, selected: 1, complete: true))
+        while vt.scrollbackState.minRow <= 60 {
+            vt.write(Data("\r\nneedle more".utf8))
             _ = vt.followMatch()
         }
-        let fed = vt.searchFeedCount - feeds
-        XCTAssertGreaterThanOrEqual(fed, 1, "It catches up although it was never quiet")
-        XCTAssertLessThanOrEqual(fed, 4, "but about once a second at most: \(fed)")
-    }
-
-    func testFastSearchFeedsFollowEveryFrame() throws {
-        let vt = try VTTerminal(cols: 100, rows: 24)
-        vt.write(Data((1...50).map { "needle \($0)" }.joined(separator: "\r\n").utf8))
-        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000 }
-        let clock = Clock()
-        vt.searchClock = { clock.now += 1_000; return clock.now }
-        XCTAssertNotNil(vt.find("needle 4"))
-        let feeds = vt.searchFeedCount
-        for _ in 0..<5 { _ = vt.followMatch() }
-        XCTAssertEqual(vt.searchFeedCount, feeds + 5, "A feed of 3 ms or less follows every frame")
-        XCTAssertFalse(vt.followPending)
+        let status = try XCTUnwrap(vt.searchStatus())
+        XCTAssertEqual(status.selected, status.total)
     }
 
     func testAnEmulatorWithoutHistoryKeepsAlmostNone() throws {
@@ -804,16 +1154,16 @@ final class CoreTerminalInputTests: XCTestCase {
         terminal.endSearch()
     }
 
-    /// The status is the search's own: no search, no status; a search that has not been fed is incomplete
+    /// The status is the search's own: no search, no status; a search that made no step is incomplete
     /// with nothing; once caught up it is complete, and the selection shows after `selectMatch`.
-    func testSearchStatusReadsTheSearchWithoutFeedingIt() throws {
+    func testSearchStatusReadsTheSearchWithoutAStep() throws {
         let terminal = try terminal((1...100).map { "line \($0)" }.joined(separator: "\r\n"))
         XCTAssertNil(terminal.searchStatus())
         XCTAssertTrue(terminal.beginFind("line 7"))
         XCTAssertEqual(terminal.searchStatus(), TerminalSearchStatus(total: 0, selected: nil, complete: false))
-        let feeds = terminal.searchFeedCount
+        let steps = terminal.searchStepCount
         _ = terminal.searchStatus()
-        XCTAssertEqual(terminal.searchFeedCount, feeds, "Reading the status feeds nothing")
+        XCTAssertEqual(terminal.searchStepCount, steps, "Reading the status searches nothing")
         while !terminal.continueFind() {}
         XCTAssertEqual(terminal.searchStatus(), TerminalSearchStatus(total: 11, selected: nil, complete: true))
         _ = terminal.selectMatch(older: true)
@@ -835,50 +1185,38 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertEqual(CoreTerminalPresentation.findPause(afterStepNanoseconds: 0), 0.001, "A floor for a step too fast to time")
     }
 
-    /// libghostty's grid references are valid until the terminal changes; the match list is read after
-    /// feeds that are put off while output keeps coming and a small scrollback keeps pruning pages. It must
-    /// not crash, and every match must lie inside the viewport.
-    func testReadingTheViewportMatchesWhileOutputFlowsAndFeedsArePutOff() throws {
+    /// While output flows and a small scrollback keeps pruning pages, the matches in view are the ones the text on screen
+    /// has, after every frame: none missing, none left from before.
+    func testTheViewportMatchesAreTheTextsWhileOutputFlowsAndPagesArePruned() throws {
         let terminal = try VTTerminal(cols: 40, rows: 10, scrollbackBytes: 20_000)
-        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000 }
-        let clock = Clock()
-        // Every reading of the clock moves 10 ms: each feed looks slow, so later ones are put off.
-        terminal.searchClock = { clock.now += 10_000_000; return clock.now }
+        terminal.searchStepCells = 2_000
         XCTAssertTrue(terminal.beginFind("e"))
         while !terminal.continueFind() {}
-        var frames = 0, fresh = 0, deferred = 0
+        var frames = 0, pruned = 0
         let end = Date().addingTimeInterval(3)
         while Date() < end {
-            terminal.write(Data("every line has several e letters here \(frames)\r\n".utf8))
-            let fedBefore = terminal.searchFeedCount
-            _ = terminal.followMatch()
+            let burst = frames % 13 == 0 ? 200 : 1
+            for line in 0..<burst { terminal.write(Data("every line has several e letters here \(frames) \(line)\r\n".utf8)) }
+            if frames % 5 == 0 { _ = terminal.selectMatch(older: frames % 2 == 0) }
             if frames % 7 == 0 { terminal.scroll(by: -3) }
             if frames % 11 == 0 { terminal.scrollToBottom() }
-            // A scroll forces a feed even while feeds are put off, so the list read after it is fresh.
-            if frames % 7 == 0 || frames % 11 == 0 { _ = terminal.followMatch() }
-            let fed = terminal.searchFeedCount != fedBefore
+            if frames % 17 == 0 { terminal.write(Data("\u{1b}[2J\u{1b}[H".utf8)) }
+            if frames % 201 == 0 { try terminal.resize(cols: 30 + frames % 11, rows: 10, cellWidth: 8, cellHeight: 16) }
+            _ = terminal.followMatch()
             let state = terminal.scrollbackState
-            for match in terminal.viewportMatches() {
-                XCTAssertTrue((0..<10).contains(match.start.row) && (0..<10).contains(match.end.row), "rows \(match)")
-                XCTAssertTrue((0..<40).contains(match.start.column) && (0..<40).contains(match.end.column), "columns \(match)")
-                if fed, match.start.row == match.end.row {
-                    // Right after a feed the list is the grid's: each range is an "e".
-                    let row = state.topRow + match.start.row
-                    let text = terminal.text(fromRow: row, column: match.start.column, toRow: row,
-                                             column: match.end.column + 1, generation: state.generation)
-                    XCTAssertEqual(text?.lowercased(), "e", "match \(match) after a feed")
-                }
+            if state.minRow > 0 { pruned += 1 }  // a resize counts the rows from zero again
+            var expected: [[Int]] = []
+            for row in 0..<10 {
+                let text = terminal.text(fromRow: state.topRow + row, column: 0, toRow: state.topRow + row, column: state.cols,
+                                         generation: state.generation) ?? ""
+                for (column, letter) in text.enumerated() where letter == "e" { expected.append([row, column]) }
             }
-            XCTAssertEqual(terminal.viewportMatchReads, terminal.searchFeedCount,
-                           "libghostty's list is read once per feed and never between feeds")
-            if fed { fresh += 1 } else { deferred += 1 }
+            XCTAssertEqual(terminal.viewportMatches().map { [$0.start.row, $0.start.column] }, expected, "frame \(frames)")
             frames += 1
         }
         XCTAssertGreaterThan(frames, 500)
-        XCTAssertGreaterThan(fresh, 0, "Some feeds ran")
-        XCTAssertGreaterThan(deferred, 0, "Some were put off")
         // The cap evicted: a 20 KB scrollback cannot hold what was written.
-        XCTAssertGreaterThan(terminal.scrollbackState.minRow, 0, "Rows were pruned from the scrollback")
+        XCTAssertGreaterThan(pruned, 0, "Rows were pruned from the scrollback")
         terminal.endSearch()
     }
 
@@ -990,23 +1328,16 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertFalse(TerminalFindBar.searchesAfterComposition(waiting: false, composing: false))
     }
 
-    /// A resize moves the cells the cached match list refers to, so it forces a feed like a scroll does.
-    func testAResizeAfterASlowFeedForcesAFeedAndNewMatches() throws {
+    /// A resize wraps the lines again: the matches are read again with it.
+    func testAResizeReadsTheMatchesAgain() throws {
         let terminal = try VTTerminal(cols: 40, rows: 10, scrollbackBytes: 20_000)
-        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000 }
-        let clock = Clock()
-        terminal.searchClock = { clock.now += 10_000_000; return clock.now }  // every feed looks slow
         for line in 0..<30 { terminal.write(Data("every line has several e letters \(line)\r\n".utf8)) }
         XCTAssertTrue(terminal.beginFind("e"))
         while !terminal.continueFind() {}
-        _ = terminal.followMatch()
-        let fed = terminal.searchFeedCount
-        terminal.write(Data("more e\r\n".utf8))
-        _ = terminal.followMatch()
-        XCTAssertEqual(terminal.searchFeedCount, fed, "Put off after a slow feed")
+        let total = terminal.searchStatus()?.total
         try terminal.resize(cols: 20, rows: 6, cellWidth: 8, cellHeight: 16)
         _ = terminal.followMatch()
-        XCTAssertEqual(terminal.searchFeedCount, fed + 1, "A resize forces a feed")
+        XCTAssertEqual(terminal.searchStatus()?.total, total)
         let state = terminal.scrollbackState
         let matches = terminal.viewportMatches()
         XCTAssertFalse(matches.isEmpty)
@@ -1033,7 +1364,7 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertNil(TerminalFindBar.reachNote(status: done, lines: 0))
     }
 
-    /// Output that pushes a match out of the scrollback lowers the total at the next feed.
+    /// Output that pushes a match out of the scrollback lowers the total at the next step.
     func testAMatchPrunedFromTheScrollbackLeavesTheCount() throws {
         let terminal = try VTTerminal(cols: 40, rows: 5, scrollbackBytes: 8_000)
         func lines(_ range: ClosedRange<Int>) -> Data {
@@ -1127,7 +1458,7 @@ final class CoreTerminalInputTests: XCTestCase {
         }
     }
 
-    /// Every match in the viewport, in reading order and clipped: libghostty lists whole pages.
+    /// Every match in the viewport, in reading order and clipped.
     func testViewportMatchesAreClippedToTheVisibleRows() throws {
         let terminal = try terminal((1...100).map { "line \($0)" }.joined(separator: "\r\n"))
         XCTAssertTrue(terminal.viewportMatches().isEmpty, "No search, no matches")
@@ -1139,7 +1470,7 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertEqual(shown.first?.start.row, 13)
         XCTAssertTrue(shown.allSatisfy { $0.start.row < 24 && $0.end.row < 24 && $0.start.column == 0 && $0.end.column == 5 })
         XCTAssertEqual(shown.map(\.start.row), shown.map(\.start.row).sorted())
-        // A scroll without output: the list is read after a feed that saw the new viewport.
+        // A scroll without output: the next step reads the new viewport.
         terminal.scroll(by: -80)
         _ = terminal.followMatch()
         let scrolled = terminal.viewportMatches()

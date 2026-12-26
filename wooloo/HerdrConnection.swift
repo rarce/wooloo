@@ -174,8 +174,20 @@ enum HerdrSocket {
     static func sendInput(path: String, paneID: String, text: String? = nil, keys: [String] = []) throws {
         var params: [String: Any] = ["pane_id": paneID]
         if let text { params["text"] = text }
-        if !keys.isEmpty { params["keys"] = keys }
+        if !keys.isEmpty { params["keys"] = keys.map(jsonKey) }
         _ = try request(path: path, method: "pane.send_input", params: params)
+    }
+
+    /// A key's name for `pane.send_input`, which carries no text for the key: ⌃- goes as the ⌃_ it stands for, or Herdr
+    /// sends a shell `CSI 45;5u`, and ⌃@ without the Shift that made it, as on the binary endpoint (#581).
+    static func jsonKey(_ name: String) -> String {
+        switch name {
+        case "ctrl+-", "ctrl+shift+-": "ctrl+_"
+        case "ctrl+alt+-", "ctrl+alt+shift+-": "ctrl+alt+_"
+        case "ctrl+shift+@": "ctrl+@"
+        case "ctrl+alt+shift+@": "ctrl+alt+@"
+        default: name
+        }
     }
 
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")

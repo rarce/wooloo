@@ -1449,10 +1449,10 @@ final class CoreKittyImageTests: XCTestCase {
         XCTAssertLessThan(vt.scrollPosition.total, 400)
     }
 
-    /// After a slow search feed was put off, the presentation looks again once output stops, with
-    /// nothing else to wake it.
+    /// A burst of more output than one step of an open search reads: the presentation goes on with the search once the
+    /// output stops, with nothing else to wake it.
     @MainActor
-    func testAPutOffSearchFeedRunsOnceTheOutputStops() async throws {
+    func testASearchCatchesUpOnceTheOutputStops() async throws {
         let rig = Rig(focused: true, owner: self, watches: true)
         defer { Task { await rig.stop() } }
         _ = try await leaveWatched(rig)
@@ -1460,31 +1460,21 @@ final class CoreKittyImageTests: XCTestCase {
         rig.server?.send(Data((1...300).map { "needle \($0)" }.joined(separator: "\r\n").utf8), on: visible)
         try await rig.wait("output in") { rig.surfaces(of: "t2").count > 1 }
         let presentation = rig.presentation
-        // Make every feed look slow: each clock reading moves 10 ms.
-        final class Clock: @unchecked Sendable { var now: UInt64 = 1_000_000_000 }
-        let clock = Clock()
-        _ = presentation.withEmulator("t2") { $0.searchClock = { clock.now += 10_000_000; return clock.now } }
         let found: TerminalFindResult? = await withCheckedContinuation { continuation in
             Thread.detachNewThread { continuation.resume(returning: presentation.find("needle", in: "t2", older: true, request: 1)) }
         }
         XCTAssertNotNil(found)
-        let feeds = presentation.withEmulator("t2") { $0.searchFeedCount } ?? 0
-        let wakes = presentation.withEmulator("t2") { _ in presentation.followTimerWakes } ?? 0
-        // Real time passes for the quiet period, the fake clock only for the feed's own duration.
-        _ = presentation.withEmulator("t2") { $0.searchClock = { DispatchTime.now().uptimeNanoseconds } }
-        // Wait out the find's own wake-ups, then send the output that puts a feed off.
-        try await Task.sleep(for: .milliseconds(100))
-        let sentAt = ContinuousClock.now
-        rig.server?.send(Data("\r\nmore output".utf8), on: visible)
-        try await rig.wait("a follow is put off, with no feed yet") {
-            presentation.withEmulator("t2") { $0.followPending && $0.searchFeedCount == feeds } == true
+        let before = presentation.withEmulator("t2") { $0.searchStatus()?.total ?? 0 } ?? 0
+        let wakes = presentation.withEmulator("t2") { emulator in
+            emulator.searchStepCells = 50 * emulator.cols
+            return presentation.followTimerWakes
+        } ?? 0
+        let burst = String(repeating: "\r\nneedle", count: 300)
+        rig.server?.send(Data(burst.utf8), on: visible)
+        try await rig.wait("the search caught up") {
+            presentation.withEmulator("t2") { $0.searchStatus()?.complete == true && $0.searchStatus()?.total == before + 300 } == true
         }
-        try await rig.wait("the put-off feed ran once the output stopped") {
-            presentation.withEmulator("t2") { !$0.followPending && $0.searchFeedCount > feeds } == true
-        }
-        let waited = ContinuousClock.now - sentAt
-        XCTAssertGreaterThanOrEqual(waited, .milliseconds(250), "The feed waited for the quiet interval")
-        XCTAssertGreaterThan(presentation.followTimerWakes, wakes, "and the scheduled wake-up is what ran it")
+        XCTAssertGreaterThanOrEqual(presentation.followTimerWakes, wakes + 3, "The scheduled wake-ups are what ran it")
     }
 
     /// Typing in the visible pane with Find open (a one-letter query) over a full 10 MB history, against no search.
@@ -1508,7 +1498,8 @@ final class CoreKittyImageTests: XCTestCase {
                 rig.server?.send(data, on: visible)
                 written += data.count
             }
-            try await rig.wait("history in") { rig.surfaces(of: "t2").count > 20 }
+            // An optimized build draws the whole history in a few surfaces.
+            try await rig.wait("history in") { rig.surfaces(of: "t2").count > 2 }
             try await Task.sleep(for: .seconds(3))
             let presentation = rig.presentation
             if search {
@@ -1539,13 +1530,15 @@ final class CoreKittyImageTests: XCTestCase {
             await rig.stop()
             return latencies.sorted()
         }
-        for (search, settled, pauses, noisy) in [(false, false, false, false), (true, true, false, false), (true, true, false, true)] {
+        for (search, settled, pauses, noisy) in [(false, false, false, false), (true, true, false, false),
+                                                  (false, false, false, true), (true, true, false, true)] {
             var lines: [String] = []
             for _ in 0..<3 {
                 let l = try await run(search: search, settled: settled, pauses: pauses, noisy: noisy)
                 lines.append(String(format: "median %.1f p95 %.1f worst %.1f slow(>20ms) %d/%d", l[l.count / 2], l[Int(Double(l.count) * 0.95)], l.last ?? 0, l.filter { $0 > 20 }.count, l.count))
             }
-            print("FINDBENCH \(!search ? "no search" : settled ? (noisy ? "find open, search finished, status line redrawn every 100 ms" : "find open, search finished") : "find open, while it searches"): " + lines.joined(separator: " | "))
+            let name = !search ? "no search" : settled ? "find open, search finished" : "find open, while it searches"
+            print("FINDBENCH \(name)\(noisy ? ", status line redrawn every 100 ms" : ""): " + lines.joined(separator: " | "))
         }
     }
 

@@ -1158,6 +1158,12 @@ enum TerminalKeyboardLayout {
         }
         return (String(utf16CodeUnits: characters, count: length), state != 0)
     }
+
+    /// Whether `layout` has Latin letters: a key that types "a" or, on Vietnamese, only "c". Russian, Greek, Hebrew and
+    /// Arabic have neither, and there the control code is all that says which letter a ⌃ chord stands for.
+    static func typesLatin(_ layout: Data) -> Bool {
+        (UInt16(0)...50).contains { ["a", "c"].contains(translate($0, modifiers: 0, in: layout).text) }
+    }
 }
 
 /// The key-name subset supported by Herdr's semantic input codec. Command shortcuts and
@@ -1187,12 +1193,20 @@ enum TerminalKeyInput {
             // dead keys and symbols). Only Control turns printable keys into
             // terminal chords; Option still modifies special keys above.
             guard modifiers.contains(.control),
-                  event.characters?.isEmpty == false || !isDead(event, in: layout()),
                   let characters = event.charactersIgnoringModifiers?.lowercased(),
-                  characters.unicodeScalars.count == 1,
                   let scalar = characters.unicodeScalars.first,
                   !CharacterSet.controlCharacters.contains(scalar),
                   !(0xF700...0xF8FF).contains(scalar.value) else { return nil }
+            let typed = event.characters ?? ""
+            if typed.isEmpty, isDead(event, in: layout()) { return nil }
+            if !("a"..."z").contains(scalar), let control = typed.utf8.first, typed.utf8.count == 1,
+               (1..<0x20).contains(control), isNamedByItsControlCode(event, scalar, control, in: layout()) {
+                let option = modifiers.contains(.option) ? "alt+" : ""
+                // Shift chose the accent or the symbol, but it is part of a chord on a letter.
+                let shift = control <= 26 && modifiers.contains(.shift) ? "shift+" : ""
+                return "ctrl+" + option + shift + String(UnicodeScalar(control + 0x40)).lowercased()
+            }
+            guard characters.unicodeScalars.count == 1 else { return nil }
             // AppKit's ignoring-modifiers text retains the layout's Shift-produced symbol
             // (e.g. ? or +). Do not replace it with a US key-code lookup or Option's glyph.
             key = characters
@@ -1204,12 +1218,27 @@ enum TerminalKeyInput {
         return (parts + [key]).joined(separator: "+")
     }
 
+    /// Whether a ⌃ chord is the control code the layout gives it, as in Terminal, and not the character on the key (#581):
+    /// - on an accent: ⌃´ on Latin American, where a US keyboard has `[`, is ESC. One that is ASCII (` ' ^) keeps its
+    ///   name, because programs bind those;
+    /// - on a letter of another script, ⌃С on Russian for ⌃C, and on any key of a layout without Latin letters: ⌃; on
+    ///   Greek is ⌃Q and ⌃Х on Russian is ESC. A Latin letter keeps its name: German gives ⌃Ö the code of ⌃\, and Italian
+    ///   Pro gives ⌃Ò the one of Return.
+    private static func isNamedByItsControlCode(_ event: NSEvent, _ key: Unicode.Scalar, _ control: UInt8, in layout: Data?) -> Bool {
+        if control <= 26, key.properties.isAlphabetic,
+           String(key).range(of: "\\p{Script=Latin}", options: .regularExpression) == nil { return true }
+        guard let layout, !key.isASCII || control <= 26 else { return false }
+        return !key.isASCII && isDead(event, in: layout) || !TerminalKeyboardLayout.typesLatin(layout)
+    }
+
     /// `characters` is empty for a dead key, whose chord stays AppKit's, and also where the layout has no control
     /// character for a key: ⌃- on Latin American, which the program must get (#574). Only the layout tells them apart.
+    /// Some keys are dead only with ⌃ or ⌃⌥ held, on Canadian CSA for example (#581).
     private static func isDead(_ event: NSEvent, in layout: Data?) -> Bool {
         guard let layout else { return false }
         let shift = event.modifierFlags.contains(.shift) ? shiftKey : 0
-        return TerminalKeyboardLayout.translate(event.keyCode, modifiers: shift, in: layout).isDead
+        let held = shift | controlKey | (event.modifierFlags.contains(.option) ? optionKey : 0)
+        return [shift, held].contains { TerminalKeyboardLayout.translate(event.keyCode, modifiers: $0, in: layout).isDead }
     }
 }
 

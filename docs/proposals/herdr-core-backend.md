@@ -194,6 +194,7 @@ Introduce plain wooloo types for what the UI shows. Working names: `WoolooSessio
 **Input.**
 - A per-backend input encoder replaces the hard-wired `SurfaceWriter.input`. The TUI backend keeps semantic events.
 - The Core backend encodes keys, paste and mouse from the emulator's modes: cursor keys, kitty keyboard flags, bracketed paste, mouse reporting, and win32-input-mode for Windows hosts. Core identifies itself through XTVERSION and assumes Ghostty defaults, so programs will use the kitty keyboard protocol, graphics and synchronized output.
+- A Control chord that has no control byte (`⌃.`, `⌃,`, `⌃;`, `⌃=`) types its character to a program that set neither the kitty protocol nor modifyOtherKeys 2 (#581). Known limit: a program that set modifyOtherKeys 1 (`CSI > 4 ; 1 m`, as Emacs can) gets the character too, where xterm reports the chord. libghostty keeps only level 2, and a program's level 1 is not in what Core replays to a new attachment, so wooloo could not know it after a reattach.
 - Prefix and direct shortcuts are handled in wooloo, but their bindings currently come from Herdr's `config.toml`; on Core they come from wooloo's settings (§10).
 
 **Explicit `TerminalPaneView` changes (Phase 4):**

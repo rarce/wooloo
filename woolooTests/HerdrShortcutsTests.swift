@@ -107,6 +107,77 @@ final class HerdrShortcutsTests: XCTestCase {
         XCTAssertEqual(record(prefixKey, key("\u{1b}", code: 53)), .cancelled)
     }
 
+    /// #581: under Control macOS gives a control code, or nothing, as the text of these keys, and the recorder took it for
+    /// the key. What it records must match the same press.
+    func testRecordingControlShiftWhoseTextIsAControlCode() {
+        let events = [(key("\u{1f}", ignoringModifiers: "_", [.control, .shift]), "ctrl+_"),
+                      (key("", ignoringModifiers: "_", [.control, .shift]), "ctrl+_"),
+                      (key("\u{1b}", ignoringModifiers: "{", code: 33, [.control, .shift]), "ctrl+{"),
+                      (key("\u{3}", ignoringModifiers: "C", [.control, .shift]), "ctrl+shift+c")]
+        for (event, binding) in events {
+            XCTAssertEqual(record(event), .recorded(binding))
+            let map = HerdrShortcutMap(document: HerdrConfigDocument(text: "[keys]\nzoom = \"\(binding)\"\n"))
+            XCTAssertEqual(action(map.match(event, prefixPending: false)), "zoom", binding)
+        }
+    }
+
+    /// #581: under Control macOS gives the symbol without Shift as the text ("," for ⌃⇧, on a US keyboard), and the
+    /// recorder wrote that, the chord of ⌃, alone. It is ⌃<, which Herdr reads the same way.
+    func testControlShiftAndASymbolIsTheShiftedSymbol() {
+        let keys = [(",", "<", "ctrl+<"), (".", ">", "ctrl+>"), (";", ":", "ctrl+:"), ("/", "?", "ctrl+?"), ("=", "+", "ctrl+plus"),
+                    ("'", "\"", "ctrl+\""), ("`", "~", "ctrl+~"), ("1", "!", "ctrl+!"), ("3", "#", "ctrl+#"),
+                    ("\0", "@", "ctrl+@"), ("\u{1e}", "^", "ctrl+^")]
+        for (text, symbol, binding) in keys {
+            let event = key(text, ignoringModifiers: symbol, [.control, .shift])
+            XCTAssertEqual(record(event), .recorded(binding))
+            var document = HerdrConfigDocument(text: "")
+            document.setBindings([binding], key: "zoom")
+            let map = HerdrShortcutMap(document: document)
+            XCTAssertEqual(action(map.match(event, prefixPending: false)), "zoom", binding)
+            if text != "\0", text != "\u{1e}" {
+                XCTAssertNil(action(map.match(key(text, .control), prefixPending: false)), "\(binding) without Shift")
+            }
+        }
+        XCTAssertEqual(record(key("«", ignoringModifiers: "<", [.control, .option, .shift])), .recorded("ctrl+alt+<"))
+        XCTAssertEqual(record(key(",", .control)), .recorded("ctrl+comma"))
+    }
+
+    /// #581: a binding recorded the old way still answers to the keys it was recorded with, but not in place of another
+    /// binding that names them.
+    func testShortcutsRecordedAsTheUnshiftedSymbolKeepTheirKeys() {
+        func map(_ keys: String) -> HerdrShortcutMap { HerdrShortcutMap(document: HerdrConfigDocument(text: "[keys]\n" + keys)) }
+        let comma = key(",", .control), shiftComma = key(",", ignoringModifiers: "<", [.control, .shift])
+        let old = map("zoom = \"ctrl+comma\"\nhelp = \"ctrl+slash\"\nsettings = \"prefix+ctrl+period\"\n")
+        XCTAssertEqual(action(old.match(comma, prefixPending: false)), "zoom")
+        XCTAssertEqual(action(old.match(shiftComma, prefixPending: false)), "zoom")
+        XCTAssertEqual(action(old.match(key("/", ignoringModifiers: "?", [.control, .shift]), prefixPending: false)), "help")
+        XCTAssertEqual(action(old.match(key(".", ignoringModifiers: ">", [.control, .shift]), prefixPending: true)), "settings")
+
+        let both = map("zoom = \"ctrl+comma\"\nhelp = \"ctrl+<\"\n")
+        XCTAssertEqual(action(both.match(comma, prefixPending: false)), "zoom")
+        XCTAssertEqual(action(both.match(shiftComma, prefixPending: false)), "help")
+
+        let prefix = map("prefix = \"ctrl+comma\"\nhelp = \"ctrl+<\"\n")
+        XCTAssertEqual(action(prefix.match(shiftComma, prefixPending: false)), "help")
+        guard case .prefix = map("prefix = \"ctrl+comma\"\n").match(shiftComma, prefixPending: false) else {
+            return XCTFail("a prefix recorded the old way")
+        }
+        XCTAssertEqual(record(shiftComma, key("z"), prefix: "ctrl+comma"), .recorded("prefix+z"))
+        // Without Control nothing changed, and an unbound chord still goes to the terminal.
+        guard case .pass = old.match(key(";", ignoringModifiers: ":", [.control, .shift]), prefixPending: false) else {
+            return XCTFail("⌃⇧; is not bound")
+        }
+    }
+
+    /// Go Back and Go Forward in Editor stay the editor's keys, on a US keyboard and on Latin American.
+    func testControlMinusStaysTheEditorsKey() {
+        for event in [key("\u{1f}", ignoringModifiers: "-", code: 27, .control), key("", ignoringModifiers: "-", code: 44, .control),
+                      key("\u{1f}", ignoringModifiers: "_", code: 27, [.control, .shift])] {
+            XCTAssertTrue(HerdrShortcutMap.isEditorOwned(event))
+        }
+        XCTAssertFalse(HerdrShortcutMap.isEditorOwned(key(",", ignoringModifiers: "<", [.control, .shift])))
+    }
+
     func testRecordingRefusesKeysThatCannotBeBound() {
         let refused = HerdrShortcutRecording.Step.refused("That key can’t be bound.")
         let keys: [(String, UInt16, String)] = [("\u{F728}", 117, "Forward delete"), ("\u{F729}", 115, "Home"),

@@ -69,7 +69,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private var visualRevision: UInt64 = 0
     var visualGeneration: UInt64 { lock.withLock { visualRevision } }
     private var dirty = false
-    /// A trailing search feed is waiting for the terminal to go quiet, and a wake-up is scheduled for it.
+    /// An open search still has rows to read, and a wake-up is scheduled for its next step.
     private var followTimerScheduled = false
     /// How many times that wake-up fired (tests).
     private(set) var followTimerWakes = 0
@@ -490,21 +490,20 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         /// The search match shown, in viewport cells (both ends included).
         var highlight: (start: (column: Int, row: Int), end: (column: Int, row: Int))?
         /// Every match in the viewport, per row: sorted column ranges (both ends included), built after a
-        /// feed. Empty rows have none.
+        /// step of the search. Empty rows have none.
         var matchSpans: [[ClosedRange<Int>]] = []
-        /// The emulator's feed count when `matchSpans` was built. Spans change only with a feed: the list is
-        /// read right after one and never while one is pending.
-        var matchesFeed = -1
+        /// The emulator's step count when `matchSpans` was built: every step reads the viewport's matches again.
+        var matchesStep = -1
 
         /// Builds `matchSpans` from the emulator's viewport matches and this attachment's grid: a match that
         /// ends on a wide character also covers its second cell.
         mutating func refreshMatches() {
             guard emulator.isSearching else {
                 matchSpans = []
-                matchesFeed = -1
+                matchesStep = -1
                 return
             }
-            matchesFeed = emulator.searchFeedCount
+            matchesStep = emulator.searchStepCount
             var rows = [[ClosedRange<Int>]](repeating: [], count: grid.count)
             let width = grid.first?.count ?? 0
             for match in emulator.viewportMatches() where match.start.row < rows.count && width > 0 {
@@ -2232,20 +2231,23 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     // a scroll or a resize moved, and goes once the match is out of view.
                     if attachment.emulator.isSearching { attachment.highlight = attachment.emulator.followMatch() }
                     changed = true
-                } else if attachment.emulator.isSearching, attachment.emulator.followIsDue {
-                    // The terminal went quiet after a slow search feed was put off.
-                    attachment.highlight = attachment.emulator.followWhenQuiet()
-                    changed = true
+                } else if attachment.emulator.followPending {
+                    // Nothing new to draw, but the search still has rows to read.
+                    let match = attachment.emulator.followMatch(), before = attachment.highlight
+                    if match.map({ [$0.start.column, $0.start.row, $0.end.column, $0.end.row] })
+                        != before.map({ [$0.start.column, $0.start.row, $0.end.column, $0.end.row] }) { changed = true }
+                    attachment.highlight = match
                 }
                 // The matches in view, rebuilt only when the list or the cells under it changed.
                 if attachment.emulator.isSearching {
-                    if attachment.matchesFeed != attachment.emulator.searchFeedCount {
+                    if attachment.matchesStep != attachment.emulator.searchStepCount {
+                        let before = attachment.matchSpans
                         attachment.refreshMatches()
-                        changed = true
+                        if attachment.matchSpans != before { changed = true }
                     }
                 } else if !attachment.matchSpans.isEmpty {
                     attachment.matchSpans = []
-                    attachment.matchesFeed = -1
+                    attachment.matchesStep = -1
                     changed = true
                 }
                 if attachment.emulator.followPending { needsFollowTimer = true }
@@ -2267,9 +2269,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 changed = true
             }
             if needsFollowTimer, !followTimerScheduled {
-                // Nothing else wakes the drain when the output stops: look again once it has been quiet.
+                // Nothing else wakes the drain for the rows a search still has to read: a step of under a millisecond in
+                // every 16, so input and output have the lock the rest of the time.
                 followTimerScheduled = true
-                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .nanoseconds(Int(VTTerminal.quietNanoseconds) + 10_000_000)) { [weak self] in
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(16)) { [weak self] in
                     guard let self else { return }
                     self.lock.withLock { self.followTimerScheduled = false; self.followTimerWakes += 1 }
                     self.wake.signal()
