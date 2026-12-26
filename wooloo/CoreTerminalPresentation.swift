@@ -389,6 +389,11 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private var widening: [String: Attachment] = [:]
     /// Panes a new find asked a candidate for, taken by the layout pass.
     private var wideningRequests: [String] = []
+    /// Candidates whose attach Core has not answered yet, each with a number of its own: an answer to one that is no longer
+    /// here is closed.
+    private var wideningAttaches: [String: UInt64] = [:]
+    /// The pane in which the window has text selected.
+    private var selectionPane: String?
     /// Streams of dropped candidates and of displayed attachments a switch replaced, closed outside the lock.
     private var wideningDiscards: [(channel: UInt32, generation: UUID?, retiresInput: Bool)] = []
     /// Asked, outside the lock, to run the search again on a pane whose attachment was replaced.
@@ -459,6 +464,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         var replacesID: UInt64 = 0
         var candidateStartedAt: TimeInterval = 0
         var candidateQuietUntil: TimeInterval = 0
+        /// When the candidate's paint was found complete.
+        var candidatePaintedAt: TimeInterval?
+        /// For an attachment that took another's place unseen: where that one's rows are here.
+        var move: HerdrHistoryMove?
+        /// The scrollback generation `move` was made for: a clear or the other screen since makes its rows meaningless.
+        var moveGeneration: UInt64?
         var barrierSeq: UInt64 = 0
         var remotelyClosed = false
         /// Kitty images of an earlier attach, restored where the new paint ends.
@@ -556,15 +567,17 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 }
                 return
             }
-            guard hasPendingImages else {
-                writePTY(data)
-                paint.append(data)
-                if paint.isComplete { initialModesReady = true }
-                return
-            }
             let wasComplete = paint.isComplete
-            let end = paint.append(data)
+            var data = data
+            var end = paint.append(data)
             if paint.isComplete { initialModesReady = true }
+            if let drawn = paint.mainScreenEnd {
+                writePTY(data.prefix(drawn))
+                emulator.markBlankRowAboveScreen()
+                data = Data(data.dropFirst(drawn))
+                end = end.map { $0 - drawn }
+            }
+            guard hasPendingImages else { return writePTY(data) }
             if let end {
                 writePTY(data.prefix(end))
                 restoreImagesWhenBetweenSequences(Data(data.dropFirst(end)))
@@ -606,7 +619,26 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             let generation = (id << 32) | (state.generation & 0xffff_ffff)
             return HerdrPaneScrollback(generation: generation, topRow: state.topRow, minRow: state.minRow,
                                        totalRows: state.totalRows, cols: state.cols,
-                                       viewportRows: state.viewportRows, isAlternateScreen: state.isAlternateScreen)
+                                       viewportRows: state.viewportRows, isAlternateScreen: state.isAlternateScreen,
+                                       move: moveGeneration == generation ? move : nil)
+        }
+
+        /// Where this attachment's rows are in `other`, if both have brought the same output: the screens are the same and so are
+        /// the rows in view here.
+        func rowsMoved(to other: Attachment) -> HerdrHistoryMove? {
+            guard emulator.hasSameScreen(as: other.emulator) else { return nil }
+            let here = scrollback(), there = other.scrollback()
+            let move = HerdrHistoryMove(from: here.generation, shift: there.minRow + there.totalRows - here.minRow - here.totalRows,
+                                        oldBlankRow: emulator.blankRow, newBlankRow: other.emulator.blankRow)
+            if !emulator.isAtBottom {
+                let shown = here.topRow..<here.topRow + here.viewportRows
+                let texts = emulator.rowTexts(shown)
+                for (row, text) in zip(shown, texts) where row != move.oldBlankRow {
+                    let place = move.row(row)
+                    guard place >= there.minRow, other.emulator.rowTexts(place..<place + 1) == [text] else { return nil }
+                }
+            }
+            return move
         }
     }
 
@@ -666,6 +698,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 watchRequests = []
                 widening = [:]
                 wideningRequests = []
+                wideningAttaches = [:]
                 wideningDiscards = []
                 for entry in pendingDrainClosed where !entry.attachment.inbox.isEmpty { entry.attachment.writePTY(entry.attachment.inbox) }
                 invalidateTree()
@@ -698,7 +731,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     }.map { now + min($0 - heldNow, 0.25) }
                 }
                 deadlines += attachments.values.filter(\.awaitingInitialPaint).map(\.initialComposeDeadline)
-                deadlines += widening.values.map { CoreFindWidening.nextCheck(quietUntil: $0.candidateQuietUntil, started: $0.candidateStartedAt) }
+                deadlines += widening.values.compactMap {
+                    CoreFindWidening.nextCheck(quietUntil: $0.candidateQuietUntil, started: $0.candidateStartedAt,
+                                               paintedAt: $0.candidatePaintedAt, now: now)
+                }
                 if let nextComposeDeadline, !attachments.values.contains(where: \.awaitingInitialPaint) { deadlines.append(nextComposeDeadline) }
                 return .now() + max(0, (deadlines.min() ?? (now + 0.25)) - now)
             }
@@ -1268,13 +1304,28 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                       fromRow startRow: Int, column startColumn: Int,
                       toRow endRow: Int, column endColumn: Int) -> String? {
         lock.withLock {
-            guard let attachment = attachments[paneID],
-                  attachment.id == (generation >> 32) else { return nil }
-            return attachment.emulator.text(fromRow: startRow, column: startColumn,
-                                            toRow: endRow, column: endColumn,
-                                            generation: generation & 0xffff_ffff)
+            guard let attachment = attachments[paneID] else { return nil }
+            var generation = generation
+            var start = (row: startRow, column: startColumn), end = (row: endRow, column: endColumn)
+            if attachment.id != generation >> 32 {
+                // Selected before the switch, and read before the window has a surface of the new attachment.
+                let scrollback = attachment.scrollback()
+                guard let move = scrollback.move, move.from == generation else { return nil }
+                (start, end) = (move.point(row: start.row, column: start.column), move.point(row: end.row, column: end.column))
+                generation = scrollback.generation
+            }
+            func text(_ start: (row: Int, column: Int), _ end: (row: Int, column: Int)) -> String? {
+                attachment.emulator.text(fromRow: start.row, column: start.column, toRow: end.row, column: end.column,
+                                         generation: generation & 0xffff_ffff)
+            }
+            // The blank row Core left is not the program's, and a switch moves it: a copy across it is the same without it.
+            guard let blank = attachment.emulator.blankRow, start.row < blank, blank < end.row else { return text(start, end) }
+            let parts = [text(start, (blank, 0)), text((blank + 1, 0), end)].compactMap { $0 }
+            return parts.isEmpty ? nil : parts.joined()
         }
     }
+
+    func setSelection(in paneID: String?) { lock.withLock { selectionPane = paneID } }
 
     func sendPopupInput(_ event: HerdrInputEvent, terminalID: String) -> Bool { false }
     func closePopup() -> Bool { false }
@@ -1596,6 +1647,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     func cancelWidening() {
         let dropped = lock.withLock { () -> Bool in
             wideningRequests = []
+            wideningAttaches = [:]
             let panes = Array(widening.keys)
             panes.forEach(dropCandidate)
             return !panes.isEmpty
@@ -1666,6 +1718,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
 
     /// Called with `lock` held, in the drain: feeds each candidate its own output (the same stream pass, but it composes
     /// nothing), judges it, and switches the ones that hold more. Returns the panes that switched, which the caller draws.
+    ///
+    /// The switch waits until both streams have brought the same output, so that the rows of one can be found in the other and
+    /// nobody sees it (#561).
     private func serviceCandidates(now: TimeInterval) -> [String] {
         reconcileCandidates()
         var switched: [String] = []
@@ -1674,8 +1729,11 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             let data = candidate.inbox
             candidate.inbox = Data()
             if !data.isEmpty { candidate.ingest(data, now: now) }
+            if candidate.initialModesReady, candidate.candidatePaintedAt == nil { candidate.candidatePaintedAt = now }
             widening[terminal] = candidate
             let verdict = CoreFindWidening.verdict(
+                paintCut: candidate.paint.wasCut,
+                alternateScreen: candidate.emulator.isAlternateScreen || live.emulator.isAlternateScreen,
                 paintComplete: candidate.initialModesReady,
                 candidateRows: { candidate.emulator.scrollPosition.total }, candidateColumns: candidate.emulator.cols,
                 displayedRows: { live.emulator.scrollPosition.total }, displayedColumns: live.emulator.cols,
@@ -1687,7 +1745,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             case .switchToCandidate:
                 // The images go in between sequences: with one half received, the switch waits for the rest while bytes may come.
                 guard candidate.emulator.isAtGround || now >= candidate.candidateQuietUntil else { continue }
-                switchToCandidate(terminal, now: now)
+                let move = live.rowsMoved(to: candidate)
+                let losesPlace = !live.emulator.isAtBottom || selectionPane == terminal || live.emulator.isSearching
+                    || activeFind?.paneID == terminal
+                guard CoreFindWidening.switches(level: move != nil, losesPlace: losesPlace, now: now,
+                                                paintedAt: candidate.candidatePaintedAt ?? now) else { continue }
+                switchToCandidate(terminal, move: move, now: now)
                 switched.append(terminal)
             }
         }
@@ -1697,10 +1760,19 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
 
     /// Called with `lock` held. The ONLY point where a candidate moves per-pane state: it takes the place of the displayed
     /// attachment in one step (that one retired with its images handed on, its search handed over by D2, its held input going
-    /// on through the new channel at the next pass), and is born with its try spent.
-    private func switchToCandidate(_ terminal: String, now: TimeInterval) {
+    /// on through the new channel at the next pass), and is born with its try spent. With `move`, the view, the window's
+    /// selection and the selected match stay on their text.
+    private func switchToCandidate(_ terminal: String, move: HerdrHistoryMove?, now: TimeInterval) {
         guard var candidate = widening.removeValue(forKey: terminal), let live = attachments[terminal] else { return }
+        if let move {
+            candidate.move = move
+            candidate.moveGeneration = candidate.scrollback().generation
+            if !live.emulator.isAtBottom { candidate.emulator.scroll(toRow: move.row(live.scrollback().topRow)) }
+            candidate.emulator.continueSearch(of: live.emulator, row: move.row)
+        }
         let carried = retire(live, handingOff: true)
+        // The search did not stop: there is nothing to start again.
+        if candidate.emulator.isSearching, findRestartPane == terminal { findRestartPane = nil }
         wideningDiscards.append((live.channel, live.channelGeneration, true))
         candidate.pendingImages = carried
         candidate.paintDeadline = now
@@ -1737,25 +1809,48 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         for terminal in asked { startCandidate(terminal, on: connection) }
     }
 
+    /// Asks for the attach on a thread of its own: on a slow line the answer takes a while, and the pane shown goes on being
+    /// drawn and typed into meanwhile.
     private func startCandidate(_ terminal: String, on connection: CoreConnection) {
-        let attachStart = TerminalPipelineMetrics.now()
-        let state = lock.withLock { () -> (live: Attachment, cell: (Int, Int), colors: (foreground: TerminalRGB, background: TerminalRGB, cursor: TerminalRGB, ansi: [TerminalRGB])?)? in
-            guard widening[terminal] == nil, !cancelled, windowFocused == true, isTerminalPanelVisible, tab?.id == wantedTab,
-                  let live = attachments[terminal], !live.observing, !live.remotelyClosed, live.initialModesReady,
-                  placedRect(terminal) == live.rect else { return nil }
-            return (live, (cellWidth, cellHeight), theme)
+        let asked = lock.withLock { () -> (attach: UInt64, liveID: UInt64, rect: HerdrRect)? in
+            guard widening[terminal] == nil, let live = replaceable(terminal), live.initialModesReady else { return nil }
+            nextAttachmentID &+= 1
+            wideningAttaches[terminal] = nextAttachmentID
+            return (nextAttachmentID, live.id, live.rect)
         }
-        guard let state else { return }
-        let rect = state.live.rect
+        guard let asked else { return }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            _ = await BlockingWork.run(priority: .userInitiated, limited: false) { [weak self] in
+                self?.attachCandidate(terminal, attach: asked.attach, replacing: asked.liveID, rect: asked.rect, on: connection)
+            }
+        }
+    }
+
+    /// Called with `lock` held: the attachment shown for `terminal`, if a candidate may take its place.
+    private func replaceable(_ terminal: String) -> Attachment? {
+        guard !cancelled, windowFocused == true, isTerminalPanelVisible, tab?.id == wantedTab,
+              let live = attachments[terminal], !live.observing, !live.remotelyClosed, placedRect(terminal) == live.rect else { return nil }
+        return live
+    }
+
+    /// Runs on a thread of its own: anything may have changed when the answer comes, and then its stream is closed.
+    private func attachCandidate(_ terminal: String, attach: UInt64, replacing liveID: UInt64, rect: HerdrRect,
+                                 on connection: CoreConnection) {
+        let attachStart = TerminalPipelineMetrics.now()
         func report(_ outcome: String, channel: UInt32? = nil) {
             TerminalPipelineMetrics.shared?.span("core-attach", start: attachStart,
                 detail: "result=\(outcome),observe=false,history=\(CoreFindWidening.history),candidate=true,channel=\(channel.map(String.init) ?? "none"),cols=\(rect.width),rows=\(rect.height),rect=\(rect.x):\(rect.y):\(rect.width):\(rect.height)")
         }
+        func ended() {
+            lock.withLock { if wideningAttaches[terminal] == attach { wideningAttaches[terminal] = nil } }
+        }
+        let (cell, colors) = lock.withLock { ((cellWidth, cellHeight), theme) }
+        // `resumed`: this attach must not take the terminal's size back from another viewer, as attaching does otherwise.
         var params: [String: Any] = ["terminal": terminal, "cols": rect.width, "rows": rect.height,
-                                     "history": CoreFindWidening.history, "observe": false]
-        if let colors = state.colors {
+                                     "history": CoreFindWidening.history, "observe": false, "resumed": true]
+        if let colors {
             params["display"] = ["fg": colors.foreground.hex, "bg": colors.background.hex,
-                                 "cursor": colors.cursor.hex, "cell": [state.cell.0, state.cell.1]]
+                                 "cursor": colors.cursor.hex, "cell": [cell.0, cell.1]]
         }
         let result: CoreAttachResult
         do {
@@ -1763,29 +1858,34 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             result = try connection.call("terminal.attach", params, as: CoreAttachResult.self, presentation: true)
         } catch {
             report("error")
-            return
+            return ended()
         }
         let channel = result.channel
         let generation = connection.presentationGeneration(channel: channel)
-        let channelGeneration = connection.channelGeneration(channel)
-        guard let emulator = try? VTTerminal(cols: rect.width, rows: rect.height) else {
-            report("error", channel: channel)
+        // Without a generation the stream has ended already.
+        guard let channelGeneration = connection.channelGeneration(channel),
+              // At another size, which another viewer set, its rows are not the ones shown.
+              result.terminal.cols == rect.width, result.terminal.rows == rect.height,
+              let emulator = try? VTTerminal(cols: rect.width, rows: rect.height) else {
+            report("discarded", channel: channel)
             connection.discard(channel: channel)
-            return
+            return ended()
         }
-        try? emulator.resize(cols: rect.width, rows: rect.height, cellWidth: state.cell.0, cellHeight: state.cell.1)
-        if let colors = state.colors { Self.apply(colors, to: emulator) }
+        try? emulator.resize(cols: rect.width, rows: rect.height, cellWidth: cell.0, cellHeight: cell.1)
+        if let colors { Self.apply(colors, to: emulator) }
         // No `onReply` and no clipboard hook: the displayed attachment answers Core's queries, never the candidate.
         let accepted = lock.withLock { () -> Bool in
-            guard widening[terminal] == nil, attachments[terminal]?.id == state.live.id, !cancelled else { return false }
-            nextAttachmentID &+= 1
+            guard wideningAttaches[terminal] == attach else { return false }
+            wideningAttaches[terminal] = nil
+            guard self.connection === connection, widening[terminal] == nil,
+                  let live = replaceable(terminal), live.id == liveID, live.rect == rect else { return false }
             let now = ProcessInfo.processInfo.systemUptime
-            var candidate = Attachment(id: nextAttachmentID, terminal: terminal, channel: channel, channelGeneration: channelGeneration,
+            var candidate = Attachment(id: attach, terminal: terminal, channel: channel, channelGeneration: channelGeneration,
                                        emulator: emulator, rect: rect, observing: false, history: CoreFindWidening.history,
                                        grid: [], measurementConnection: connection, measurementGeneration: generation)
             candidate.findTried = true
             candidate.automatic = connection.hello?.features.contains("automatic_input") == true && result.automaticInput == true
-            candidate.replacesID = state.live.id
+            candidate.replacesID = liveID
             candidate.candidateStartedAt = now
             candidate.candidateQuietUntil = now + CoreFindWidening.paintQuiet
             widening[terminal] = candidate
@@ -1793,10 +1893,11 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         }
         report(accepted ? "ok" : "discarded", channel: channel)
         guard accepted else {
-            connection.discard(channel: channel)
+            connection.discard(channel: channel, ifActiveGeneration: channelGeneration)
             return
         }
-        connection.route(channel: channel, onData: { [weak self] data in
+        // The layout loop may drop the candidate before this line, and close its stream: then it is not routed.
+        connection.route(channel: channel, ifActiveGeneration: channelGeneration, onData: { [weak self] data in
             guard let self else { return }
             self.lock.withLock {
                 let now = ProcessInfo.processInfo.systemUptime
@@ -1813,9 +1914,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         }, onClose: { [weak self] in
             guard let self else { return }
             self.lock.withLock {
-                if self.widening[terminal]?.channel == channel {
+                if self.widening[terminal]?.channelGeneration == channelGeneration {
                     self.dropCandidate(terminal)
-                } else if self.attachments[terminal]?.channel == channel {
+                } else if self.attachments[terminal]?.channelGeneration == channelGeneration {
                     self.attachments[terminal]?.remotelyClosed = true
                     self.invalidateTree()
                     self.updateFocusedViewers()
@@ -2756,11 +2857,20 @@ struct FindColors: Equatable {
 /// Live bytes that reproduce a complete paint within 200 ms remain indistinguishable
 /// from replay until upstream provides an end_of_first_paint/overflow feature.
 struct CoreInitialPaintScanner {
+    private static let mainScreenEnds = ["?1049h", "?1047h", "?47h", "?9001l", "?9001h"].map { Array($0.utf8) }
     private enum State { case ground, escape, csi, string, stringEscape }
     private var state = State.ground
     private var csi: [UInt8] = []
     private(set) var sawInitialPaintPreamble = false
     private(set) var isComplete = false
+    private var resets = 0
+    /// The paint started again before its end: Core gives up one whose viewer is too far behind and paints the screen alone,
+    /// so the history that came first is cut short.
+    var wasCut: Bool { resets > 1 }
+    /// Where, in the bytes of the last `append`, the paint had drawn the main screen: before its trailer, or before it goes
+    /// to the alternate screen.
+    private(set) var mainScreenEnd: Int?
+    private var drewMainScreen = false
 
     /// Feeds bytes and returns how many of them it took up to and including the final byte of
     /// the paint's `?9001` trailer, when that byte is in `data` (the paint's end: the parser is
@@ -2769,7 +2879,11 @@ struct CoreInitialPaintScanner {
     mutating func append(_ data: Data) -> Int? {
         let wasComplete = isComplete
         var completedAt: Int?
+        mainScreenEnd = nil
+        // Where the sequence being read starts, or 0 when that was in an earlier call.
+        var sequence = 0
         for (index, byte) in data.enumerated() {
+            if byte == 0x1b, !isComplete { sequence = index }
             if byte == 0x18 || byte == 0x1a { state = .ground; csi = []; continue }
             switch state {
             case .ground:
@@ -2787,6 +2901,13 @@ struct CoreInitialPaintScanner {
                     csi.append(byte)
                     if csi == Array("!p".utf8) || csi == Array("?2004l".utf8) {
                         sawInitialPaintPreamble = true
+                    }
+                    if !isComplete {
+                        if csi == Array("!p".utf8) { resets += 1; drewMainScreen = false }
+                        if sawInitialPaintPreamble, !drewMainScreen, Self.mainScreenEnds.contains(csi) {
+                            drewMainScreen = true
+                            mainScreenEnd = sequence
+                        }
                     }
                     if sawInitialPaintPreamble && (csi == Array("?9001l".utf8) || csi == Array("?9001h".utf8)) {
                         if !isComplete && !wasComplete && completedAt == nil { completedAt = index + 1 }

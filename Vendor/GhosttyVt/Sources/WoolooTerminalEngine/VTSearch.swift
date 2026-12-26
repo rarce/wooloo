@@ -143,6 +143,9 @@ struct VTSearchIndex {
 
     init(needle: String) { self.needle = VTSearchText.folded(needle) }
 
+    /// A search for the same text in another terminal, which starts again.
+    init(like other: Self) { needle = other.needle }
+
     var total: Int { older.count + newer.count - newerStart + active.count }
 
     /// How many rows below the one it starts in a match can reach: a cell is one byte at least.
@@ -253,6 +256,10 @@ struct VTSearchIndex {
     mutating func select(at place: VTSearchPlace) {
         if ordinal(of: place) != nil { selected = place }
     }
+
+    /// The selected match is the one at `place`, which may not have been searched yet: once it has, `advance` selects another if
+    /// there is none there.
+    mutating func expectSelection(at place: VTSearchPlace) { selected = place }
 
     /// Selects the next older or newer match, wrapping around; the newest, or the oldest, when none is selected.
     mutating func select(older: Bool) -> VTSearchPlace? {

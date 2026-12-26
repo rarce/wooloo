@@ -509,9 +509,7 @@ final class CoreKittyImageTests: XCTestCase {
         let rig = Rig(focused: true, owner: self)
         defer { Task { await rig.stop() } }
         let rendered = placeholders(31)
-        let deepPaint = Data("\(Self.esc)[!p".utf8) + Data((0..<3000).map { "line \($0)\r\n" }.joined().utf8) + rendered
-            + Data("\(Self.esc)[?9001l".utf8)
-        let plain = Data("\(Self.esc)[!p\(Self.esc)[?9001l".utf8)
+        let (deepPaint, plain) = paintsWithAnImage(rendered)
         rig.core.update {
             $0.initialPaintForAttach = { params in (params["history"] as? Int ?? 0) >= CoreFindWidening.history ? deepPaint : plain }
         }
@@ -566,13 +564,47 @@ final class CoreKittyImageTests: XCTestCase {
         await rig.stop()
     }
 
+    /// The pictures of a terminal with 3,000 lines: with all of them and an image's placeholders after the last, and with the
+    /// screen alone, before the program drew the image.
+    private func paintsWithAnImage(_ image: Data, unfinished: String = "") -> (deep: Data, shallow: Data) {
+        let lines = (0..<3000).map { "line \($0)" }, end = Data("\(Self.esc)[?9001l".utf8)
+        func paint(history: Int) -> Data {
+            FakeCore.paint(history: lines.dropLast(15).suffix(history), screen: lines.suffix(15), finished: false)
+        }
+        return (paint(history: 3000) + image + end + Data(unfinished.utf8), paint(history: 0) + end)
+    }
+
+    /// An image whose place is only in the history shows after the switch: the first attachment has its pixels and nowhere to
+    /// put them.
+    @MainActor
+    func testAnImageOnlyInTheHistoryIsThereAfterASwitch() async throws {
+        let rig = Rig(focused: true, owner: self)
+        defer { Task { await rig.stop() } }
+        let lines = (0..<3000).map { "line \($0)" }, after = (0..<40).map { "after \($0)" }
+        let drawn = String(decoding: placeholders(31), as: UTF8.self).components(separatedBy: "\r\n").dropLast()
+        let deep = FakeCore.paint(lines: lines + drawn + after, history: 3100)
+        let shallow = FakeCore.paint(lines: after, history: 0)
+        rig.core.update {
+            $0.initialPaintForAttach = { params in (params["history"] as? Int ?? 0) >= CoreFindWidening.history ? deep : shallow }
+        }
+        rig.start()
+        try await rig.wait("first attach") { rig.channels().count == 1 }
+        rig.server?.send(transmit(31) + place(31), on: rig.channels()[0])
+        try await rig.wait("the image is in the emulator") { rig.presentation.withEmulator("t1") { !$0.snapshotImages().isEmpty } == true }
+        rig.presentation.widenHistory(in: "t1")
+        try await rig.wait("the switch") { (rig.presentation.searchedLines(in: "t1") ?? 0) > 2000 }
+        for _ in 0..<2 {
+            XCTAssertTrue(rig.presentation.sendInput(.mouse(.init(kind: .scrollUp, column: 0, row: 0, modifiers: 0, lines: 10)), to: "t1"))
+        }
+        try await rig.wait("the image in the history") { rig.surfaces(of: "t1").last?.graphics.isEmpty == false }
+        await rig.stop()
+    }
+
     /// `t1` shows image 31 and is attached again with 3,000 lines and that image, followed by `unfinished`. Every surface after the
     /// candidate's release must have the image, and those of the new attachment also its text.
     @MainActor
     private func switchWithAnImage(_ rig: Rig, unfinished: String = "", then finish: () async throws -> Void = {}) async throws {
-        let deepPaint = Data("\(Self.esc)[!p".utf8) + Data((0..<3000).map { "line \($0)\r\n" }.joined().utf8) + placeholders(31)
-            + Data("\(Self.esc)[?9001l\(unfinished)".utf8)
-        let plain = Data("\(Self.esc)[!p\(Self.esc)[?9001l".utf8)
+        let (deepPaint, plain) = paintsWithAnImage(placeholders(31), unfinished: unfinished)
         rig.core.update {
             $0.initialPaintForAttach = { params in (params["history"] as? Int ?? 0) >= CoreFindWidening.history ? deepPaint : plain }
         }

@@ -1142,10 +1142,8 @@ final class HerdrStoreCoreTests: XCTestCase {
 
     /// A paint of `lines` lines, every tenth holding "needle", whose size depends on the history the attach asked for.
     private func paintsByDepth(shallow: Int = 100, deep: Int = 3000) {
-        func paint(_ lines: Int) -> Data {
-            Data(("\u{18}\u{1b}[!p\u{1b}[?2004l" + (0..<lines).map { $0 % 10 == 0 ? "needle \($0)\r\n" : "line \($0)\r\n" }.joined()
-                  + "\u{1b}[?9001l").utf8)
-        }
+        let printed = (0..<deep).map { $0 % 10 == 0 ? "needle \($0)" : "line \($0)" }
+        func paint(_ lines: Int) -> Data { FakeCore.paint(lines: Array(printed.suffix(lines)), history: lines, rows: 30) }
         let (shallowPaint, deepPaint) = (paint(shallow), paint(deep))
         core.initialPaintForAttach = { params in
             (params["history"] as? Int ?? 0) >= CoreFindWidening.history ? deepPaint : shallowPaint

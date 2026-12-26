@@ -466,8 +466,9 @@ final class CoreConnection: @unchecked Sendable {
     /// `onClose`, and the terminal's size to `onResize` when Core sends one, as it does to
     /// observers that asked for `resize_notifications`. Cores send the reply that names the
     /// channel first and its data right after, often before the caller gets here: what came
-    /// meanwhile is delivered now, in order, before anything newer.
-    func route(channel: UInt32, onData: @escaping (Data) -> Void, onClose: @escaping () -> Void,
+    /// meanwhile is delivered now, in order, before anything newer. With `ifActiveGeneration`, a stream that another thread
+    /// discarded meanwhile is not routed, and only `onClose` is called: its number may be another stream's by then.
+    func route(channel: UInt32, ifActiveGeneration active: UUID? = nil, onData: @escaping (Data) -> Void, onClose: @escaping () -> Void,
                onResize: ((Int, Int) -> Void)? = nil) {
         let generation = channelGeneration(channel)
         // The handler goes in only once nothing is waiting, so the reader never hands
@@ -475,6 +476,7 @@ final class CoreConnection: @unchecked Sendable {
         while true {
             let step = lock.withLock { () -> (ended: Bool, held: EarlyStream?) in
                 guard !ended else { return (true, nil) }
+                if let active, channelGenerations[channel] != active, early[channel]?.closed != true { return (true, nil) }
                 if let held = early.removeValue(forKey: channel) { return (false, held) }
                 streams[channel] = onData
                 closers[channel] = onClose

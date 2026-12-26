@@ -1121,6 +1121,7 @@ private struct DestinationContentView: View {
                                                    fromRow: startRow, column: startColumn,
                                                    toRow: endRow, column: endColumn)
                     },
+                    onSelectionChanged: { paneID in herdr.setTerminalSelection(in: paneID) },
                     forwardsCopyShortcut: herdr.backendKind == .core
                 )
             }

@@ -246,6 +246,8 @@ struct TerminalPaneView: NSViewRepresentable {
     var openFileLink: ((TerminalFileReference, String, WorkspaceTerminalPath) -> Void)? = nil
     /// Reads plain text from a pane's client scrollback (start inclusive, end column exclusive).
     var readSelectedText: ((String, UInt64, Int, Int, Int, Int) -> String?)? = nil
+    /// Told the pane whose scrollback has text selected, or nil, when that changes.
+    var onSelectionChanged: ((String?) -> Void)? = nil
     /// Copy without a selection sends ⌘C to the program. herdr-core terminals tell programs
     /// they run in Ghostty, which does this, so Codex leaves the copying to ⌘C there.
     var forwardsCopyShortcut = false
@@ -280,6 +282,7 @@ struct TerminalPaneView: NSViewRepresentable {
         view.fileLinks = fileLinks
         view.openFileLink = openFileLink
         view.readSelectedText = readSelectedText
+        view.onSelectionChanged = onSelectionChanged
         view.forwardsCopyShortcut = forwardsCopyShortcut
         view.onPresentSurface = onPresentSurface
         view.sendPopupInput = sendPopupInput
@@ -335,6 +338,7 @@ struct TerminalPaneView: NSViewRepresentable {
         view.fileLinks = fileLinks
         view.openFileLink = openFileLink
         view.readSelectedText = readSelectedText
+        view.onSelectionChanged = onSelectionChanged
         view.forwardsCopyShortcut = forwardsCopyShortcut
         view.onPresentSurface = onPresentSurface
         view.sendPopupInput = sendPopupInput
@@ -1298,6 +1302,7 @@ final class HerdrTerminalTextView: NSTextView {
     var fileLinks: TerminalFileLinks?
     var openFileLink: ((TerminalFileReference, String, WorkspaceTerminalPath) -> Void)?
     var readSelectedText: ((String, UInt64, Int, Int, Int, Int) -> String?)?
+    var onSelectionChanged: ((String?) -> Void)?
     weak var dropOverlay: TerminalDropOverlayView?
     private var heldMouse: (paneID: String, button: UInt64)?
     private var scroll = TerminalScrollAccumulator()
@@ -1310,8 +1315,8 @@ final class HerdrTerminalTextView: NSTextView {
     /// The live selection lives in cell coordinates, so screen updates never move it.
     /// When `selectionScrollGeneration` is non-nil, these are pane-local absolute history
     /// coordinates `(row: absRow, column: 0...inner.width)`.
-    private var selectionAnchor: GridPoint?
-    private var selectionHead: GridPoint?
+    private var selectionAnchor: GridPoint? { didSet { reportSelection() } }
+    private var selectionHead: GridPoint? { didSet { reportSelection() } }
     /// Non-nil when the live selection tracks client-side scrollback (`herdr-core`).
     private var selectionScrollGeneration: UInt64?
     /// The pane a selection began in; it stays inside that pane's content, as with split panes in
@@ -1654,6 +1659,16 @@ final class HerdrTerminalTextView: NSTextView {
         }
     }
 
+    private var reportedSelection: String?
+
+    private func reportSelection() {
+        let pane = selectionScrollGeneration != nil && selectionAnchor != nil && selectionHead != nil && selectionAnchor != selectionHead
+            ? selectionPaneID : nil
+        guard pane != reportedSelection else { return }
+        reportedSelection = pane
+        onSelectionChanged?(pane)
+    }
+
     func clearTerminalSelection() {
         stopDragAutoscroll()
         lastDragLocationInWindow = nil
@@ -1701,14 +1716,25 @@ final class HerdrTerminalTextView: NSTextView {
         var selectionViewportMoved = false
         if let selectionPaneID, let generation = selectionScrollGeneration {
             let newScroll = surface.paneScrollback[selectionPaneID]
-            if newScroll == nil || newScroll?.generation != generation {
+            if let newScroll, newScroll.generation != generation, let move = newScroll.move, move.from == generation {
+                // Another attachment took the pane's place: the selection stays on its text.
+                func moved(_ point: GridPoint) -> GridPoint {
+                    let place = move.point(row: point.row, column: point.column)
+                    return GridPoint(row: place.row, column: place.column)
+                }
+                selectionAnchor = selectionAnchor.map(moved)
+                selectionHead = selectionHead.map(moved)
+                selectionScrollGeneration = newScroll.generation
+                selectionViewportMoved = true
+            }
+            if newScroll == nil || newScroll?.generation != selectionScrollGeneration {
                 clearTerminalSelection()
             } else if let anchor = selectionAnchor, let head = selectionHead, let newScroll {
                 let tail = max(anchor, head)
                 if tail.row < newScroll.minRow || (anchor != head && tail.row == newScroll.minRow && tail.column == 0) {
                     clearTerminalSelection()
                 } else {
-                    selectionViewportMoved = previousScrollback?[selectionPaneID]?.topRow != newScroll.topRow
+                    selectionViewportMoved = selectionViewportMoved || previousScrollback?[selectionPaneID]?.topRow != newScroll.topRow
                 }
             }
         }

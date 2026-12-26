@@ -226,6 +226,7 @@ public final class VTTerminal {
     public private(set) var historyGeneration: UInt64 = 0
     public private(set) var prunedRows: Int = 0
     private var historyAnchor: GhosttyTrackedGridRef?
+    private var blankRowMark: GhosttyTrackedGridRef?
 
     /// What an emulator that shows a terminal keeps of its history: the cap herdr-app uses. libghostty's
     /// own default is 10,000 bytes, which is one page: about 1,000 lines at 80 columns and 250 at 200.
@@ -298,6 +299,7 @@ public final class VTTerminal {
     deinit {
         ghostty_tracked_grid_ref_free(historyAnchor)
         for pin in selectionPins.values { ghostty_tracked_grid_ref_free(pin.row) }
+        ghostty_tracked_grid_ref_free(blankRowMark)
         ghostty_render_state_image_iterator_free(imageIterator)
         ghostty_mouse_event_free(mouseEvent)
         ghostty_mouse_encoder_free(mouseEncoder)
@@ -504,6 +506,68 @@ public final class VTTerminal {
         _ = ghostty_terminal_scroll_viewport(terminal, behavior)
     }
 
+    /// Moves the viewport so that its first row is `row`, counted as in `scrollbackState`, or as near as the history allows.
+    public func scroll(toRow row: Int) {
+        let delta = row - prunedRows - scrollPosition.offset
+        if delta != 0 { scroll(by: delta) }
+    }
+
+    /// herdr-core's first picture leaves one blank row, which the program never printed, between the history and the screen
+    /// (measured on 0.1.23). Called where that picture has drawn the main screen: notes the row above it if it is blank.
+    /// libghostty moves the note with the text.
+    public func markBlankRowAboveScreen() {
+        ghostty_tracked_grid_ref_free(blankRowMark)
+        blankRowMark = nil
+        let position = scrollPosition
+        let row = position.total - position.length - 1
+        guard !isAlternateScreen, row >= 0, rowTexts(prunedRows + row..<prunedRows + row + 1) == [""] else { return }
+        let point = GhosttyPoint(tag: GHOSTTY_POINT_TAG_SCREEN,
+                                 value: GhosttyPointValue(coordinate: GhosttyPointCoordinate(x: 0, y: UInt32(clamping: row))))
+        var mark: GhosttyTrackedGridRef?
+        if ghostty_terminal_grid_ref_track(terminal, point, &mark) == GHOSTTY_SUCCESS { blankRowMark = mark }
+    }
+
+    /// Where the row that `markBlankRowAboveScreen` noted is now, counted as in `scrollbackState`; nil when it left the
+    /// history, or on the alternate screen.
+    public var blankRow: Int? {
+        guard let blankRowMark, !isAlternateScreen else { return nil }
+        var point = GhosttyPointCoordinate()
+        guard ghostty_tracked_grid_ref_point(blankRowMark, GHOSTTY_POINT_TAG_SCREEN, &point) == GHOSTTY_SUCCESS else { return nil }
+        let row = prunedRows + Int(point.y)
+        return rowTexts(row..<row + 1) == [""] ? row : nil
+    }
+
+    /// The text of some rows, counted as in `scrollbackState`, without the blanks that end each.
+    public func rowTexts(_ range: Range<Int>) -> [String] {
+        copyRows(range) { bytes in
+            var lines = bytes.split(separator: 0x0a, omittingEmptySubsequences: false).prefix(range.count).map { line in
+                String(decoding: line[..<(line.lastIndex { $0 != 0x20 }.map { $0 + 1 } ?? line.startIndex)], as: UTF8.self)
+            }
+            // The blank rows at the end are left out.
+            lines += Array(repeating: "", count: max(0, range.count - lines.count))
+            return lines
+        }
+    }
+
+    /// Whether both show the same live screen, wherever their viewports are: the same text and the cursor in the same place.
+    /// Never on the alternate screen.
+    public func hasSameScreen(as other: VTTerminal) -> Bool {
+        guard !isAlternateScreen, !other.isAlternateScreen, cols == other.cols, rows == other.rows,
+              cursorPosition == other.cursorPosition else { return false }
+        func screen(_ terminal: VTTerminal) -> [String] {
+            let end = terminal.prunedRows + terminal.scrollPosition.total
+            return terminal.rowTexts(max(terminal.prunedRows, end - rows)..<end)
+        }
+        return screen(self) == screen(other)
+    }
+
+    private var cursorPosition: [UInt16] {
+        var x: UInt16 = 0, y: UInt16 = 0
+        _ = ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X, &x)
+        _ = ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &y)
+        return [x, y]
+    }
+
     /// Current viewport and history coordinates for absolute-row selection.
     public var scrollbackState: TerminalScrollbackState {
         let bar = scrollPosition
@@ -663,6 +727,19 @@ public final class VTTerminal {
         return true
     }
 
+    /// Goes on here with the search of `other`, whose rows `row` finds here: the matches in view and the selected one are
+    /// there at once, and the rest is searched in steps as always. Nothing if it has none selected: there is no place to keep,
+    /// and a new search selects one here.
+    public func continueSearch(of other: VTTerminal, row: (Int) -> Int) {
+        guard let theirs = other.search, let place = theirs.selected else { return }
+        endSearch()
+        search = VTSearchIndex(like: theirs)
+        stepSearch()
+        search?.expectSelection(at: VTSearchPlace(row: row(place.row), offset: place.offset))
+        pinSelection()
+        readShownMatches()
+    }
+
     /// One bounded step of the search: copies the next rows and searches them. True once it has caught up with the
     /// terminal.
     public func continueFind() -> Bool {
@@ -768,9 +845,13 @@ public final class VTTerminal {
     /// Copies the text of some rows, by their absolute numbers, to search it.
     private func searchText(_ range: Range<Int>) -> VTSearchText {
         let first = firstScreenRow
-        func text(_ bytes: UnsafeRawBufferPointer) -> VTSearchText {
-            VTSearchText(bytes, rows: range, blanksBeforeWrap: { blanksBeforeWrap(inRow: $0 - first) })
-        }
+        return copyRows(range) { VTSearchText($0, rows: range, blanksBeforeWrap: { blanksBeforeWrap(inRow: $0 - first) }) }
+    }
+
+    /// Hands `text` the text of some rows, by their absolute numbers: a line for each, with the spaces the program wrote and
+    /// without the blank rows at the end.
+    private func copyRows<Text>(_ range: Range<Int>, _ text: (UnsafeRawBufferPointer) -> Text) -> Text {
+        let first = firstScreenRow
         let empty = UnsafeRawBufferPointer(start: nil, count: 0)
         guard !range.isEmpty else { return text(empty) }
         func ref(x: Int, row: Int) -> GhosttyGridRef? {
@@ -783,7 +864,7 @@ public final class VTTerminal {
         var formatter: GhosttyFormatter?
         guard ghostty_formatter_terminal_new(nil, &formatter, terminal) == GHOSTTY_SUCCESS, let formatter else { return text(empty) }
         defer { ghostty_formatter_free(formatter) }
-        // One line per row of the screen, with the spaces the program wrote: `VTSearchText` joins the wrapped ones.
+        // One line per row of the screen: `VTSearchText` joins the wrapped ones.
         var selection = GhosttySelection(start: start, end: end, rectangle: false)
         var trim = false
         var bytes: UnsafeMutablePointer<UInt8>?
