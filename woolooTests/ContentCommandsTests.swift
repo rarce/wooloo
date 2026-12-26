@@ -1390,6 +1390,13 @@ final class WindowSheetTests: XCTestCase {
             TestHostCommands.shared.context = nil
             nativeWindow.close()
         }
+        // SwiftUI brings a menu up to date when AppKit asks its delegate, as opening it does.
+        func menuOffersSave() -> Bool? {
+            guard let file = NSApp.mainMenu?.items.first(where: { $0.title == "File" })?.submenu else { return nil }
+            file.delegate?.menuNeedsUpdate?(file)
+            file.update()
+            return file.items.first { $0.keyEquivalent == "s" && $0.keyEquivalentModifierMask == .command }?.isEnabled
+        }
         var menuSaves = 0
         func press(in window: NSWindow, savable: Bool, sheet: Bool = false) async throws -> [Int] {
             var availability = WoolooCommandAvailability(isConnected: true)
@@ -1398,7 +1405,8 @@ final class WindowSheetTests: XCTestCase {
             availability.hasSheet = sheet
             TestHostCommands.shared.context = WoolooCommandContext(availability: availability, showsSidebar: true, showsFilesSidebar: true,
                                                                    perform: { if $0 == "editor_save" { menuSaves += 1 } })
-            try await Task.sleep(nanoseconds: 300_000_000)
+            // On a busy machine SwiftUI takes longer to tell the menu than any fixed time (#585).
+            await waitUntil("Save \(savable && !sheet ? "enabled" : "disabled") in the menu") { menuOffersSave() == (savable && !sheet) }
             (menuSaves, shown.saves, shown.sheetSaves) = (0, 0, 0)
             let key = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 1, keyDown: true))
             key.flags = .maskCommand
