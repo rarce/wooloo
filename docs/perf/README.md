@@ -45,6 +45,17 @@ A new find's deeper attach (#483), same Mac, core 0.1.23, 2026-12-22 (`scripts/f
 
 `emulate` writes the whole paint at once, so its max is the longest the presentation lock would be held: far below a 16 ms frame, and the candidate is not fed in slices. These are the paints of a core with the default `history_mb`; a larger one gives a larger paint and a longer hold, which was not measured.
 
+Find with the hottest query (`e`, about 230,000 matches) over a full 10 MB scrollback (#484), Mac16,5, 2026-12-26, Release, `testHotSearchWhileIndexingAndWhileStreamingAtTheCap`, six runs before and six after, interleaved. Other builds kept the load at 13–170, so read single maxima with care; each cell is the lowest and highest run:
+
+| scenario | frame p99, before | frame p99, after | longest hold for the search, before | after |
+|---|---|---|---|---|
+| 200 lines/s, 80×24 | 4.2–9.1 ms | 0.48–0.85 ms | 10.1–20.0 ms | 0.11–0.21 ms |
+| 2,000 lines/s, 80×24 | 28.9–39.0 ms | 0.44–0.87 ms | 41.6–46.2 ms | 0.10–0.24 ms |
+| 200 lines/s, 200×60 | 5.0–7.9 ms | 1.5–3.2 ms | 5.8–10.0 ms | 0.14–0.36 ms |
+| 2,000 lines/s, 200×60 | 20.9–33.0 ms | 1.6–3.4 ms | 46.3–59.6 ms | 0.20–0.48 ms |
+
+Before, libghostty's search was fed under the presentation's lock, at most about once a second while output did not stop: over 80 % of a feed was checking every match found before, in one call. Now wooloo copies and searches a bounded number of rows a step (`VTSearch.swift`), and each frame is searched. In CPU time, which other processes do not move, the longest step was about 2 ms at 80×24 and 200×60 with every cell a match, and 2.6 to 3.4 ms at 400×100. The worst found is a 400×100 screen with a combining character in every cell: 5.3 ms a frame (6.9 at most) and 9.6 ms to select a match. From a key to its surface (`testTypingLatencyWithFindOpenOverAFullHistory`), the worst of 60 went from 19–43 ms with Find open to 6.2–8.8 ms; with it closed it is 6.2–6.5 ms.
+
 ## Core E2E protocol (Phase 0)
 
 `scripts/core-terminal-e2e.sh tabs spaces keys keys-under-load` runs active, observer and

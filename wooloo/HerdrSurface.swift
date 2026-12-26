@@ -889,6 +889,9 @@ enum SurfaceWriter {
             if parts.contains("shift") { modifiers |= 1 }
             if parts.contains("ctrl") { modifiers |= 2 }
             if parts.contains("alt") { modifiers |= 4 }
+            // Shift only made the "@". With it Ghostty's encoder has no control byte and sends a shell `CSI 64;6u`;
+            // without it ⌃@ is NUL, and a program that uses the kitty protocol is told ⌃@, `CSI 64;5u` (#581).
+            if key == "@", modifiers & 2 != 0 { modifiers &= ~1 }
             payload += number(0) + number(code)
             // Bincode 2 encodes Rust char as UTF-8 without a length prefix.
             if let character { payload += Data(character.utf8) }
@@ -897,12 +900,15 @@ enum SurfaceWriter {
             payload += number(0) // Press
             payload += number(1) // repeat_count
             payload.append(0) // shifted_codepoint: None
-            // generated_text, for ⌃- and ⌃⌥- alone (#574): Herdr encodes the key with Ghostty's encoder, which has no
-            // control byte for "-" and sends `CSI 45;5u` even to a program that asked for no keyboard protocol. With
+            // generated_text, for ⌃- alone (#574), also with Option or with a Shift that the layout ignores: Herdr
+            // encodes the key with Ghostty's encoder, which has no control byte for "-" and sends `CSI 45;5u` even to a program that asked for no keyboard protocol. With
             // "_" it sends ^_ there, and under the kitty protocol still `CSI 45;5u`. wooloo cannot see the pane's mode,
             // so a program that uses modifyOtherKeys is told ⌃_ (95), as a legacy terminal would tell it.
-            let held = parts.dropLast()
-            if key == "-", held == ["ctrl"] || held == ["ctrl", "alt"] {
+            //
+            // The other symbols without a control byte (⌃. ⌃, ⌃{ ⌃ñ) still arrive as `CSI u` (#581): no text makes that
+            // encoder type them, and sending the character as text would take the chord from the programs that use the
+            // kitty protocol. Herdr knows the mode, so its table for shells (`legacy_shell_key`) is where they belong.
+            if key == "-", modifiers & 2 != 0 {
                 payload.append(1)
                 payload += string("_")
             } else {

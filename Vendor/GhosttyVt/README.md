@@ -7,4 +7,5 @@
   1. Change the URL and checksum (from the new release's `SHA256SUMS`).
   2. Rebuild `LICENSES.txt` from the release's source and dependency tarballs (`deps/libghostty-vt-third-party.json`, entries with `"use": "linked"`).
   3. Run `scripts/third-party-notices.py`.
+- **Search is wooloo's own** (`VTSearch.swift`, #484), not the library's `ghostty_search_*`: a feed of that one has to be serialized with every other use of the terminal, and checks each match found so far in one call. `libraryMatches` still runs it, for the test that compares the two (`testTheSearchFindsWhatLibghosttysSearchFinds`).
 - **Checking on another OS:** `VTTerminal.swift` imports only `GhosttyVt` and Foundation. It can be type-checked anywhere by building a library target against the xcframework's `Headers` folder, without linking.
