@@ -37,7 +37,6 @@ struct VTSearchText {
         bytes.reserveCapacity(text.count + range.count)
         rows.reserveCapacity(range.count)
         var next = 0
-        var lineStart = 0
         for row in range {
             let start = bytes.count
             var length = 0
@@ -60,12 +59,21 @@ struct VTSearchText {
                 bytes.append(contentsOf: repeatElement(0x20, count: blanks))
                 continue
             }
-            while bytes.count > lineStart, bytes.last == 0x20 { bytes.removeLast() }
-            var index = rows.count - 1
-            while index >= 0, rows[index].start > bytes.count { rows[index].start = bytes.count; index -= 1 }
+            dropBlanksAtTheEnd()
             bytes.append(0x0a)
-            lineStart = bytes.count
         }
+    }
+
+    /// Whether the text stops in the blanks of a line that goes on: they are there only if more text follows them.
+    var endsInBlanks: Bool { bytes.last == 0x20 }
+
+    /// Whether the line these rows go on with has text in them; nil when they are blank and it goes on after them.
+    var goesOnWithText: Bool? { bytes.first { $0 != 0x20 }.map { $0 != 0x0a } }
+
+    mutating func dropBlanksAtTheEnd() {
+        while bytes.last == 0x20 { bytes.removeLast() }
+        var index = rows.count - 1
+        while index >= 0, rows[index].start > bytes.count { rows[index].start = bytes.count; index -= 1 }
     }
 
     /// The matches that start in `range`, in reading order: where each starts and where its last byte is.
@@ -140,13 +148,42 @@ struct VTSearchIndex {
     /// How many rows below the one it starts in a match can reach: a cell is one byte at least.
     func reach(cols: Int) -> Int { needle.count / max(cols, 1) + 1 }
 
+    /// How many cells of blanks a query that ends in a space reads past the rows it needs, to know whether they end their
+    /// line. Longer ones count as its end.
+    private static let blankCells = 20_000
+
+    /// The text of `rows`, to look for matches in.
+    func text(_ rows: Range<Int>, endRow: Int, cols: Int, read: Read) -> VTSearchText {
+        var text = read(rows)
+        guard needle.last == 0x20, text.endsInBlanks else { return text }
+        let limit = min(endRow, rows.upperBound + Self.blankCells / max(cols, 1))
+        var next = rows.upperBound, count = 1
+        while next < limit {
+            let more = read(next..<min(limit, next + count))
+            if let goesOn = more.goesOnWithText {
+                if goesOn { return text }
+                break
+            }
+            next += count
+            count *= 4
+        }
+        text.dropBlanksAtTheEnd()
+        return text
+    }
+
     /// Catches up with `now` by at most `rows` rows of history, besides the screen's own.
     mutating func advance(to now: Screen, rows: Int, isWrapped: (Int) -> Bool, read: Read) {
         let reach = reach(cols: now.cols)
         // Matches that start above this row are over before the screen, whose rows can still change.
         func settled(from row: Int) -> Int {
             guard now.activeRow > now.firstRow, isWrapped(now.activeRow - 1) else { return now.activeRow }
-            return max(row, now.activeRow - reach)
+            var first = now.activeRow
+            if needle.last == 0x20 {
+                // Blank rows before the screen are there or not by what the screen has after them.
+                let limit = max(row, first - Self.blankCells / max(now.cols, 1))
+                while first > limit, isWrapped(first - 1), read(first - 1..<first).goesOnWithText == nil { first -= 1 }
+            }
+            return max(row, first - reach)
         }
         if generation != now.generation || searched.upperBound < now.firstRow || searched.upperBound > now.activeRow {
             older = []
@@ -163,7 +200,7 @@ struct VTSearchIndex {
         let end = settled(from: searched.upperBound)
         if searched.upperBound < end {
             let new = searched.upperBound..<min(end, searched.upperBound + left)
-            read(new.lowerBound..<min(new.upperBound + reach, now.endRow))
+            text(new.lowerBound..<min(new.upperBound + reach, now.endRow), endRow: now.endRow, cols: now.cols, read: read)
                 .matches(of: needle, startingIn: new) { start, _ in newer.append(start) }
             searched = searched.lowerBound..<new.upperBound
             left -= new.count
@@ -171,7 +208,7 @@ struct VTSearchIndex {
         if left > 0, searched.lowerBound > now.firstRow {
             let old = max(now.firstRow, searched.lowerBound - left)..<searched.lowerBound
             let count = older.count
-            read(old.lowerBound..<min(old.upperBound + reach, now.endRow))
+            text(old.lowerBound..<min(old.upperBound + reach, now.endRow), endRow: now.endRow, cols: now.cols, read: read)
                 .matches(of: needle, startingIn: old) { start, _ in older.append(start) }
             older[count...].reverse()
             searched = old.lowerBound..<searched.upperBound
@@ -181,7 +218,7 @@ struct VTSearchIndex {
         // With rows still missing before the screen its matches would be counted without theirs, but the ones in it are right.
         let shown = max(searched.upperBound, end)..<now.endRow
         active.removeAll(keepingCapacity: true)
-        read(shown).matches(of: needle, startingIn: shown) { start, _ in active.append(start) }
+        text(shown, endRow: now.endRow, cols: now.cols, read: read).matches(of: needle, startingIn: shown) { start, _ in active.append(start) }
         settleSelection(shown: shown, now)
     }
 
@@ -209,7 +246,7 @@ struct VTSearchIndex {
         }
     }
 
-    /// The text of the selected match is on `row` now: a scrolling region and the alternate screen move text between rows.
+    /// The selected match is on `row` now: text that scrolls up in a region or on the alternate screen changes its row.
     mutating func moveSelection(toRow row: Int) { selected?.row = row }
 
     /// Selects the match at `place`, if there is one.

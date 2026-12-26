@@ -734,9 +734,9 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertEqual(vt.searchStatus()?.total, 1300)
     }
 
-    /// Our search against libghostty's own, over output that wraps, erases, scrolls regions, resizes and prunes. Two of
-    /// libghostty's answers are not expected here: it misses a match in the first cell of the terminal, and it joins the
-    /// text on both sides of blank cells in a line that wraps, so rows are not left with blanks before a wrap.
+    /// Our search against libghostty's own, over output that wraps, clears and changes screen. It misses a match in the
+    /// first cell of the terminal, joins the text on both sides of blank cells in a line that wraps, and adds matches of
+    /// spaces alone, so those cases are in the tests below.
     func testTheSearchFindsWhatLibghosttysSearchFinds() throws {
         var random = SplitMix64(seed: 484)
         let pieces = ["e", "E", "ee", "needle", "Needle ", "ne", "edle", "日本", "語", "é", "e\u{301}", "👩‍👩‍👧", "ñ", "a", "-", "\u{1b}[31m", "\r\n"]
@@ -783,7 +783,156 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertGreaterThan(compared, 2000)
     }
 
-    /// The selected match is the same text whatever arrives, also behind a full-screen program, and when it leaves the
+    /// The same against a plain search of each row's text, with what moves rows (regions, inserted and deleted lines, both
+    /// scrolls, `CSI 22 J`, resizes) and queries with spaces. Narrow characters only: `text` gives a wide one that did not
+    /// fit at the end of its row to both rows.
+    func testTheSearchFindsWhatAPlainSearchFinds() throws {
+        var random = SplitMix64(seed: 585)
+        let pieces = ["e", "E", "ee", "needle", "Needle ", "ne", "edle", "é", "e\u{301}", "ñ", "a", "-", "\u{1b}[31m", "\r\n", " ", "   ", "a b"]
+        let needles = ["e", "ee", "needle", "é", "eeee", "e ", " e", "  ", "a b"]
+        var compared = 0, moved = 0
+        for _ in 0..<120 {
+            let vt = try VTTerminal(cols: [2, 5, 10, 40][random.next(4)], rows: [1, 2, 5, 10][random.next(4)],
+                                    scrollbackBytes: [0, 1 << 20][random.next(2)])
+            vt.searchStepCells = [1, 30, 200, 60_000][random.next(4)]
+            var needle = needles[random.next(needles.count)]
+            XCTAssertTrue(vt.beginFind(needle))
+            for _ in 0..<25 {
+                let row = 1 + random.next(vt.rows), count = 1 + random.next(3)
+                let moves = ["\u{1b}[\(row);\(min(vt.rows, row + count))r", "\u{1b}[r", "\u{1b}[\(row);1H\u{1b}[\(count)L",
+                             "\u{1b}[\(row);1H\u{1b}[\(count)M", "\u{1b}[\(count)S", "\u{1b}[\(count)T", "\u{1b}[H\u{1b}M", "\u{1b}[22J"]
+                switch random.next(16) {
+                case 0: vt.write(Data(["\u{1b}[?1049h", "\u{1b}[?1049l", "\u{1b}[2J\u{1b}[H", "\u{1b}[3J"][random.next(4)].utf8))
+                case 1: vt.scroll(by: random.next(30) - 15)
+                case 2:
+                    needle = needles[random.next(needles.count)]
+                    XCTAssertTrue(vt.beginFind(needle))
+                case 3: _ = vt.selectMatch(older: random.next(2) == 0)
+                case 4: try vt.resize(cols: [2, 5, 10, 40][random.next(4)], rows: [1, 2, 5, 10][random.next(4)], cellWidth: 8, cellHeight: 16)
+                case 5...8:
+                    vt.write(Data(moves[random.next(moves.count)].utf8))
+                    moved += 1
+                default: vt.write(Data(((0..<random.next(80)).map { _ in pieces[random.next(pieces.count)] }.joined() + "\r\n").utf8))
+                }
+                guard random.next(3) > 0 else { continue }
+                while !vt.continueFind() {}
+                let state = vt.scrollbackState, last = state.viewportRows - 1
+                let plain = plainMatches(of: needle, in: vt)
+                XCTAssertEqual(vt.searchStatus()?.total, plain.count, needle)
+                XCTAssertEqual(vt.viewportMatches().map { [$0.start.row, $0.end.row] },
+                               plain.map { [$0.first - state.topRow, $0.last - state.topRow] }.filter { $0[1] >= 0 && $0[0] <= last }
+                                   .map { [max($0[0], 0), min($0[1], last)] }, needle)
+                compared += 1
+            }
+        }
+        XCTAssertGreaterThan(compared, 1500)
+        XCTAssertGreaterThan(moved, 500)
+    }
+
+    /// The first and the last row of each match, from the text of one row at a time.
+    private func plainMatches(of needle: String, in vt: VTTerminal) -> [(first: Int, last: Int)] {
+        let state = vt.scrollbackState, end = state.minRow + state.totalRows, wanted = Array(needle.lowercased().utf8)
+        var found: [(first: Int, last: Int)] = [], line: [UInt8] = [], rows: [Int] = []
+        for row in state.minRow..<end {
+            let text = vt.text(fromRow: row, column: 0, toRow: row + 1, column: 0, generation: state.generation) ?? ""
+            let cells = text.filter { $0 != "\n" }
+            let bytes = (cells + String(repeating: " ", count: max(0, vt.cols - cells.count))).utf8.map { $0 &- 0x41 < 26 ? $0 | 0x20 : $0 }
+            line += bytes
+            rows += repeatElement(row, count: bytes.count)
+            guard text.hasSuffix("\n") || row == end - 1 else { continue }
+            while line.last == 0x20 { line.removeLast() }
+            for start in line.indices.dropLast(wanted.count - 1) where line[start..<start + wanted.count].elementsEqual(wanted) {
+                found.append((rows[start], rows[start + wanted.count - 1]))
+            }
+            line = []
+            rows = []
+        }
+        return found
+    }
+
+    /// The rows that leave a full history take their matches with them, both those found when the search began and those
+    /// that arrived since. The lines do not start with a match, because of libghostty's first cell.
+    func testMatchesLeaveWithTheRowsThatArePruned() throws {
+        var random = SplitMix64(seed: 586), pruned = 0
+        let vt = try VTTerminal(cols: 80, rows: 10, scrollbackBytes: 20_000)
+        func write(_ lines: Int) {
+            vt.write(Data((0..<lines).map { _ in "-" + String(repeating: "needle ", count: random.next(6)) + "\r\n" }.joined().utf8))
+        }
+        write(800)
+        XCTAssertEqual(vt.scrollbackState.minRow, 0)
+        XCTAssertTrue(vt.beginFind("e"))
+        while !vt.continueFind() {}
+        for _ in 0..<60 {
+            write(60)
+            while !vt.continueFind() {}
+            XCTAssertEqual(vt.searchStatus()?.total, vt.libraryMatches("e").count)
+            if vt.scrollbackState.minRow > 0 { pruned += 1 }
+        }
+        XCTAssertGreaterThan(pruned, 30)
+        XCTAssertGreaterThan(vt.scrollbackState.minRow, 1600, "Rows that arrived with the search open were pruned too")
+    }
+
+    /// Spaces at the end of a line are not there, whichever rows a step reads: also when only the rows after them tell.
+    func testASearchThatEndsInASpaceDoesNotDependOnItsSteps() throws {
+        for (rest, total) in [("", 0), ("x", 1)] {
+            for cells in [1, 5, 60_000] {
+                let vt = try VTTerminal(cols: 5, rows: 2, scrollbackBytes: 1 << 20)
+                vt.write(Data(("first\r\ne" + String(repeating: " ", count: 14) + rest).utf8))
+                vt.searchStepCells = cells
+                XCTAssertTrue(vt.beginFind("e "))
+                while !vt.continueFind() {}
+                XCTAssertEqual(vt.searchStatus()?.total, total, "\(cells) cells a step, on screen")
+                vt.write(Data(("\r\n" + (1...20).map(String.init).joined(separator: "\r\n")).utf8))
+                while !vt.continueFind() {}
+                XCTAssertEqual(vt.searchStatus()?.total, total, "\(cells) cells a step, in the history")
+                vt.endSearch()
+                XCTAssertTrue(vt.beginFind("e "))
+                while !vt.continueFind() {}
+                XCTAssertEqual(vt.searchStatus()?.total, total, "\(cells) cells a step, from the history")
+            }
+        }
+    }
+
+    /// `CSI 22 J` moves the screen's text above it, also on the alternate screen, which has no history: libghostty keeps
+    /// the rows out of sight, and neither the search nor a copy may read them.
+    func testTextClearedFromTheAlternateScreenIsGone() throws {
+        let vt = try terminal("\u{1b}[?1049hneedle one\r\nneedle two\r\nother")
+        XCTAssertNotNil(vt.find("needle"))
+        XCTAssertEqual(vt.searchStatus()?.total, 2)
+        vt.write(Data("\u{1b}[22J\u{1b}[Hplain text".utf8))
+        _ = vt.followMatch()
+        XCTAssertEqual(vt.searchStatus(), TerminalSearchStatus(total: 0, selected: nil, complete: true))
+        XCTAssertTrue(vt.viewportMatches().isEmpty)
+        XCTAssertEqual(vt.libraryMatches("needle").count, 0)
+        var state = vt.scrollbackState
+        XCTAssertEqual(vt.text(fromRow: state.topRow, column: 0, toRow: state.topRow, column: 10, generation: state.generation), "plain text")
+        vt.write(Data("\r\nneedle new\r\nneedle last".utf8))
+        XCTAssertEqual(vt.find("needle")?.index, 1)
+        XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, 2)
+        XCTAssertEqual(vt.find("needle")?.index, 2)
+        XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, 1)
+        state = vt.scrollbackState
+        XCTAssertEqual(vt.text(fromRow: state.topRow + 1, column: 0, toRow: state.topRow + 2, column: 11, generation: state.generation),
+                       "needle new\nneedle last")
+    }
+
+    /// The selection goes up with its text when the alternate screen or a region scrolls. Inserted and deleted lines leave
+    /// it on its row, whatever text is there then, as in libghostty.
+    func testTheSelectedMatchFollowsTextThatScrollsUp() throws {
+        for (bytes, row, index) in [("\u{1b}[5;1H\r\nneedle F", 1, 4), ("\u{1b}[2;4r\u{1b}[4;1H\nneedle X", 1, 4),
+                                    ("\u{1b}[H\u{1b}[L", 2, 3), ("\u{1b}[H\u{1b}[M", 2, 2)] {
+            let vt = try VTTerminal(cols: 40, rows: 5)
+            vt.write(Data(("\u{1b}[?1049h" + ["A", "B", "C", "D", "E"].map { "needle " + $0 }.joined(separator: "\r\n")).utf8))
+            for _ in 0..<3 { _ = vt.find("needle") }
+            XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, 2, "needle C")
+            vt.write(Data(bytes.utf8))
+            _ = vt.followMatch()
+            XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, row, bytes.debugDescription)
+            XCTAssertEqual(vt.searchStatus()?.selected, index, bytes.debugDescription)
+        }
+    }
+
+    /// The selected match is the same text as output arrives, also behind a full-screen program, and when it leaves the
     /// history the oldest match takes its place.
     func testTheSelectedMatchStaysOnItsText() throws {
         let vt = try VTTerminal(cols: 40, rows: 5, scrollbackBytes: 20_000)
@@ -798,9 +947,6 @@ final class CoreTerminalInputTests: XCTestCase {
         _ = vt.followMatch()
         XCTAssertEqual(vt.searchStatus(), TerminalSearchStatus(total: 1, selected: nil, complete: true))
         XCTAssertEqual(vt.selectMatch(older: true)?.index, 1, "The program's own match")
-        vt.write(Data("\u{1b}[5;1Hneedle below\u{1b}[1;1H\u{1b}[L".utf8))
-        _ = vt.followMatch()
-        XCTAssertEqual(vt.selectedMatchInViewport()?.start.row, 1, "A line inserted above moves the text it is on")
         vt.write(Data("\u{1b}[?1049l".utf8))
         while !vt.continueFind() {}
         XCTAssertEqual(vt.searchStatus(), TerminalSearchStatus(total: 52, selected: 4, complete: true))

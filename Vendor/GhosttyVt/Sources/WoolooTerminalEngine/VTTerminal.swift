@@ -512,6 +512,16 @@ public final class VTTerminal {
                                        cols: cols, viewportRows: bar.length, isAlternateScreen: isAlternateScreen)
     }
 
+    /// The number of libghostty's first `SCREEN` row, counted as `prunedRows` counts. Without scrollback, as on the
+    /// alternate screen, libghostty's scrollbar leaves out the rows it still holds above the screen (`CSI 22 J` puts some
+    /// there), but its `SCREEN` rows count them (#484).
+    private var firstScreenRow: Int {
+        var above = 0
+        _ = ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &above)
+        let bar = scrollPosition
+        return prunedRows - max(0, above - (bar.total - bar.length))
+    }
+
     private func isRowSoftWrapped(_ screenRow: Int) -> Bool {
         let point = GhosttyPoint(
             tag: GHOSTTY_POINT_TAG_SCREEN,
@@ -546,9 +556,10 @@ public final class VTTerminal {
 
         var prefix = ""
         var suffix = ""
-        var effStartRow = clampedStartRow
+        let hidden = prunedRows - firstScreenRow
+        var effStartRow = clampedStartRow + hidden
         var effStartCol = clampedStartCol
-        var effEndRow = clampedEndRow
+        var effEndRow = clampedEndRow + hidden
         var effEndCol = clampedEndCol
 
         if effStartCol >= cols {
@@ -680,18 +691,20 @@ public final class VTTerminal {
                                           endRow: prunedRows + position.total, cols: cols)
         // A program that opens the alternate screen again finds it empty.
         if isAlternateScreen, historyGeneration != searchedGeneration { dropPin(alternate: true) }
+        let first = firstScreenRow
         let pinned = pinnedSelection()
         if historyGeneration == searchedGeneration, let pinned { search?.moveSelection(toRow: pinned.row) }
         searchedGeneration = historyGeneration
         search?.advance(to: screen, rows: max(1, searchStepCells / cols),
-                        isWrapped: { isRowSoftWrapped($0 - prunedRows) }, read: searchText)
+                        isWrapped: { isRowSoftWrapped($0 - first) }, read: searchText)
         // Back from a full-screen program, its match is selected again.
         if let pinned, search?.isComplete == true, search?.selected == nil { search?.select(at: pinned) }
         pinSelection()
         readShownMatches()
     }
 
-    /// The row of the selected match, which libghostty moves with its text, and the match's offset in it. One for each
+    /// The row of the selected match and the match's offset in it. libghostty moves the row with text that scrolls up, but
+    /// not when lines are inserted or deleted or the text scrolls down: the selection stays on that row. One for each
     /// screen (the alternate one is true): a full-screen program leaves the main screen's selection as it was.
     private struct SelectionPin {
         let row: GhosttyTrackedGridRef
@@ -705,7 +718,7 @@ public final class VTTerminal {
         guard let pin = selectionPins[isAlternateScreen], pin.size == [cols, rows] else { return nil }
         var point = GhosttyPointCoordinate()
         let found = ghostty_tracked_grid_ref_point(pin.row, GHOSTTY_POINT_TAG_SCREEN, &point) == GHOSTTY_SUCCESS
-        return VTSearchPlace(row: found ? prunedRows + Int(point.y) : prunedRows - 1, offset: pin.offset)
+        return VTSearchPlace(row: found ? firstScreenRow + Int(point.y) : prunedRows - 1, offset: pin.offset)
     }
 
     private func pinSelection() {
@@ -715,7 +728,7 @@ public final class VTTerminal {
             return
         }
         let point = GhosttyPoint(tag: GHOSTTY_POINT_TAG_SCREEN, value: GhosttyPointValue(
-            coordinate: GhosttyPointCoordinate(x: 0, y: UInt32(clamping: selected.row - prunedRows))))
+            coordinate: GhosttyPointCoordinate(x: 0, y: UInt32(clamping: selected.row - firstScreenRow))))
         if let pin = selectionPins[alternate] {
             guard ghostty_tracked_grid_ref_set(pin.row, terminal, point) == GHOSTTY_SUCCESS else { return dropPin(alternate: alternate) }
             selectionPins[alternate] = SelectionPin(row: pin.row, offset: selected.offset, size: [cols, rows])
@@ -754,15 +767,16 @@ public final class VTTerminal {
 
     /// Copies the text of some rows, by their absolute numbers, to search it.
     private func searchText(_ range: Range<Int>) -> VTSearchText {
+        let first = firstScreenRow
         func text(_ bytes: UnsafeRawBufferPointer) -> VTSearchText {
-            VTSearchText(bytes, rows: range, blanksBeforeWrap: { blanksBeforeWrap(inRow: $0 - prunedRows) })
+            VTSearchText(bytes, rows: range, blanksBeforeWrap: { blanksBeforeWrap(inRow: $0 - first) })
         }
         let empty = UnsafeRawBufferPointer(start: nil, count: 0)
         guard !range.isEmpty else { return text(empty) }
         func ref(x: Int, row: Int) -> GhosttyGridRef? {
             var ref = GhosttyGridRef()
             let point = GhosttyPoint(tag: GHOSTTY_POINT_TAG_SCREEN, value: GhosttyPointValue(
-                coordinate: GhosttyPointCoordinate(x: UInt16(clamping: x), y: UInt32(clamping: row - prunedRows))))
+                coordinate: GhosttyPointCoordinate(x: UInt16(clamping: x), y: UInt32(clamping: row - first))))
             return ghostty_terminal_grid_ref(terminal, point, &ref) == GHOSTTY_SUCCESS ? ref : nil
         }
         guard let start = ref(x: 0, row: range.lowerBound), let end = ref(x: cols - 1, row: range.upperBound - 1) else { return text(empty) }
@@ -791,7 +805,8 @@ public final class VTTerminal {
         let reach = search.reach(cols: cols)
         // A match can start above the viewport or end below it.
         let from = max(prunedRows, shown.lowerBound - reach)
-        let text = searchText(from..<min(prunedRows + position.total, shown.upperBound + reach))
+        let end = prunedRows + position.total
+        let text = search.text(from..<min(end, shown.upperBound + reach), endRow: end, cols: cols, read: searchText)
         let isASCII = text.rows.map(\.isASCII)
         var columns: [Int: [Int]] = [:]
         func column(_ place: VTSearchPlace) -> Int {
@@ -846,7 +861,8 @@ public final class VTTerminal {
         let position = scrollPosition
         let top = prunedRows + position.offset
         var last = place.row
-        searchText(place.row..<min(place.row + search.reach(cols: cols) + 1, prunedRows + position.total))
+        let end = prunedRows + position.total
+        search.text(place.row..<min(place.row + search.reach(cols: cols) + 1, end), endRow: end, cols: cols, read: searchText)
             .matches(of: search.needle, startingIn: place.row..<place.row + 1) { start, end in if start == place { last = end.row } }
         // As libghostty: a match with any row in view does not scroll; another goes to the first row.
         if last < top || place.row >= top + position.length { scroll(by: place.row - top) }
