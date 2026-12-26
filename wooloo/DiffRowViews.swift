@@ -540,8 +540,14 @@ final class DiffFileHeaderView: NSView {
         var distinct = true
     }
     private var plan: Plan?
+    /// The cuts of the name for the widths tried, kept while the pointer goes in and out of the header: the plan is made
+    /// again each time, and comparing the names of a large review is the slow part.
+    private var cuts: [CGFloat: (text: String, distinct: Bool)] = [:]
+    /// How many times the name was cut, which hovering must not do again.
+    private(set) var cutCount = 0
     /// What the header shows of the path.
     var shownPath: String { currentPlan().path }
+    var showsCounts: Bool { currentPlan().showsCounts }
     private var showsViewedButton: Bool { onToggleViewed != nil && decoration.canMarkViewed }
 
     override var isFlipped: Bool { true }
@@ -592,6 +598,7 @@ final class DiffFileHeaderView: NSView {
 
     func configure(file: DiffFile, path: String, showsStatus: Bool, collapsed: Bool, typography: WoolooTypography, palette: DiffPalette,
                    decoration: DiffFileDecoration = DiffFileDecoration(), names: Set<String> = []) {
+        if path != self.path || names != self.names || typography != self.typography { cuts = [:] }
         self.names = names
         toolTip = path
         self.decoration = decoration
@@ -687,12 +694,13 @@ final class DiffFileHeaderView: NSView {
         decoration.banner ?? file.note ?? (file.hunks.isEmpty ? file.notes.last(where: { !$0.hasPrefix("index ") }) : nil)
     }
 
-    /// The name comes first (#583). Where it would read like another file's, the counts go; where the buttons of the
-    /// active header still leave it no room, they become one "…" menu. Of the ways that tell the names apart, one that
-    /// keeps the name as it was before the buttons showed is taken first.
+    /// The name comes first (#583). Where the buttons of the active header would leave it reading like another file's,
+    /// they become one "…" menu, and only then do the counts go. Of the ways that tell the names apart, one that keeps
+    /// the name as it was before the buttons showed is taken first.
     private func currentPlan() -> Plan {
         let band = visibleBand
         if let plan, plan.band == band { return plan }
+        if cuts.count > 16 { cuts = [:] }  // A live resize tries many widths.
         guard let file, let palette else { return Plan(band: band) }
         let body = NSFont.systemFont(ofSize: typography.body)
         let semibold = NSFont.systemFont(ofSize: typography.body, weight: .semibold)
@@ -719,20 +727,20 @@ final class DiffFileHeaderView: NSView {
                 (plan.path, plan.distinct) = (keeping, true)
                 return plan
             }
-            let cut = DiffRowLabels.headerCut(path, names: names, width: Double(room), measure: { Double(width($0, semibold)) })
-            (plan.path, plan.distinct) = (cut.text, cut.distinct)
+            if cuts[room] == nil {
+                cuts[room] = DiffRowLabels.headerCut(path, names: names, width: Double(room), measure: { Double(width($0, semibold)) })
+                cutCount += 1
+            }
+            (plan.path, plan.distinct) = cuts[room]!
             return plan
         }
         var rest = attempt(bar: 0, compact: false, showsCounts: true)
-        if !rest.distinct {
-            let bare = attempt(bar: 0, compact: false, showsCounts: false)
-            if bare.distinct { rest = bare }
-        }
+        if !rest.distinct { rest = attempt(bar: 0, compact: false, showsCounts: false) }
         var chosen = rest
         if !actionBar.isHidden {
             var tried: [Plan] = []
             var kept: Plan?
-            for (bar, compact, showsCounts) in [(actionBar.fullWidth, false, true), (actionBar.fullWidth, false, false),
+            for (bar, compact, showsCounts) in [(actionBar.fullWidth, false, true), (actionBar.compactWidth, true, true),
                                                 (actionBar.compactWidth, true, false)] {
                 let next = attempt(bar: bar, compact: compact, showsCounts: showsCounts,
                                    keeping: rest.distinct ? rest.path : nil)

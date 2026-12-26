@@ -342,7 +342,9 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     /// at the top, and the selection follows its lines into the new diff.
     func apply(_ content: DiffTableContent) {
         let previous = self.content
-        fileNames = Set(content.diff.files.map { ($0.path as NSString).lastPathComponent })
+        let names = Set(content.diff.files.map { ($0.path as NSString).lastPathComponent })
+        // The same set is kept, so the headers see at once that it did not change.
+        if names != fileNames { fileNames = names }
         hoveredRow = nil
         if previous == nil || previous?.typography != content.typography {
             fonts = DiffFonts(content.typography.codeFont)
@@ -837,12 +839,12 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     }
 
     private func refreshActiveHeaders() {
-        let visible = table.rows(in: contentView.bounds)
-        guard visible.length > 0 else { return }
-        for row in visible.location..<min(items.count, visible.location + visible.length) {
-            switch table.view(atColumn: 0, row: row, makeIfNecessary: false) {
-            case let view as DiffFileHeaderView: view.isActive = isActive(items[row])
-            case let view as DiffHunkHeaderView: view.isActive = isActive(items[row])
+        // The table keeps rows alive off screen too, and may scroll to them next.
+        table.enumerateAvailableRowViews { _, row in
+            guard self.items.indices.contains(row) else { return }
+            switch self.table.view(atColumn: 0, row: row, makeIfNecessary: false) {
+            case let view as DiffFileHeaderView: view.isActive = self.isActive(self.items[row])
+            case let view as DiffHunkHeaderView: view.isActive = self.isActive(self.items[row])
             default: break
             }
         }
@@ -851,9 +853,9 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     private func selectionChanged() {
         boundController?.onSelectionChanged(selectionOrigin)
         selectionBookkeeping()
-        let visible = table.rows(in: contentView.bounds)
-        if visible.length > 0 {
-            for row in visible.location..<min(items.count, visible.location + visible.length) { refreshSelection(ofRow: row) }
+        // Off-screen rows that are alive too: selecting a change scrolls to it after this.
+        table.enumerateAvailableRowViews { _, row in
+            if self.items.indices.contains(row) { self.refreshSelection(ofRow: row) }
         }
         NSAccessibility.post(element: table, notification: .selectedRowsChanged)
         onSelectionChange(selection)

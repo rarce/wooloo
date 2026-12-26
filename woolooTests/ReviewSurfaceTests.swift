@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import wooloo
 
@@ -24,6 +25,104 @@ final class ReviewSurfaceTests: XCTestCase {
     }
 
     private func session() -> ReviewSession { ReviewSession(location: repo, viewedFile: viewedFile) }
+
+    /// The review as the window shows it, drawn at `size`.
+    private func drawn(_ session: ReviewSession, label: String, size: NSSize, typography: WoolooTypography,
+                       theme: WoolooTheme) throws -> NSBitmapImageRep {
+        let suite = "review-surface-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let entry = ReviewWorktreeEntry(path: ReviewWorktrees.normalized(session.root), label: label, branch: nil, agentStatus: nil, isCheckout: true)
+        let host = NSHostingView(rootView: ReviewSurfaceView(session: session, worktrees: [entry])
+            .defaultAppStorage(defaults)
+            .environment(\.woolooTheme, theme).environment(\.woolooTypography, typography)
+            .preferredColorScheme(theme.colorScheme)
+            .frame(width: size.width, height: size.height))
+        host.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        window.contentView = host
+        defer { window.close() }
+        for _ in 0..<5 {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        return bitmap
+    }
+
+    /// #583: nothing of the toolbar is cut by the edge, from the narrowest main area (360 pt, or 400 at the smallest window
+    /// with the sidebars as they come) to a wide one, at the largest text too: its margins stay empty.
+    func testTheToolbarIsNeverCutByTheEdge() async throws {
+        let session = session()
+        session.open()
+        await waitUntil("listing") { !session.isLoading && !session.state.files.isEmpty }
+        let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
+        for base in [13.0, 17.0] {
+            let typography = WoolooTypography(base: base)
+            for width in [360.0, 400, 550, 740, 1000, 1400] {
+                let image = try drawn(session, label: "feature/listening-ports-of-a-space-and-their-forwards",
+                                      size: NSSize(width: width, height: 200), typography: typography, theme: theme)
+                let scale = Double(image.pixelsWide) / width
+                let ground = try XCTUnwrap(image.colorAt(x: 0, y: 0))
+                var stray = 0
+                for y in 0..<Int((typography.metric(34) - 1) * scale) {
+                    for x in 0..<Int(8 * scale) {
+                        for column in [x, image.pixelsWide - 1 - x] where image.colorAt(x: column, y: y) != ground { stray += 1 }
+                    }
+                }
+                XCTAssertEqual(stray, 0, "\(width) pt, text \(base)")
+            }
+        }
+        session.close()
+    }
+
+    /// #584: the counts of the selected file are read on the theme's selection, with the keyboard in the list or not, and
+    /// not on the system's accent or gray.
+    func testTheFileListDrawsItsSelectionInTheThemesColor() async throws {
+        let session = session()
+        session.open()
+        await waitUntil("listing") { !session.isLoading && !session.state.files.isEmpty }
+        func outline(in view: NSView) -> NSOutlineView? { (view as? NSOutlineView) ?? view.subviews.lazy.compactMap(outline).first }
+        for id in ["catppuccin", "catppuccin-latte"] {
+            let theme = try XCTUnwrap(WoolooTheme.named(id))
+            // Beside a swatch of the expected fills, drawn the same way.
+            let host = NSHostingView(rootView: HStack(spacing: 0) {
+                ReviewFileList(session: session).frame(width: 300)
+                ZStack { theme.sidebarBackground; theme.rowSelected }.frame(width: 20)
+            }.environment(\.woolooTheme, theme).preferredColorScheme(theme.colorScheme).frame(height: 160))
+            host.frame = NSRect(x: 0, y: 0, width: 320, height: 160)
+            let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+            window.contentView = host
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            let list = try XCTUnwrap(outline(in: host))
+            list.selectRowIndexes([0], byExtendingSelection: false)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            for emphasized in [false, true] {
+                let row = try XCTUnwrap(list.rowView(atRow: 0, makeIfNecessary: false))
+                row.isEmphasized = emphasized
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                let scale = CGFloat(bitmap.pixelsWide) / host.bounds.width
+                func color(at place: CGPoint) throws -> NSColor {
+                    try XCTUnwrap(bitmap.colorAt(x: Int(place.x * scale), y: Int(place.y * scale)))
+                }
+                // Between the name and the counts.
+                let drawn = try color(at: host.convert(CGPoint(x: row.bounds.midX, y: row.bounds.midY), from: row))
+                let expected = try color(at: CGPoint(x: 310, y: 80))
+                for channel in [\NSColor.redComponent, \.greenComponent, \.blueComponent] {
+                    XCTAssertEqual(drawn[keyPath: channel], expected[keyPath: channel], accuracy: 0.01, "\(id), emphasized \(emphasized)")
+                }
+            }
+        }
+        session.close()
+    }
 
     /// The over-limit read is the typed outcome, so the file is a placeholder from the case and not from its message.
     func testAPatchOverTheReadLimitMarksTheFileTooLarge() async throws {

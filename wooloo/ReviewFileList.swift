@@ -68,15 +68,7 @@ struct ReviewFileList: View {
             .accessibilityLabel(viewed ? "Viewed" : "Not viewed")
             Text(Self.statusLetter(file)).font(.system(size: typography.caption, design: .monospaced))
                 .foregroundStyle(theme.subtext).frame(width: 12)
-            // The folder gives way before the name (#583).
-            Text((file.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle).strikethrough(struck)
-                .foregroundStyle(theme.text).layoutPriority(1)
-            folderLabel((file.path as NSString).deletingLastPathComponent)
-            Spacer(minLength: 4)
-            if let counts = file.counts {
-                Text("+\(counts.additions)").foregroundStyle(theme.addedText).fixedSize()
-                Text("−\(counts.deletions)").foregroundStyle(theme.removedText).fixedSize()
-            }
+            fittingLabel(file, struck: struck)
         }
         .font(.system(size: typography.body))
         .opacity(struck ? 0.55 : 1)
@@ -95,14 +87,35 @@ struct ReviewFileList: View {
         }
     }
 
-    /// The folder in what the name leaves: whole, else its last part, else nothing, rather than a stub of a letter.
-    private func folderLabel(_ folder: String) -> some View {
-        ViewThatFits(in: .horizontal) {
-            Text(folder).fixedSize()
-            if folder.contains("/") { Text("…/" + (folder as NSString).lastPathComponent).fixedSize() }
-            Color.clear.frame(width: 0, height: 0)
+    /// The name with its folder and counts. The name comes first (#583): the folder gives way to its last part and then to
+    /// nothing, and the counts go where they would leave the name a stub of a few letters.
+    private func fittingLabel(_ file: ReviewFileEntry, struck: Bool) -> some View {
+        let folder = (file.path as NSString).deletingLastPathComponent
+        return ViewThatFits(in: .horizontal) {
+            label(file, struck: struck, folder: folder)
+            if folder.contains("/") { label(file, struck: struck, folder: "…/" + (folder as NSString).lastPathComponent) }
+            label(file, struck: struck)
+            label(file, struck: struck, nameWidth: typography.body * 8)
+            label(file, struck: struck, nameWidth: 0, showsCounts: false)
         }
-        .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
+    }
+
+    /// `nameWidth` is the least the name takes; nil for the whole of it.
+    private func label(_ file: ReviewFileEntry, struck: Bool, folder: String = "", nameWidth: CGFloat? = nil,
+                       showsCounts: Bool = true) -> some View {
+        HStack(spacing: 6) {
+            Text((file.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle).strikethrough(struck)
+                .foregroundStyle(theme.text)
+                .frame(idealWidth: nameWidth, maxWidth: nameWidth == nil ? nil : .infinity, alignment: .leading)
+            if !folder.isEmpty {
+                Text(folder).lineLimit(1).font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
+            }
+            if nameWidth == nil { Spacer(minLength: 0) }
+            if showsCounts, let counts = file.counts {
+                Text("+\(counts.additions)").foregroundStyle(theme.addedText).fixedSize()
+                Text("−\(counts.deletions)").foregroundStyle(theme.removedText).fixedSize()
+            }
+        }
     }
 
     /// One letter for the file's state in the scope shown.
@@ -130,6 +143,14 @@ enum ReviewFileListLayout {
     /// name its files.
     static func shown(_ chosen: Double, in available: Double) -> Double {
         min(clamped(chosen), max(minimumWidth, available - diffWidth))
+    }
+
+    /// The width to save while the divider is dragged by `translation`, for the one chosen when the drag began. The
+    /// drag goes from the width shown, and keeps the chosen one while it changes nothing shown.
+    static func dragged(_ chosen: Double, by translation: Double, in available: Double) -> Double {
+        let start = shown(chosen, in: available)
+        let width = shown(start + translation, in: available)
+        return width == start ? chosen : width
     }
 }
 

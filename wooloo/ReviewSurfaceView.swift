@@ -1000,7 +1000,7 @@ struct ReviewSurfaceView: View {
                     if showsList {
                         ReviewFileList(session: session, onOpenFile: onOpenFile, undoIsFocused: isFocused)
                             .frame(width: ReviewFileListLayout.shown(listWidth, in: geometry.size.width))
-                        listDivider
+                        listDivider(in: geometry.size.width)
                     }
                     // The strip floats over the top of the diff, so a message never moves the line being read (#417 N16).
                     content.overlay(alignment: .top) { messageStrip }
@@ -1047,16 +1047,17 @@ struct ReviewSurfaceView: View {
     }
 
     /// The line between the list and the diff, which drags to resize the list (#417 N9).
-    private var listDivider: some View {
+    private func listDivider(in available: Double) -> some View {
         Rectangle().fill(theme.muted.opacity(0.35)).frame(width: 1)
             .overlay {
                 Color.clear.frame(width: 7).contentShape(Rectangle())
                     .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { value in
-                            let start = dragStartWidth ?? ReviewFileListLayout.clamped(listWidth)
-                            dragStartWidth = start
-                            listWidth = ReviewFileListLayout.clamped(start + value.translation.width)
+                            let chosen = dragStartWidth ?? listWidth
+                            dragStartWidth = chosen
+                            let width = ReviewFileListLayout.dragged(chosen, by: value.translation.width, in: available)
+                            if width != listWidth { listWidth = width }
                         }
                         .onEnded { _ in dragStartWidth = nil })
             }
@@ -1105,7 +1106,7 @@ struct ReviewSurfaceView: View {
     /// How far the toolbar has had to give up to fit (#583): each step drops or shortens what matters least, so that
     /// nothing is cut by the edge.
     private enum HeaderFit: Int, CaseIterable, Comparable {
-        case full, shortPosition, noPosition, shortCounts, menus, narrow
+        case full, shortName, shortPosition, noPosition, shortCounts, menus, narrow
         static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
     }
 
@@ -1128,7 +1129,7 @@ struct ReviewSurfaceView: View {
                     }
                 }
             } label: {
-                Label(Self.shortened(name, to: fit < .narrow ? 28 : 14), systemImage: "arrow.triangle.branch")
+                Label(fit == .full ? name : Self.shortened(name, to: fit < .narrow ? 28 : 14), systemImage: "arrow.triangle.branch")
             }
             .menuStyle(.borderlessButton).fixedSize()
             .disabled(worktrees.count < 2)
@@ -1143,7 +1144,7 @@ struct ReviewSurfaceView: View {
             if fit < .menus { scope.pickerStyle(.segmented) } else { scope.pickerStyle(.menu) }
             Spacer(minLength: 0)
             if fit < .noPosition, let position = session.position {
-                Text(fit == .full ? position.text : position.shortText).fixedSize()
+                Text(fit < .shortPosition ? position.text : position.shortText).fixedSize()
                     .monospacedDigit().foregroundStyle(theme.subtext).help(position.text)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(position.accessibilityText)

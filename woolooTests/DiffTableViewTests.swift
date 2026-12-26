@@ -79,55 +79,131 @@ final class DiffTableViewTests: XCTestCase {
         XCTAssertEqual(shown("a/same.swift", among: ["same.swift"], 10), "same.swift", "the same name may read the same")
     }
 
-    /// The diff at 1000×700 with both sidebars open is about 300 points wide.
-    /// The diff at the 850 pt window with both sidebars is 237 pt wide.
-    func testAt237PointsTheNameWinsOverTheCountsAndTheButtons() throws {
-        let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
-        let paths = ["wooloo/ReviewNoteModel.swift", "wooloo/ReviewNoteMarks.swift"]
+    /// A header as Review shows it, with its viewed mark, buttons and counts, laid out.
+    private func reviewHeader(_ path: String, names: Set<String>, width: Double, typography: WoolooTypography = WoolooTypography(),
+                              counts: Int = 1, onPress: @escaping (DiffAction) -> Void = { _ in }) throws -> DiffFileHeaderView {
+        let palette = DiffPalette(theme: try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID)))
+        let lines = [String](repeating: "-x\n", count: counts).joined() + [String](repeating: "+y\n", count: counts).joined()
+        let text = "diff --git a/\(path) b/\(path)\n--- a/\(path)\n+++ b/\(path)\n@@ -1,\(counts) +1,\(counts) @@\n" + lines
+        let file = try XCTUnwrap(ParsedDiff(text).files.first)
+        let header = DiffFileHeaderView(frame: NSRect(x: 0, y: 0, width: width, height: 28))
+        header.configure(file: file, path: path, showsStatus: true, collapsed: false, typography: typography,
+                         palette: palette, decoration: DiffFileDecoration(canMarkViewed: true), names: names)
+        header.configureActions([.init(action: .stage, enabled: true, reason: nil, subject: "f"),
+                                 .init(action: .discard, enabled: true, reason: nil, subject: "f")],
+                                font: .systemFont(ofSize: typography.secondary), palette: palette, onPress: onPress)
+        header.onToggleViewed = {}
+        header.layoutSubtreeIfNeeded()
+        return header
+    }
+
+    /// The diff is 237 pt wide at the 850 pt window with both sidebars, and about 200 with them dragged as wide as they go.
+    func testAtEverySupportedWidthTwoFilesReadDifferentlyAndHoveringCutsNoName() throws {
+        let paths = ["wooloo/ReviewNoteModel.swift", "wooloo/ReviewNoteMarks.swift", "wooloo/ReviewNoteTray.swift"]
         let names = Set(paths.map { ($0 as NSString).lastPathComponent })
-        for width in [237.0, 300, 700] {
-            var shown: [Bool: [String]] = [:]
-            for path in paths {
-                let file = try XCTUnwrap(ParsedDiff("diff --git a/\(path) b/\(path)\n--- a/\(path)\n+++ b/\(path)\n@@ -1 +1 @@\n-x\n+y\n").files.first)
-                let header = DiffFileHeaderView(frame: NSRect(x: 0, y: 0, width: width, height: 28))
-                // As in Review, with the viewed mark, which takes its room.
-                header.configure(file: file, path: path, showsStatus: true, collapsed: false, typography: WoolooTypography(),
-                                 palette: DiffPalette(theme: theme), decoration: DiffFileDecoration(canMarkViewed: true), names: names)
-                var pressed: [DiffAction] = []
-                header.configureActions([.init(action: .stage, enabled: true, reason: nil, subject: "f"),
-                                         .init(action: .discard, enabled: true, reason: nil, subject: "f")],
-                                        font: .systemFont(ofSize: 11), palette: DiffPalette(theme: theme)) { pressed.append($0) }
-                header.onToggleViewed = {}
-                let bar = try XCTUnwrap(header.subviews.compactMap { $0 as? DiffActionBar }.first)
+        for (width, base) in [(200.0, 13.0), (230, 13), (237, 13), (300, 13), (700, 13), (237, 17), (300, 17), (900, 17)] {
+            for counts in [1, 120] {
+                let place = "\(width) pt, text \(base), counts \(counts)"
+                let headers = try paths.map {
+                    try reviewHeader($0, names: names, width: width, typography: WoolooTypography(base: base), counts: counts)
+                }
+                var shown: [Bool: [String]] = [:]
                 for active in [false, true] {
-                    header.isActive = active
-                    header.layoutSubtreeIfNeeded()
-                    shown[active, default: []].append(header.shownPath)
-                    XCTAssertEqual(header.frame.height, 28)
+                    shown[active] = headers.map { header in
+                        header.isActive = active
+                        header.layoutSubtreeIfNeeded()
+                        return header.shownPath
+                    }
+                    XCTAssertEqual(Set(shown[active]!).count, paths.count, "\(place), active \(active): \(shown)")
                 }
-                XCTAssertEqual(bar.isCompact, width < 700, "\(width) \(shown)")
-                XCTAssertEqual(bar.subviews.filter { !$0.isHidden }.count, bar.isCompact ? 1 : 2, "\(width)")
-                if bar.isCompact {
-                    let menu = bar.actionsMenu()
-                    XCTAssertEqual(menu.items.map(\.title), ["Stage", "Discard"])
-                    XCTAssertEqual(menu.items.map { $0.accessibilityLabel() }, ["Stage f", "Discard f"])
-                    XCTAssertEqual(menu.items[1].attributedTitle?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor,
-                                   DiffPalette(theme: theme).removedText)
-                    menu.performActionForItem(at: 1)
-                    XCTAssertEqual(pressed, [.discard])
+                // Hovering cuts no name anew: at most a path gives way to the whole name. Where the counts are already
+                // gone the "…" can only take its room from the name.
+                for (rest, hovered) in zip(shown[false]!, shown[true]!) where width > (base == 13 ? 200 : 237) {
+                    XCTAssertTrue(rest == hovered || rest.hasSuffix("/" + hovered), "\(place): \(rest) -> \(hovered)")
                 }
+                if width >= 700 { XCTAssertEqual(shown[false], shown[true], "\(place): nothing to cut") }
             }
-            for active in [false, true] {
-                XCTAssertNotEqual(shown[active]?[0], shown[active]?[1], "\(width) active \(active): \(shown)")
-            }
-            // Hovering cuts no name anew: at most a path gives way to the whole name.
-            for (rest, hovered) in zip(shown[false] ?? [], shown[true] ?? []) {
-                XCTAssertTrue(rest == hovered || rest.hasSuffix("/" + hovered), "\(width): \(rest) -> \(hovered)")
-            }
-            if width == 700 { XCTAssertEqual(shown[false], shown[true], "nothing to cut, so hovering changes no name") }
         }
     }
 
+    func testAHeadersButtonsBecomeAMenuBeforeItsCountsGo() throws {
+        let path = "wooloo/ReviewNoteModel.swift"
+        let names: Set<String> = ["ReviewNoteModel.swift", "ReviewNoteMarks.swift"]
+        func bar(_ header: DiffFileHeaderView) throws -> DiffActionBar {
+            try XCTUnwrap(header.subviews.compactMap { $0 as? DiffActionBar }.first)
+        }
+        let wide = try reviewHeader(path, names: names, width: 700)
+        XCTAssertFalse(try bar(wide).isCompact)
+        XCTAssertEqual(try bar(wide).subviews.filter { !$0.isHidden }.count, 2)
+        var pressed: [DiffAction] = []
+        let narrow = try reviewHeader(path, names: names, width: 300) { pressed.append($0) }
+        let compact = try bar(narrow)
+        XCTAssertTrue(compact.isCompact)
+        XCTAssertTrue(narrow.showsCounts, "the counts stay while the name has its room")
+        XCTAssertEqual(compact.subviews.filter { !$0.isHidden }.count, 1)
+        let menu = compact.actionsMenu()
+        XCTAssertEqual(menu.items.map(\.title), ["Stage", "Discard"])
+        XCTAssertEqual(menu.items.map { $0.accessibilityLabel() }, ["Stage f", "Discard f"])
+        // In the readable colors, but for the highlighted one, which has the system's.
+        let palette = DiffPalette(theme: try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID)))
+        func colors() -> [NSColor?] {
+            menu.items.map { $0.attributedTitle?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor }
+        }
+        XCTAssertEqual(colors(), [palette.hunkText, palette.removedText])
+        menu.delegate?.menu?(menu, willHighlight: menu.items[1])
+        XCTAssertEqual(colors(), [palette.hunkText, nil])
+        menu.delegate?.menu?(menu, willHighlight: nil)
+        XCTAssertEqual(colors(), [palette.hunkText, palette.removedText])
+        menu.performActionForItem(at: 1)
+        XCTAssertEqual(pressed, [.discard])
+        // Room again: the buttons are back.
+        narrow.setFrameSize(NSSize(width: 700, height: 28))
+        narrow.layoutSubtreeIfNeeded()
+        XCTAssertFalse(compact.isCompact)
+    }
+
+    /// Comparing the names of a large review is slow, so a pointer that goes in and out does not do it again.
+    func testHoveringAHeaderAgainCutsItsNameOnce() throws {
+        let names = Set((0..<200).map { "ReviewNoteModelForTheSession\($0 + 1000)AndItsTargetsInTheWorktree.swift" })
+        let name = try XCTUnwrap(names.first)
+        let header = try reviewHeader("wooloo/" + name, names: names, width: 237)
+        func hover() {
+            for active in [true, false] {
+                header.isActive = active
+                header.layoutSubtreeIfNeeded()
+                _ = header.shownPath
+            }
+        }
+        hover()
+        let count = header.cutCount
+        XCTAssertGreaterThan(count, 0)
+        for _ in 0..<5 { hover() }
+        XCTAssertEqual(header.cutCount, count)
+    }
+
+    func testAHeaderAliveOffScreenLosesItsButtonsWithTheSelection() throws {
+        let lines = (0..<40).map { "@@ -\($0 * 20 + 1) +\($0 * 20 + 1) @@\n-x\($0)\n+y\($0)\n" }.joined()
+        var content = try content(patch(["line"]))
+        content.diff = ParsedDiff("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n" + lines)
+        content.items = DiffRows.build(content.diff, mode: .unified, inputs: DiffRowInputs())
+        let table = makeTable(content, width: 500)
+        table.actions = Actions()
+        table.table.reloadData()
+        table.layoutSubtreeIfNeeded()
+        let headers = table.items.indices.filter { table.items[$0].id.kind == .hunkHeader }
+        // A row made ahead of a scroll, as the table does, is alive and not in the visible rect.
+        let row = try XCTUnwrap(headers.first { table.table.rect(ofRow: $0).minY > table.contentView.bounds.maxY })
+        let view = try XCTUnwrap(table.table.view(atColumn: 0, row: row, makeIfNecessary: true) as? DiffHunkHeaderView)
+        XCTAssertTrue(table.table.view(atColumn: 0, row: row, makeIfNecessary: false) === view)
+        XCTAssertFalse(view.isActive)
+        guard case .line(let line) = table.items[row + 1].id.kind else { return XCTFail("a line follows its header") }
+        table.select(line)
+        XCTAssertTrue(view.isActive)
+        table.clearSelection()
+        XCTAssertFalse(view.isActive)
+    }
+
+    /// The diff at 1000×700 with both sidebars open is about 300 points wide.
     func testAt300PointsTwoFilesReadDifferentlyWithAndWithoutTheirButtons() throws {
         let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
         let paths = ["wooloo/ReviewNoteModelAndTargets.swift", "wooloo/ReviewNoteMarksAndTargets.swift"]
@@ -198,6 +274,21 @@ final class DiffTableViewTests: XCTestCase {
         XCTAssertEqual(ReviewFileListLayout.shown(240, in: 550), 230)
         XCTAssertEqual(ReviewFileListLayout.shown(240, in: 400), 160, "never under its minimum")
         XCTAssertEqual(ReviewFileListLayout.shown(520, in: 700), 380)
+    }
+
+    /// The divider goes from the width shown, not from a wider one chosen for another window.
+    func testDraggingTheListDividerStartsFromTheWidthShownAndSavesOnlyWhatChangesIt() {
+        // 520 chosen, 230 shown.
+        XCTAssertEqual(ReviewFileListLayout.dragged(520, by: -30, in: 550), 200)
+        XCTAssertEqual(ReviewFileListLayout.dragged(520, by: -100, in: 550), 160, "down to its minimum")
+        XCTAssertEqual(ReviewFileListLayout.dragged(520, by: 60, in: 550), 520, "it can't grow here, so the chosen width stays")
+        XCTAssertEqual(ReviewFileListLayout.dragged(520, by: 0, in: 550), 520, "back where it began")
+        // No room for more than the minimum.
+        XCTAssertEqual(ReviewFileListLayout.dragged(300, by: -50, in: 400), 300)
+        XCTAssertEqual(ReviewFileListLayout.dragged(300, by: 50, in: 400), 300)
+        // With room, as any divider.
+        XCTAssertEqual(ReviewFileListLayout.dragged(240, by: 60, in: 990), 300)
+        XCTAssertEqual(ReviewFileListLayout.dragged(240, by: 400, in: 990), 520)
     }
 
     /// #397: in an unwrapped diff wider than the viewport, the headers keep their counts and buttons in the
