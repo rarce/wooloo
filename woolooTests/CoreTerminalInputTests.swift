@@ -424,6 +424,85 @@ final class CoreTerminalInputTests: XCTestCase {
         XCTAssertEqual(text(modifyOtherKeys.encodeKey(bracket)), "\u{1b}[27;5;91~")
     }
 
+    /// #581: the keys Ghostty has no control byte for, to a program that asked for no keyboard protocol. From `@` on, as in
+    /// xterm; the others type themselves, as in xterm and Terminal. None of them may be an escape sequence.
+    func testControlWithASymbolSendsNoSequenceUntilTheProgramAsksForAProtocol() throws {
+        let legacy = try terminal(), kitty = try terminal("\u{1b}[>1u"), modifyOtherKeys = try terminal("\u{1b}[>4;2m")
+        let bytes: [(String, [UInt8])] = [
+            ("ctrl+shift+@", [0]), ("ctrl+@", [0]), ("ctrl+shift+-", [0x1f]), ("ctrl+shift+_", [0x1f]),
+            ("ctrl+shift+{", [0x1b]), ("ctrl+shift+[", [0x1b]), ("ctrl+shift+|", [0x1c]), ("ctrl+shift+}", [0x1d]),
+            ("ctrl+shift+~", [0x1e]), ("ctrl+i", [9]), ("ctrl+m", [13]),
+            ("ctrl+.", Array(".".utf8)), ("ctrl+,", Array(",".utf8)), ("ctrl+;", Array(";".utf8)), ("ctrl+=", Array("=".utf8)),
+            ("ctrl++", Array("+".utf8)), ("ctrl+'", Array("'".utf8)), ("ctrl+`", Array("`".utf8)),
+            ("ctrl+shift+>", Array(">".utf8)), ("ctrl+shift+\"", Array("\"".utf8)), ("ctrl+shift+!", Array("!".utf8)),
+            ("ctrl+ñ", Array("ñ".utf8)), ("ctrl+¿", Array("¿".utf8)),
+        ]
+        for (name, expected) in bytes {
+            XCTAssertEqual(legacy.encodeKey(name), Data(expected), name)
+            let option = "ctrl+alt+" + name.dropFirst("ctrl+".count)
+            XCTAssertEqual(legacy.encodeKey(option), Data([0x1b] + expected), option)
+            for name in [name, option] {
+                let report = text(kitty.encodeKey(name)) ?? ""
+                XCTAssertTrue(report.hasPrefix("\u{1b}[") && report.hasSuffix("u"), "\(name) under the kitty protocol: \(report.debugDescription)")
+            }
+            XCTAssertTrue(text(modifyOtherKeys.encodeKey(name))?.hasPrefix("\u{1b}[27;") == true, "\(name) with modifyOtherKeys")
+        }
+        XCTAssertEqual(text(kitty.encodeKey("ctrl+.")), "\u{1b}[46;5u")
+        XCTAssertEqual(text(legacy.encodeKey("ctrl+shift+c")), "\u{1b}[99;6u", "not ⌃C: Ghostty and kitty tell them apart")
+        XCTAssertEqual(text(legacy.encodeKey(".")), ".")
+        XCTAssertEqual(legacy.encodeKey("ctrl+c"), Data([3]))
+        XCTAssertEqual(legacy.encodeKey("ctrl+2"), Data([0]))
+    }
+
+    /// #581: a chord on an accent is what the layout makes of it, as in Terminal: ⌃´ is ESC on Latin American, where a US
+    /// keyboard has `[`. An accent without a control character, or one that is ASCII, keeps its name.
+    func testControlOnADeadKeyIsTheLayoutsControlCharacter() throws {
+        func name(_ id: String, _ keyCode: UInt16, _ flags: NSEvent.ModifierFlags = .control) throws -> String? {
+            let layout = try keyboardLayout(id)
+            return TerminalKeyInput.name(for: try event(keyCode, flags, in: layout), layout: { layout })
+        }
+        XCTAssertEqual(try name("LatinAmerican", 33), "ctrl+[")
+        XCTAssertEqual(try name("LatinAmerican", 33, [.control, .shift]), "ctrl+[")
+        XCTAssertEqual(try name("LatinAmerican", 33, [.control, .option]), "ctrl+alt+[")
+        XCTAssertEqual(try name("Portuguese", 30), "ctrl+]")
+        XCTAssertEqual(try name("German", 24), "ctrl+´", "the layout gives it no control character")
+        XCTAssertEqual(try name("Spanish-ISO", 33), "ctrl+`")
+        XCTAssertEqual(try name("German", 10), "ctrl+^")
+        XCTAssertEqual(try name("LatinAmerican", 41), "ctrl+ñ", "not dead")
+    }
+
+    /// #581: these keys are dead only with ⌃ or ⌃⌥ held, so nothing is sent for them, as for any dead key.
+    func testAKeyThatIsDeadOnlyUnderControlSendsNothing() throws {
+        let layout = try keyboardLayout("Canadian-CSA")
+        let keys: [(UInt16, NSEvent.ModifierFlags)] = [(39, .control), (50, .control), (24, [.control, .option]),
+                                                       (39, [.control, .option, .shift])]
+        for (keyCode, flags) in keys {
+            let shift = flags.contains(.shift) ? shiftKey : 0
+            XCTAssertFalse(TerminalKeyboardLayout.translate(keyCode, modifiers: shift, in: layout).isDead)
+            XCTAssertNil(TerminalKeyInput.name(for: try event(keyCode, flags, in: layout), layout: { layout }), "\(keyCode)")
+        }
+        XCTAssertEqual(TerminalKeyInput.name(for: try event(24, .control, in: layout), layout: { layout }), "ctrl+=")
+    }
+
+    /// The event AppKit makes of a key: its texts are what `layout` translates.
+    private func event(_ keyCode: UInt16, _ flags: NSEvent.ModifierFlags, in layout: Data) throws -> NSEvent {
+        let shift = flags.contains(.shift) ? shiftKey : 0
+        let held = shift | (flags.contains(.control) ? controlKey : 0) | (flags.contains(.option) ? optionKey : 0)
+        return try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+            characters: TerminalKeyboardLayout.translate(keyCode, modifiers: held, in: layout).text,
+            charactersIgnoringModifiers: TerminalKeyboardLayout.translate(keyCode, modifiers: shift, in: layout, deadKeys: false).text,
+            isARepeat: false, keyCode: keyCode))
+    }
+
+    /// `pane.send_input` carries no text, so ⌃- goes as the chord it stands for (#581).
+    func testTheJSONFallbackNamesTheChordsHerdrHasNoControlByteFor() {
+        XCTAssertEqual(["ctrl+-", "ctrl+shift+-", "ctrl+alt+-", "ctrl+alt+shift+-"].map(HerdrSocket.jsonKey),
+                       ["ctrl+_", "ctrl+_", "ctrl+alt+_", "ctrl+alt+_"])
+        XCTAssertEqual(["ctrl+shift+@", "ctrl+alt+shift+@"].map(HerdrSocket.jsonKey), ["ctrl+@", "ctrl+alt+@"])
+        XCTAssertEqual(["ctrl+c", "-", "alt+-", "up", "ctrl+["].map(HerdrSocket.jsonKey), ["ctrl+c", "-", "alt+-", "up", "ctrl+["])
+    }
+
     /// #574 on a Herdr connection, where the server encodes the key: ⌃- and ⌃⌥- carry "_" as their generated text, which
     /// has its encoder send ^_ to a program with no keyboard protocol. Everything else carries none. The bytes are what
     /// Herdr 0.9.5 was measured with; what it then writes to the program cannot be checked without a server.
@@ -437,7 +516,11 @@ final class CoreTerminalInputTests: XCTestCase {
         let underscore: [UInt8] = [1, 1, UInt8(ascii: "_")], none: [UInt8] = [0]
         XCTAssertEqual(sent("ctrl+-"), wire(UInt8(ascii: "-"), modifiers: 2, text: underscore))
         XCTAssertEqual(sent("ctrl+alt+-"), wire(UInt8(ascii: "-"), modifiers: 6, text: underscore))
-        XCTAssertEqual(sent("ctrl+shift+-"), wire(UInt8(ascii: "-"), modifiers: 3, text: none))
+        XCTAssertEqual(sent("ctrl+shift+-"), wire(UInt8(ascii: "-"), modifiers: 3, text: underscore), "Shift leaves -")
+        XCTAssertEqual(sent("ctrl+shift+@"), wire(UInt8(ascii: "@"), modifiers: 2, text: none), "⌃@ without its Shift")
+        XCTAssertEqual(sent("ctrl+alt+shift+@"), wire(UInt8(ascii: "@"), modifiers: 6, text: none))
+        XCTAssertEqual(sent("shift+@"), wire(UInt8(ascii: "@"), modifiers: 1, text: none))
+        XCTAssertEqual(sent("ctrl+."), wire(UInt8(ascii: "."), modifiers: 2, text: none))
         XCTAssertEqual(sent("alt+-"), wire(UInt8(ascii: "-"), modifiers: 4, text: none))
         XCTAssertEqual(sent("ctrl+_"), wire(UInt8(ascii: "_"), modifiers: 2, text: none))
         XCTAssertEqual(sent("ctrl+["), wire(UInt8(ascii: "["), modifiers: 2, text: none))

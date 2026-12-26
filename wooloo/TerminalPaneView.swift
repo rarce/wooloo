@@ -1187,12 +1187,20 @@ enum TerminalKeyInput {
             // dead keys and symbols). Only Control turns printable keys into
             // terminal chords; Option still modifies special keys above.
             guard modifiers.contains(.control),
-                  event.characters?.isEmpty == false || !isDead(event, in: layout()),
                   let characters = event.charactersIgnoringModifiers?.lowercased(),
                   characters.unicodeScalars.count == 1,
                   let scalar = characters.unicodeScalars.first,
                   !CharacterSet.controlCharacters.contains(scalar),
                   !(0xF700...0xF8FF).contains(scalar.value) else { return nil }
+            let typed = event.characters ?? ""
+            if typed.isEmpty, isDead(event, in: layout()) { return nil }
+            if !scalar.isASCII, let control = typed.utf8.first, typed.utf8.count == 1, control < 0x20,
+               isDead(event, in: layout()) {
+                // A chord on an accent is what the layout says it is, as in Terminal: ⌃´ on Latin American, where a US
+                // keyboard has `[`, is ESC (#581). An accent that is ASCII (` ' ^) keeps its name: programs bind those.
+                return (modifiers.contains(.option) ? "ctrl+alt+" : "ctrl+")
+                    + String(UnicodeScalar(control + 0x40)).lowercased()
+            }
             // AppKit's ignoring-modifiers text retains the layout's Shift-produced symbol
             // (e.g. ? or +). Do not replace it with a US key-code lookup or Option's glyph.
             key = characters
@@ -1206,10 +1214,12 @@ enum TerminalKeyInput {
 
     /// `characters` is empty for a dead key, whose chord stays AppKit's, and also where the layout has no control
     /// character for a key: ⌃- on Latin American, which the program must get (#574). Only the layout tells them apart.
+    /// Some keys are dead only with ⌃ or ⌃⌥ held, on Canadian CSA for example (#581).
     private static func isDead(_ event: NSEvent, in layout: Data?) -> Bool {
         guard let layout else { return false }
         let shift = event.modifierFlags.contains(.shift) ? shiftKey : 0
-        return TerminalKeyboardLayout.translate(event.keyCode, modifiers: shift, in: layout).isDead
+        let held = shift | controlKey | (event.modifierFlags.contains(.option) ? optionKey : 0)
+        return [shift, held].contains { TerminalKeyboardLayout.translate(event.keyCode, modifiers: $0, in: layout).isDead }
     }
 }
 

@@ -311,7 +311,11 @@ private struct HerdrKeyChord: Hashable {
         }
         var candidates = [Self(key: base, modifiers: modifiers)]
         // macOS keeps Shift in charactersIgnoringModifiers, so "?" is both: a "?" binding must match it.
-        if flags.contains(.shift), let shifted = event.characters?.lowercased(), let symbol = shifted.first,
+        // Under Control the event's text can be a control code (^_ for ⌃⇧-, ^C for ⌃⇧C) or empty, by the layout: neither
+        // names the key, so the symbol is the one above (#581).
+        let text = event.characters?.lowercased() ?? ""
+        let shifted = text.unicodeScalars.allSatisfy(CharacterSet.controlCharacters.contains) ? base : text
+        if flags.contains(.shift), let symbol = shifted.first,
            shifted.count == 1, !symbol.isLetter,
            shifted != base || symbol.isPunctuation || symbol.isSymbol {
             candidates.append(Self(key: shifted, modifiers: modifiers & ~4))

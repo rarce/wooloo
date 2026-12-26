@@ -107,6 +107,20 @@ final class HerdrShortcutsTests: XCTestCase {
         XCTAssertEqual(record(prefixKey, key("\u{1b}", code: 53)), .cancelled)
     }
 
+    /// #581: under Control macOS gives a control code, or nothing, as the text of these keys, and the recorder took it for
+    /// the key. What it records must match the same press.
+    func testRecordingControlShiftWhoseTextIsAControlCode() {
+        let events = [(key("\u{1f}", ignoringModifiers: "_", [.control, .shift]), "ctrl+_"),
+                      (key("", ignoringModifiers: "_", [.control, .shift]), "ctrl+_"),
+                      (key("\u{1b}", ignoringModifiers: "{", code: 33, [.control, .shift]), "ctrl+{"),
+                      (key("\u{3}", ignoringModifiers: "C", [.control, .shift]), "ctrl+shift+c")]
+        for (event, binding) in events {
+            XCTAssertEqual(record(event), .recorded(binding))
+            let map = HerdrShortcutMap(document: HerdrConfigDocument(text: "[keys]\nzoom = \"\(binding)\"\n"))
+            XCTAssertEqual(action(map.match(event, prefixPending: false)), "zoom", binding)
+        }
+    }
+
     func testRecordingRefusesKeysThatCannotBeBound() {
         let refused = HerdrShortcutRecording.Step.refused("That key can’t be bound.")
         let keys: [(String, UInt16, String)] = [("\u{F728}", 117, "Forward delete"), ("\u{F729}", 115, "Home"),

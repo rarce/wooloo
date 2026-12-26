@@ -1243,18 +1243,37 @@ public final class VTTerminal {
             }
             guard result == GHOSTTY_SUCCESS else { return nil }
             let encoded = Data(output.prefix(written))
-            if let bytes = Self.legacyControlBytes[encoded], keyboardFlags == 0 { return bytes }
+            // modifyOtherKeys has a form of its own (`CSI 27;…~`), so only `CSI u` is looked at.
+            if let text, encoded.starts(with: [0x1b, UInt8(ascii: "[")]), encoded.last == UInt8(ascii: "u"),
+               let bytes = Self.legacyControl(text, mods: mods), keyboardFlags == 0 { return bytes }
             return encoded
         }
     }
 
-    /// Ghostty has no control byte for ⌃- and ⌃[ and reports them as `CSI u` even to a program that asked for no
-    /// keyboard protocol. Other terminals send it ^_ and ESC, with ESC before them for Option (#574). Under the kitty
-    /// protocol the same `CSI u` is the right answer, and modifyOtherKeys has a form of its own.
-    private static let legacyControlBytes: [Data: Data] = [
-        Data("\u{1b}[45;5u".utf8): Data([0x1f]), Data("\u{1b}[45;7u".utf8): Data([0x1b, 0x1f]),
-        Data("\u{1b}[91;5u".utf8): Data([0x1b]), Data("\u{1b}[91;7u".utf8): Data([0x1b, 0x1b]),
-    ]
+    /// What Control and a key that types `text` send to a program that asked for no keyboard protocol, for the keys that
+    /// Ghostty has no control byte for: it reports them as `CSI u` there too, which a shell shows as junk (#574, #581).
+    /// Under the kitty protocol the same `CSI u` is the right answer.
+    ///
+    /// Characters from `@` on lose their high bits, as in xterm: `⌃@` is NUL, `⌃[` and `⌃{` are ESC, ⌃I is Tab. `⌃-` is
+    /// ^_, as in Terminal. Every other key (`.` `,` `;` `=` `'` `ñ`…) types itself, as in xterm and Terminal, and as
+    /// Ghostty itself does for ⌃1. Option puts ESC before it.
+    ///
+    /// Nil for ⌃⇧ and a letter: Ghostty and kitty tell it from ⌃ and the letter on purpose.
+    private static func legacyControl(_ text: String, mods: GhosttyMods) -> Data? {
+        let shift: GhosttyMods = 1 << 0, control: GhosttyMods = 1 << 1, option: GhosttyMods = 1 << 2, command: GhosttyMods = 1 << 3
+        guard mods & control != 0, mods & command == 0,
+              text.unicodeScalars.count == 1, let scalar = text.unicodeScalars.first else { return nil }
+        let bytes: Data
+        switch scalar {
+        case "a"..."z", "A"..."Z":
+            guard mods & shift == 0 else { return nil }
+            bytes = Data([UInt8(scalar.value & 0x1f)])
+        case "@", "["..."_", "{"..."~": bytes = Data([UInt8(scalar.value & 0x1f)])
+        case "-": bytes = Data([0x1f])
+        default: bytes = Data(text.utf8)
+        }
+        return mods & option == 0 ? bytes : Data([0x1b]) + bytes
+    }
 
     /// The kitty keyboard protocol flags the program set, 0 without the protocol.
     private var keyboardFlags: UInt8 {
