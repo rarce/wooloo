@@ -79,14 +79,12 @@ final class CrewWorktreeBaseTests: XCTestCase {
         let repo = sandbox.path("repo")
         let git: CrewWorktreeBase.Git = { arguments in
             let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            process.arguments = ["git", "-C", repo] + arguments
+            process.executableURL = URL(fileURLWithPath: WorkspaceGitSandbox.git)
+            process.arguments = ["-C", repo] + arguments
             let output = Pipe()
             process.standardOutput = output
             process.standardError = Pipe()
-            try process.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
+            let data = try process.runAndWait()
             guard process.terminationStatus == 0 else { throw WorkspaceFileError.message("git \(arguments) failed") }
             let text = String(decoding: data, as: UTF8.self)
             return text.hasSuffix("\n") ? String(text.dropLast()) : text

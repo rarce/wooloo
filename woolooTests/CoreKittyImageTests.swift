@@ -1544,7 +1544,8 @@ final class CoreKittyImageTests: XCTestCase {
 
     /// Typing in the visible pane while a hidden terminal's watcher takes in screenshots: the latency
     /// of the visible pane's surface after each key, for the runs that tell the transport, the scanner
-    /// and the decoding apart (3 runs each).
+    /// and the decoding apart. One run each, 3 with `WOOLOO_TYPINGBENCH=1` (TEST_RUNNER_ prefix under xcodebuild): nothing
+    /// judges the times, so more runs only make them easier to compare.
     @MainActor
     func testTypingLatencyWhileAHiddenWatcherDecodes() async throws {
         enum Load: String, CaseIterable { case none, current, noScan = "discard-in-handler", scanOnly = "scan-no-apply", decodeOnly = "decode-only" }
@@ -1586,9 +1587,10 @@ final class CoreKittyImageTests: XCTestCase {
             await rig.stop()
             return latencies.sorted()
         }
+        let runs = ProcessInfo.processInfo.environment["WOOLOO_TYPINGBENCH"] == "1" ? 3 : 1
         for load in Load.allCases {
             var lines: [String] = []
-            for _ in 0..<3 {
+            for _ in 0..<runs {
                 let l = try await run(load)
                 lines.append(String(format: "median %.1f p95 %.1f worst %.1f", l[l.count / 2], l[Int(Double(l.count) * 0.95)], l.last ?? 0))
             }
