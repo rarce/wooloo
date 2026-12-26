@@ -82,6 +82,18 @@ def times(logs):
     return {name: sum(values) / len(values) for name, values in seen.items()}
 
 
+def current(mean, sources):
+    """The times under the names of now: a test that moved to another class keeps its time, and one that is gone has none."""
+    methods = declared(sources)
+    found = {}
+    for name, seconds in mean.items():
+        owner, method = name.split("/")
+        now = [owner] if method in methods.get(owner, ()) else [other for other in methods if method in methods[other]]
+        if len(now) == 1:
+            found[f"{now[0]}/{method}"] = seconds
+    return found
+
+
 def choose(mean, cut, share):
     """The slow tests, and whole classes for the strict job that hold about `share` of the time left."""
     slow = {name: seconds for name, seconds in mean.items() if seconds >= cut}
@@ -137,7 +149,7 @@ def main(argv=None):
     update = commands.add_parser("update", help="rewrite the list from the logs of full runs")
     update.add_argument("logs", type=Path, nargs="+")
     update.add_argument("--cut", type=float, required=True, help="seconds from which a test is slow")
-    update.add_argument("--share", type=float, default=0.15, help="part of the time given to the strict job")
+    update.add_argument("--share", type=float, default=0.5, help="part of the time given to the strict job, whose build takes about as long")
     args = parser.parse_args(argv)
     try:
         if args.command == "arguments":
@@ -150,7 +162,8 @@ def main(argv=None):
                 # One annotation each on the run's page; GitHub ends one at a newline.
                 print("::error::" + line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
             return 0
-        mean = times(path.read_text(encoding="utf-8", errors="replace") for path in args.logs)
+        mean = current(times(path.read_text(encoding="utf-8", errors="replace") for path in args.logs),
+                       [path.read_text(encoding="utf-8") for path in (ROOT / TARGET).glob("**/*.swift")])
         if not mean:
             raise ValueError("the logs have no test results")
         strict, slow = choose(mean, args.cut, args.share)

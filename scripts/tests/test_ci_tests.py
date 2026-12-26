@@ -74,6 +74,13 @@ class ListTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 tests.parse(text)
 
+    def test_the_time_of_a_test_that_moved_goes_to_its_class_of_now(self):
+        sources = ["class A: XCTestCase { func testStays() {} }", "class B: XCTestCase { func testMoved() {}\nfunc testTwice() {} }",
+                   "class C: XCTestCase { func testTwice() {} }"]
+        mean = {"A/testStays": 1, "A/testMoved": 2, "A/testTwice": 3, "A/testGone": 4, "C/testTwice": 5}
+        self.assertEqual(tests.current(mean, sources), {"A/testStays": 1, "B/testMoved": 2, "C/testTwice": 5},
+                         "one that two classes have now is not guessed")
+
     def test_the_list_is_written_from_the_mean_of_the_logs(self):
         log = "\n".join([
             "2026-12-22T00:22:32Z Test case 'A.testSlow()' passed on 'My Mac - wooloo (1)' ({} seconds)",
