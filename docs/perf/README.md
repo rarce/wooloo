@@ -54,7 +54,7 @@ Find with the hottest query (`e`, about 230,000 matches) over a full 10 MB scrol
 | 200 lines/s, 200×60 | 5.0–7.9 ms | 1.5–3.2 ms | 5.8–10.0 ms | 0.14–0.36 ms |
 | 2,000 lines/s, 200×60 | 20.9–33.0 ms | 1.6–3.4 ms | 46.3–59.6 ms | 0.20–0.48 ms |
 
-Before, libghostty's search was fed under the presentation's lock, at most about once a second while output did not stop: over 80 % of a feed was checking every match found before, in one call. Now wooloo copies and searches a bounded number of rows a step (`VTSearch.swift`), and each frame is searched. In CPU time, which other processes do not move, the longest step was about 2 ms at 80×24 and 200×60 with every cell a match, and 2.6 to 3.4 ms at 400×100. From a key to its surface (`testTypingLatencyWithFindOpenOverAFullHistory`), the worst of 60 went from 19–43 ms with Find open to 6.2–8.8 ms; with it closed it is 6.2–6.5 ms.
+Before, libghostty's search was fed under the presentation's lock, at most about once a second while output did not stop: over 80 % of a feed was checking every match found before, in one call. Now wooloo copies and searches a bounded number of rows a step (`VTSearch.swift`), and each frame is searched. In CPU time, which other processes do not move, the longest step was about 2 ms at 80×24 and 200×60 with every cell a match, and 2.6 to 3.4 ms at 400×100. The worst found is a 400×100 screen with a combining character in every cell: 5.3 ms a frame (6.9 at most) and 9.6 ms to select a match. From a key to its surface (`testTypingLatencyWithFindOpenOverAFullHistory`), the worst of 60 went from 19–43 ms with Find open to 6.2–8.8 ms; with it closed it is 6.2–6.5 ms.
 
 ## Core E2E protocol (Phase 0)
 
