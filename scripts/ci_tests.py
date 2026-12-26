@@ -19,8 +19,8 @@ TARGET = "woolooTests"
 # Compared locally only, since their rendering depends on the macOS version and fonts.
 SNAPSHOTS = ("ViewSnapshotTests", "TerminalRenderingTests/testSnapshotsMatch")
 RESULT = re.compile(r"Test [Cc]ase '(\w+)\.(\w+)\(\)' (?:passed|failed)(?: on '[^']*')? \(([\d.]+) seconds\)")
-CLASS = re.compile(r"\b(?:class|extension)\s+(\w+)")
-METHOD = re.compile(r"\bfunc\s+(test\w*)\s*\(")
+# A class or extension at the start of its line, not one inside another; or a test, which is of the one before it.
+DECLARATION = re.compile(r"^(?:@?\w+(?:\(\w+\))?\s+)*?(?:class|extension)\s+(\w+)|\bfunc\s+(test\w*)\s*\(", re.M)
 
 
 def parse(text):
@@ -54,13 +54,21 @@ def arguments(job, strict, slow):
     return skip + [f"-skip-testing:{TARGET}/{name}" for name in strict]
 
 
-def missing(strict, slow, sources):
-    """Listed names that no test source declares any more."""
+def declared(sources):
+    """The tests that each class of the sources declares."""
     methods = defaultdict(set)
     for text in sources:
-        found = set(METHOD.findall(text))
-        for name in CLASS.findall(text):
-            methods[name] |= found
+        owner = None
+        for name, method in DECLARATION.findall(text):
+            if name:
+                owner = name
+            methods[owner] |= {method} - {""}
+    return methods
+
+
+def missing(strict, slow, sources):
+    """Listed names that no test source declares any more."""
+    methods = declared(sources)
     return [name for name in strict if name not in methods] + [
         name for name in slow if name.split("/")[1] not in methods.get(name.split("/")[0], ())]
 

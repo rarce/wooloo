@@ -61,6 +61,12 @@ class ListTests(unittest.TestCase):
         self.assertEqual(tests.missing(["A", "Gone"], ["A/testOne", "A/testTwo", "A/testThree", "B/testOne"], sources),
                          ["Gone", "A/testThree", "B/testOne"])
 
+    def test_a_test_that_moved_to_another_class_of_its_file_is_reported(self):
+        source = "\n".join(["@MainActor", "final class A: Base {", "    final class Inner {}", "    func testOne() {}", "}",
+                            "@MainActor final class B: Base {", "    @MainActor func testTwo() {}", "}"])
+        self.assertEqual(tests.missing(["A", "B"], ["A/testOne", "B/testTwo", "A/testTwo"], [source]), ["A/testTwo"],
+                         "xcodebuild would skip nothing for that name, and the slow test would run")
+
     def test_a_line_it_does_not_understand_or_no_strict_class_is_an_error(self):
         self.assertEqual(tests.parse("# note\nstrict A\n\nslow B/testX 2.0 # why\n"), (["A"], ["B/testX"]))
         for text in ("", "slow B/testX 2", "strict A\nslow B 2", "strict A\nslow B/testX", "strict A B",
