@@ -33,7 +33,7 @@ struct HostDetailView: View {
             if let error = model.error, model.reading != nil {
                 Text("Not updating: \(error)")
                     .font(.system(size: typography.caption))
-                    .foregroundStyle(theme.warning)
+                    .foregroundStyle(theme.warningText)
                     .lineLimit(2)
             }
         }
@@ -128,7 +128,7 @@ struct HostDetailView: View {
         } else if let error = model.error {
             Text(error)
                 .font(.system(size: typography.secondary))
-                .foregroundStyle(theme.warning)
+                .foregroundStyle(theme.warningText)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
             HStack(spacing: 6) {

@@ -718,8 +718,8 @@ struct CrewSpaceView: View {
         for (index, line) in lines.enumerated() {
             var piece = AttributedString(line.text + (index < lines.count - 1 ? "\n" : ""))
             switch line.kind {
-            case .added: piece.foregroundColor = theme.diffAdded
-            case .removed: piece.foregroundColor = theme.diffRemoved
+            case .added: piece.foregroundColor = theme.addedText
+            case .removed: piece.foregroundColor = theme.removedText
             case .unchanged: break
             }
             result += piece

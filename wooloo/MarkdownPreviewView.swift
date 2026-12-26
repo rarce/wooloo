@@ -398,7 +398,7 @@ private struct MermaidBlock: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Label("Mermaid diagram could not be rendered: \(error)", systemImage: "exclamationmark.triangle")
                         .font(.system(size: typography.body))
-                        .foregroundStyle(theme.warning)
+                        .foregroundStyle(theme.warningText)
                     Text(source)
                         .font(.system(size: typography.code, design: .monospaced))
                         .textSelection(.enabled)

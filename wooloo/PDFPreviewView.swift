@@ -295,7 +295,7 @@ struct PDFPreviewView: View {
                         .frame(width: 240)
                         .onSubmit(unlock)
                     Button("Unlock", action: unlock).disabled(password.isEmpty)
-                    if let error = model.error { Text(error).foregroundStyle(theme.warning) }
+                    if let error = model.error { Text(error).foregroundStyle(theme.warningText) }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {

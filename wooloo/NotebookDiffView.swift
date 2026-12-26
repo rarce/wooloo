@@ -139,7 +139,7 @@ struct NotebookDiffView<Fallback: View>: View {
             }
         }
         .background(RoundedRectangle(cornerRadius: 6).fill(theme.contentBackground))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(color(cell.status).opacity(0.5)))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(outline(cell.status).opacity(0.5)))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(status(cell)) \(position(cell))")
     }
@@ -188,17 +188,26 @@ struct NotebookDiffView<Fallback: View>: View {
 
     private func color(_ status: NotebookDiff.Status) -> Color {
         switch status {
-        case .added: theme.diffAdded
-        case .removed: theme.diffRemoved
+        case .added: theme.addedText
+        case .removed: theme.removedText
         case .modified: theme.accent
         case .unchanged: .secondary
         }
     }
 
-    private func color(_ kind: NotebookDiff.Line.Kind) -> Color {
-        switch kind {
+    /// The card's outline is a mark: the palette's own colors.
+    private func outline(_ status: NotebookDiff.Status) -> Color {
+        switch status {
         case .added: theme.diffAdded
         case .removed: theme.diffRemoved
+        case .modified, .unchanged: color(status)
+        }
+    }
+
+    private func color(_ kind: NotebookDiff.Line.Kind) -> Color {
+        switch kind {
+        case .added: theme.addedText
+        case .removed: theme.removedText
         case .context: .secondary
         }
     }

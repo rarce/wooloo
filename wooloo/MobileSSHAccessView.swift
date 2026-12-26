@@ -83,7 +83,7 @@ struct MobileSSHAccessView: View {
                         .foregroundStyle(theme.subtext)
                     if connection.usesProxy {
                         Label("This Mac uses an SSH proxy or jump host. The phone does not inherit that route; enter an address it can reach directly or use a VPN.", systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(theme.warning)
+                            .foregroundStyle(theme.warningText)
                     }
                     HStack {
                         TextField("Hostname reachable from the phone", text: $hostname,
@@ -100,14 +100,14 @@ struct MobileSSHAccessView: View {
                                                    connection: connection, transport: .ssh, port: number)
                     } else {
                         Text("Enter a hostname (IPv6 in brackets) and a port from 1 to 65535 to show the QR.")
-                            .foregroundStyle(theme.warning)
+                            .foregroundStyle(theme.warningText)
                     }
                 } else if let tunnelHostname {
                     RemoteAccessConnectionView(hostname: tunnelHostname, connection: connection)
                     if tunnelIsUnpublished {
                         Label("wooloo can't confirm yet that Cloudflare has published this address. If the phone can't connect, wait a minute and try again.",
                               systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(theme.warning)
+                            .foregroundStyle(theme.warningText)
                     }
                 } else {
                     Text("Start the local tunnel to show this Mac's connection QR. You can authorize the phone's public key first.")
@@ -115,11 +115,11 @@ struct MobileSSHAccessView: View {
                 }
                 if connection.fingerprints.isEmpty {
                     Text("The server's public host keys could not be read. Verify the host fingerprint on the phone when connecting.")
-                        .foregroundStyle(theme.warning)
+                        .foregroundStyle(theme.warningText)
                 }
             }
             if let loadError {
-                Label(loadError, systemImage: "xmark.octagon.fill").foregroundStyle(theme.error).textSelection(.enabled)
+                Label(loadError, systemImage: "xmark.octagon.fill").foregroundStyle(theme.errorText).textSelection(.enabled)
             }
             if connection == nil && !loading {
                 Button("Retry") { Task { await load() } }
@@ -144,7 +144,7 @@ struct MobileSSHAccessView: View {
                 case .success(let key):
                     Text(key.fingerprint).font(.system(size: typography.body, design: .monospaced)).textSelection(.enabled)
                 case .failure(let error):
-                    Label(error.localizedDescription, systemImage: "xmark.octagon.fill").foregroundStyle(theme.error)
+                    Label(error.localizedDescription, systemImage: "xmark.octagon.fill").foregroundStyle(theme.errorText)
                 }
             }
             HStack {
@@ -155,9 +155,9 @@ struct MobileSSHAccessView: View {
                 if authorizing { ProgressView().controlSize(.small) }
             }
             if let error {
-                Label(error, systemImage: "xmark.octagon.fill").foregroundStyle(theme.error).textSelection(.enabled)
+                Label(error, systemImage: "xmark.octagon.fill").foregroundStyle(theme.errorText).textSelection(.enabled)
             }
-            if let result { Text(result).foregroundStyle(theme.success).textSelection(.enabled) }
+            if let result { Text(result).foregroundStyle(theme.successText).textSelection(.enabled) }
         }
     }
 

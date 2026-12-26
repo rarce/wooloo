@@ -234,7 +234,7 @@ struct HerdrSetupView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .font(.system(size: typography.body))
-            .foregroundStyle(theme.error)
+            .foregroundStyle(theme.errorText)
             if let log = runtime.errorLog {
                 Button("Show Log") { AppActions.reveal(log.path) }
             }

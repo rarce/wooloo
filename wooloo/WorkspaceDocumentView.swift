@@ -921,7 +921,7 @@ struct WorkspaceDocumentView: View {
             return
         }
         switch command {
-        case .save:
+        case .save, .saveAs:
             if document.canSave && !document.isSaving { actions.onSave() }
         case .find: openFind(replace: false)
         case .findAndReplace: openFind(replace: true)
@@ -1242,6 +1242,8 @@ struct WorkspaceDocumentView: View {
         }
     }
 
+    /// Keeps ⌘S beside the menu's Save: an enabled menu item takes the key first and the window never sees it, so it saves
+    /// once, and right after the first edit, when the menu may still show the file as saved, this button takes it.
     private var saveButton: some View {
         Button(document.isUntitled ? "Save As…" : "Save") { actions.onSave() }
             .keyboardShortcut(isFocused ? KeyboardShortcut("s", modifiers: .command) : nil)
