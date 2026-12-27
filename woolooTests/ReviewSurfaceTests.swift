@@ -79,6 +79,62 @@ final class ReviewSurfaceTests: XCTestCase {
         session.close()
     }
 
+    /// The toolbar chooses its step by a width it works out, so that must not be less than what the row takes, or its ends are
+    /// cut; nor much more, or it gives up its parts with room to spare.
+    func testTheToolbarsWidthIsNeverUnderestimated() async throws {
+        let session = session()
+        session.open()
+        for scope in [ReviewScope.unstaged, .staged, .all] {
+            session.select(scope)
+            await waitUntil("listing \(scope)") { !session.isLoading && (scope == .staged || !session.state.files.isEmpty) }
+            for label in ["main", "feature/listening-ports", "feature/listening-ports-of-a-space-and-their-forwards", "WWWWWWWW", "日本語のブランチ"] {
+                let entry = ReviewWorktreeEntry(path: ReviewWorktrees.normalized(session.root), label: label, branch: nil,
+                                                agentStatus: nil, isCheckout: true)
+                let view = ReviewSurfaceView(session: session, worktrees: [entry])
+                for size in [11.0, 13, 17] {
+                    for fit in ReviewToolbar.Fit.allCases {
+                        let row = NSHostingView(rootView: view.measuredRow(fit).font(.system(size: size)).fixedSize()).fittingSize.width
+                        let expected = view.toolbar.width(fit, text: size)
+                        XCTAssertGreaterThanOrEqual(expected, row, "\(scope), \(label), text \(size), \(fit)")
+                        if #available(macOS 26, *) { XCTAssertLessThan(expected, row + 40, "\(scope), \(label), text \(size), \(fit)") }
+                    }
+                }
+            }
+        }
+        session.close()
+    }
+
+    /// The toolbar's layout ends at every width: with `ViewThatFits` over its controls it went on for ever at some of them in
+    /// Staged and All, which hangs the window. That can't fail an assertion, so a watchdog ends the process and names the
+    /// place. Short on purpose: a test of over 2 s leaves the quick check.
+    func testTheToolbarsLayoutEndsAtEveryWidth() async throws {
+        try sandbox.write(Dictionary(uniqueKeysWithValues: (0..<12).map { (String(format: "file%02d.txt", $0), "n\n") }), in: "repo")
+        let watchdog = LayoutWatchdog(seconds: 30)
+        defer { watchdog.stop() }
+        for scope in [ReviewScope.staged, .all] {
+            let session = session()
+            session.open()
+            session.select(scope)
+            await waitUntil("listing \(scope)") { !session.isLoading && (scope == .staged || !session.state.files.isEmpty) }
+            let entry = ReviewWorktreeEntry(path: ReviewWorktrees.normalized(session.root), label: "feature/listening-ports",
+                                            branch: nil, agentStatus: nil, isCheckout: true)
+            let host = NSHostingView(rootView: ReviewSurfaceView(session: session, worktrees: [entry]))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 200), styleMask: .borderless,
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            for width in Array(stride(from: 1000.0, through: 360, by: -10)) + [460, 700, 440, 1000] {
+                watchdog.now("\(scope), \(width) pt")
+                window.setContentSize(NSSize(width: width, height: 200))
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.001))
+            }
+            watchdog.now("")
+            window.close()
+            session.close()
+        }
+    }
+
     /// #583: the notes stay open while the toolbar gives up or takes back its parts, as it also does at one
     /// width when the position's text grows.
     func testTheNotesStayOpenWhenTheToolbarChangesItsFit() async throws {
@@ -321,4 +377,24 @@ final class ReviewSurfaceTests: XCTestCase {
         await waitUntil("listing") { !session.isLoading && session.state.files.count == 2 }
         session.close()
     }
+}
+
+/// Ends the process when the main thread stays at one place for too long, not counting the time the Mac sleeps.
+private final class LayoutWatchdog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var place = "", since = ProcessInfo.processInfo.systemUptime, stopped = false
+
+    init(seconds: Double) {
+        Thread.detachNewThread { [self] in
+            while true {
+                Thread.sleep(forTimeInterval: 0.5)
+                let (place, since, stopped) = lock.withLock { (self.place, self.since, self.stopped) }
+                if stopped { return }
+                if !place.isEmpty, ProcessInfo.processInfo.systemUptime - since > seconds { fatalError("The layout does not end: \(place)") }
+            }
+        }
+    }
+
+    func now(_ place: String) { lock.withLock { self.place = place; since = ProcessInfo.processInfo.systemUptime } }
+    func stop() { lock.withLock { stopped = true } }
 }

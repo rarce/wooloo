@@ -344,6 +344,13 @@ class RunTests(unittest.TestCase):
                 if sys.platform != "linux":
                     linux.prctl = lambda *_: None
                     sys.platform = "linux"
+                # On a busy machine the child can be at work before its parent goes on.
+                fork = os.fork
+                def slow_fork():
+                    child = fork()
+                    if child: linux.time.sleep(0.5)
+                    return child
+                os.fork = slow_fork
                 sys.exit(linux.main([]))
                 """, 1, number)
 
