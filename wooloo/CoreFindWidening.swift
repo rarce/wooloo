@@ -191,8 +191,8 @@ enum CoreHistoryTurn {
 ///
 /// What counts is how long the history held the line, from its first bytes to its last: over a second is slow, and over half a
 /// second is if the next one says so too. A fast line to a distant machine can take as long, because TCP starts slowly and waits
-/// for answers in between. But ssh hands over what comes in reads of 32 KiB, and there one follows another at the line's speed.
-/// The numbers come from histories recorded over real ssh, with limited lines of 60 KB/s to 5 MB/s and round trips of 20 to
+/// for answers in between. But ssh hands over what comes in reads of 32 KiB, and there one follows another at the line's speed:
+/// once is enough within a second, and twice is needed over it. The numbers come from histories recorded over real ssh, with limited lines of 60 KB/s to 5 MB/s and round trips of 20 to
 /// 300 ms (`Fixtures/CoreHistory/ssh-arrivals`).
 struct CoreLineSpeed {
     /// What ssh hands over at once, and how close its pieces come: core's frames are smaller.
@@ -209,11 +209,12 @@ struct CoreLineSpeed {
     /// The read before the one that is coming.
     private var previous: TimeInterval?
     private var current: (at: TimeInterval, bytes: Int) = (0, 0)
-    private var wasQuick = false
+    /// How many full reads followed another at a fast line's speed.
+    private var quick = 0
 
     /// The picture of the history `id` comes now.
     mutating func began(_ id: UInt64) {
-        (measured, total, start, previous, current, wasQuick) = (id, 0, nil, nil, (0, 0), false)
+        (measured, total, start, previous, current, quick) = (id, 0, nil, nil, (0, 0), 0)
     }
 
     /// `count` bytes of a history's picture came.
@@ -223,13 +224,13 @@ struct CoreLineSpeed {
             start = now
         } else if now - current.at >= Self.together {
             // Only now: the last read says nothing, since it isn't full, and part of it can have come with the one before.
-            if let previous, current.bytes >= Self.read, !Self.isSlow(current.bytes, in: current.at - previous) { wasQuick = true }
+            if let previous, current.bytes >= Self.read, !Self.isSlow(current.bytes, in: current.at - previous) { quick += 1 }
             previous = current.at
             current.bytes = 0
         }
         current = (now, current.bytes + count)
-        // Two reads at once.
-        if current.bytes >= 2 * Self.read { wasQuick = true }
+        // Two reads at once, or more: they count once.
+        if current.bytes >= 2 * Self.read, current.bytes - count < 2 * Self.read { quick += 1 }
         total += count
         if total >= CoreConnection.streamWindow { ended(measured) }
     }
@@ -244,12 +245,13 @@ struct CoreLineSpeed {
         measured = nil
         guard let start else { return }
         let held = (droppedAt ?? current.at) - start
-        // Too short to tell, and to matter.
-        guard wasQuick || held > Self.suspected else { return }
-        let says = !wasQuick
+        // Too short to tell, and to matter. A silence before a drop raises a doubt; only what came says "slow" at once.
+        guard quick > 0 || held > Self.suspected else { return }
+        // A stall on a slow line makes two reads come together, once: over a second takes more than that to excuse.
+        let says = quick < (held > Self.slow ? 2 : 1)
         if says == isSlow {
             isDoubted = false
-        } else if isDoubted || says && held > Self.slow {
+        } else if isDoubted || says && current.at - start > Self.slow {
             (isSlow, isDoubted) = (says, false)
         } else {
             isDoubted = true

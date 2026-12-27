@@ -308,6 +308,76 @@ final class CoreFindWideningTests: XCTestCase {
         }
     }
 
+    /// The pieces that came together.
+    private func bursts(_ history: [[Double]]) -> [[[Double]]] {
+        history.reduce(into: []) { bursts, piece in
+            if let last = bursts.last?.last, piece[0] - last[0] < CoreLineSpeed.together * 1000 {
+                bursts[bursts.count - 1].append(piece)
+            } else {
+                bursts.append([piece])
+            }
+        }
+    }
+
+    /// `history` with one stall, such as a lost packet: the burst `place` comes only with the next one. Nil without a next one.
+    private func stalled(_ history: [[Double]], at place: Int) -> [[Double]]? {
+        var bursts = bursts(history)
+        guard place + 1 < bursts.count else { return nil }
+        bursts[place] = bursts[place].map { [bursts[place + 1][0][0], $0[1]] }
+        return Array(bursts.joined())
+    }
+
+    /// Two bursts that a stall brought together are one quick read. A line that a history held for over a second needs two.
+    func testAStallDoesNotMakeASlowLineFast() throws {
+        var tried = 0, all = 0, known = 0
+        for recording in try recordings() where recording.text == "random" && (recording.rate == 60 || !recording.isSlow) {
+            for place in 0..<8 {
+                for index in recording.histories.indices {
+                    guard let stall = stalled(recording.histories[index], at: place) else { continue }
+                    var histories = recording.histories
+                    histories[index] = stall
+                    tried += 1
+                    if recording.isSlow {
+                        XCTAssertLessThanOrEqual(byThemselves(histories), 2, "\(recording.name), stall \(place) of history \(index)")
+                    } else {
+                        XCTAssertEqual(byThemselves(histories), 4, "\(recording.name), stall \(place) of history \(index)")
+                    }
+                }
+                let stalls = recording.histories.compactMap { stalled($0, at: place) }
+                guard recording.isSlow, stalls.count == 4 else { continue }
+                // One in every history.
+                all += 1
+                if byThemselves(stalls) == 1 { known += 1 }
+                XCTAssertLessThanOrEqual(byThemselves(stalls), 2, "\(recording.name), stall \(place)")
+            }
+        }
+        XCTAssertGreaterThan(tried, 400)
+        XCTAssertGreaterThanOrEqual(known * 4, all * 3, "Mostly by the first history")
+    }
+
+    /// Nothing came for a second, and then the tab was changed: that says little of the line. What did come over a second says it.
+    func testSilenceBeforeADropDoesNotCallALineSlowAtOnce() throws {
+        for recording in try recordings() {
+            for history in recording.histories {
+                for count in 1...3 {
+                    var line = CoreLineSpeed()
+                    let came = Array(bursts(history).prefix(count).joined())
+                    guard came.count < history.count, let first = came.first, let last = came.last, last[0] - first[0] <= 1000 else { continue }
+                    line.began(1)
+                    for piece in came { line.received(Int(piece[1]), now: piece[0] / 1000) }
+                    line.ended(1, droppedAt: last[0] / 1000 + 1.1)
+                    XCTAssertFalse(line.isSlow, "\(recording.name), \(count) bursts")
+                }
+                guard recording.text == "random", recording.rate == 60 else { continue }
+                var line = CoreLineSpeed()
+                line.began(1)
+                for piece in history { line.received(Int(piece[1]), now: piece[0] / 1000) }
+                line.ended(1, droppedAt: history.last![0] / 1000 + 0.2)
+                XCTAssertTrue(line.isSlow, recording.name)
+            }
+        }
+    }
+
     func testAPauseALineThatChangesAndADroppedHistory() {
         func add(_ line: inout CoreLineSpeed, _ speed: Double, reads: Int = 5, pause: Double = 0) {
             line.began(1)
@@ -331,6 +401,12 @@ final class CoreFindWideningTests: XCTestCase {
         add(&line, 60_000)
         add(&line, 5_000_000)
         XCTAssertTrue(line.isSlow, "One text that compresses well is not a faster line")
+        add(&line, 5_000_000)
+        XCTAssertFalse(line.isSlow)
+        // With less, one pause of over a second is taken for the line's speed.
+        add(&line, 5_000_000, reads: 3, pause: 1.1)
+        XCTAssertTrue(line.isSlow)
+        add(&line, 5_000_000)
         add(&line, 5_000_000)
         XCTAssertFalse(line.isSlow)
         // The end of a read can come a little after the rest of it: that is no fast line.
