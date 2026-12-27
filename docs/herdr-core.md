@@ -100,7 +100,7 @@ What this adds depends on Core, not on wooloo. Core keeps up to `history_mb` of 
 
 A pane of an SSH core shows its screen and takes typing at once. The last 2,000 lines before what it shows come a moment later on a second stream, without anything moving on screen: when every pane of the tab has its screen, nobody has typed for half a second, and little output is coming. They come one pane at a time, the focused one first.
 
-The panes of a tab don't wait for each other: on a slow line each shows as its screen comes, and the places of the others are empty until then.
+The panes of a tab don't wait for each other: on a slow line each shows as its screen comes, and the places of the others are empty until then. A window in the background shows only the screens; its earlier lines come once it is in front.
 
 Scrolling up past the top, dragging a selection there, **Select All** and ⌘F bring them right away, and the pane says "Loading earlier output…" until they are in. Select All takes them in when they come; a copy made before that has the lines that were there. Until they are in, the find bar searches what there is and does not say that it is done.
 

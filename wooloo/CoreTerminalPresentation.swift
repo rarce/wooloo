@@ -2239,7 +2239,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                              colors: (foreground: TerminalRGB, background: TerminalRGB, cursor: TerminalRGB, ansi: [TerminalRGB])?,
                              observe: Bool, because reason: PendingAttach.Reason, on connection: CoreConnection) throws {
         // At the end of an SSH line nobody waits for a history to type: it comes after the screen, on a second stream (#561).
-        let withoutHistory = reason == .latePicture || backend.target.isRemote && !observe
+        // A window that only watches gets none there: the panes of a tab ask together, and on a slow line every other call would
+        // wait behind all their histories. It comes once the window is active, which attaches the pane again.
+        let withoutHistory = reason == .latePicture || backend.target.isRemote
         let history = withoutHistory ? 0 : Self.attachHistory
         let start = TerminalPipelineMetrics.now()
         var params: [String: Any] = ["terminal": terminal, "cols": rect.width, "rows": rect.height,
@@ -2257,7 +2259,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             (placedRect(terminal) == rect && (observe || windowFocused == true), attachments[terminal] == nil)
         }
         guard valid else { return }
-        let call = try connection.begin("terminal.attach", params, presentation: true) { [wake] in wake.signal() }
+        let call = try connection.begin("terminal.attach", params, timeout: attachTimeout, presentation: true) { [wake] in wake.signal() }
         attaching[terminal] = PendingAttach(call: call, terminal: terminal, rect: rect, cell: cell, colors: colors, observe: observe,
                                             history: history, reason: reason, start: start)
         // The size goes with it.
@@ -2267,6 +2269,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
 
     /// How long panes that come together wait for each other to be drawn; tests replace it before `run`.
     var panesWait: TimeInterval = 0.025
+    /// How long an attach may go unanswered; tests replace it before `run`.
+    var attachTimeout: TimeInterval = 10
 
     private func offersResizes(_ connection: CoreConnection) -> Bool {
         connection.hello?.features.contains("resize_notifications") == true
@@ -2278,29 +2282,30 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             do {
                 guard let (result, generation) = try connection.take(attach.call, as: CoreAttachResult.self) else { continue }
                 attaching[attach.terminal] = nil
-                if try install(attach, result, channelGeneration: generation, on: connection) { continue }
-            } catch CoreProtocolError.remote {
+                try install(attach, result, channelGeneration: generation, on: connection)
+            } catch CoreProtocolError.remote, CoreProtocolError.timedOut {
+                // An answer that does not come is that pane's trouble alone: where the whole connection hangs, reading the tree
+                // ends it. The stream that a late one opens is closed.
                 attaching[attach.terminal] = nil
                 attach.report("error")
                 refused[attach.terminal] = ProcessInfo.processInfo.systemUptime + 0.25
                 // The terminal is gone; the next read of the tree drops it.
-                lock.withLock { invalidateTree() }
+                lock.withLock {
+                    invalidateTree()
+                    if attach.reason == .changedMode, attach.observe == (windowFocused == false) {
+                        attachments[attach.terminal]?.retryModeChangeAfter = ProcessInfo.processInfo.systemUptime + 2
+                    }
+                }
             } catch {
                 attach.report("error")
                 lock.withLock { invalidateTree() }
                 throw error
             }
-            guard attach.reason == .changedMode else { continue }
-            lock.withLock {
-                if attach.observe == (windowFocused == false) {
-                    attachments[attach.terminal]?.retryModeChangeAfter = ProcessInfo.processInfo.systemUptime + 2
-                }
-            }
         }
     }
 
-    /// Whether the stream is the pane's now: anything may have changed since it was asked for, and then it is closed.
-    private func install(_ attach: PendingAttach, _ result: CoreAttachResult, channelGeneration: UUID?, on connection: CoreConnection) throws -> Bool {
+    /// Makes the stream the pane's. Anything may have changed since it was asked for, and then it is closed.
+    private func install(_ attach: PendingAttach, _ result: CoreAttachResult, channelGeneration: UUID?, on connection: CoreConnection) throws {
         let (terminal, rect, cell, colors, observe) = (attach.terminal, attach.rect, attach.cell, attach.colors, attach.observe)
         // An observer starts at the terminal's own size, which Core reports in the attach.
         let cols = observe ? min(max(result.terminal.cols, 1), Self.maxTerminalSide) : rect.width
@@ -2363,7 +2368,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             attachments[terminal] = Attachment(id: nextAttachmentID, terminal: terminal, channel: channel,
                                                channelGeneration: channelGeneration, emulator: emulator, rect: rect, observing: observe,
                                                followsSizeEvents: followsSizeEvents, swallowsClick: swallowsClick, seam: CoreHistorySeam(rows: rows),
-                                               history: attach.history, debt: attach.history == 0 ? CoreHistoryDebt() : nil, pendingImages: carried, pendingWatcher: watched,
+                                               history: attach.history, debt: attach.history == 0 && !observe ? CoreHistoryDebt() : nil, pendingImages: carried, pendingWatcher: watched,
                                                grid: Self.blankGrid(cols: cols, rows: rows), measurementConnection: connection, measurementGeneration: generation)
             if !observe {
                 attachments[terminal]?.recordSent(rect)
@@ -2382,7 +2387,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 emulator.write(dropped)
                 connection.recordPresentationDrain(dropped.count, channel: channel, generation: generation)
             }
-            return false
+            return
         }
         if !observe { askForBarrier(terminal, on: connection) }
         connection.route(channel: channel, ifActiveGeneration: channelGeneration, onData: { [weak self] data in
@@ -2425,10 +2430,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         })
         sendFocusAndFacts()
         if let replaced, !replaced.remotelyClosed {
-            if attach.reason == .latePicture { connection.retireInput(generation: replaced.channelGeneration) }
             connection.discard(channel: replaced.channel, ifActiveGeneration: replaced.channelGeneration)
         }
-        return true
     }
 
     /// Text that waits for `terminal` goes once the events that Core sent before the stream opened are read: one of them may

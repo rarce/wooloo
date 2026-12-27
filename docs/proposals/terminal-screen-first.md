@@ -176,7 +176,7 @@ A selection never moves to other text. If the window selected something at the l
 | Several panes | All pictures first, then one history at a time |
 | Reconnect | A new presentation: screen first again. Typed text follows `HeldTerminalInput`, as today |
 | Focus comes back | Every pane attaches again (read), so its history comes again, as today. Until then the pane has the screen alone |
-| A background window | It only watches. Keep its single attach with 2,000 lines |
+| A background window | It only watches. On a local core keep its single attach with 2,000 lines; over SSH it shows the screen alone until it is active (phase 4) |
 | Memory | A second emulator (10 MB at most) for one pane at a time |
 
 ## 5. Local cores
@@ -268,6 +268,9 @@ What the implementation adds:
 - **The question how far core's events are,** which text that waits for a pane needs, holds up no pane either.
 - **What waits for core in the loop comes after the panes:** a watcher for the images of the tab that was left starts once no attach is on its way.
 - **A refused pane is asked for again after 0.25 s,** the pace it had before, since its answer now wakes the loop at once.
+- **A window that only watches asks for no history over SSH.** Its panes ask together too, and core answers at once with all their histories, behind which every other call waits: with six panes of text that doesn't compress at 60 KB/s, a call made a second later took 14 s (4.1 s with one attach at a time), and calls are given up after 10. One at a time would keep the history, but each pane would wait for the ones before it again. The window gets its histories as any other once it is active; until then it can't be scrolled back.
+- **An attach that is not answered in 10 s counts as refused,** instead of ending the connection. Where the whole connection hangs, the read of the tree that follows ends it, 10 s later than before.
+- **A pane without a picture keeps the others' histories from coming by themselves,** as in phase 3, also when core refuses it again and again. Asking for them works.
 - **A late picture that comes while it is asked for again is kept,** and the second stream is closed.
 
 **Size:** about 500 lines of code and 700 of tests, most of both in phase 1 (an estimate). **Risk:** medium. A swap happens today only after a ⌘F on a local core, and would happen after every attach over SSH. Phase 1 is where a mistake would show, as a view that jumps or a wrong copy. Phases 2 and 3 can be reverted alone.

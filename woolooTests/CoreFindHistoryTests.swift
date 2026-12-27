@@ -28,6 +28,7 @@ final class CoreFindHistoryTests: XCTestCase {
 
         init(shallow: Int = 100, deep: Int = 3000, deepFinished: Bool = true, terminals: Int = 1, parts: Int = 1, alternate: String? = nil,
              remote: Bool = false, split: Bool = false, focused: Bool = true, holding: Bool = false, panesWait: TimeInterval = 0.025,
+             attachTimeout: TimeInterval = 10,
              prepare: (FakeCore) -> Void = { _ in }) {
             let all = CoreFindHistoryTests.paint(lines: deep, finished: deepFinished, alternate: alternate)
             let size = (all.count + parts - 1) / parts
@@ -55,6 +56,7 @@ final class CoreFindHistoryTests: XCTestCase {
             let held = held
             presentation.drainHeld = { held.value }
             presentation.panesWait = panesWait
+            presentation.attachTimeout = attachTimeout
             if holding { core.holdReplyIf = { $0.method == "terminal.attach" } }
             prepare(core)
             presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: focused)
@@ -94,6 +96,7 @@ final class CoreFindHistoryTests: XCTestCase {
             }
             return self
         }
+        func stopTyping() { typist?.cancel(); typist = nil }
         func type(_ text: String, in pane: String = "t1") { _ = presentation.sendInput(.text(text), to: pane) }
         /// From now on, answers no history.
         func holdHistories() { core.update { $0.holdReplyIf = { $0.method == "terminal.attach" && $0.params["resumed"] as? Bool == true } } }
@@ -1796,15 +1799,16 @@ final class CoreFindHistoryTests: XCTestCase {
         await h.stop()
     }
 
-    /// A window in the background only watches, with one attach. In front, its panes attach again, the screen first.
+    /// A window in the background only watches, with one attach, for the screen alone. In front, its panes attach again and get
+    /// their histories.
     func testABackgroundWindowKeepsItsSingleAttach() async throws {
         let h = Harness(remote: true, focused: false)
-        try await h.eventually("it watches") { (h.lines ?? 0) > 2000 }
+        try await h.eventually("it watches") { (h.lines ?? 0) >= 24 }
         try await Task.sleep(for: .milliseconds(700))
-        XCTAssertEqual(h.attaches().map { $0["history"] as? Int }, [2000])
+        XCTAssertEqual(h.attaches().map { $0["history"] as? Int }, [0])
         XCTAssertEqual(h.attaches().first?["observe"] as? Bool, true)
         h.presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
-        try await h.eventually("the screen, then the history") { h.attaches().map { $0["history"] as? Int } == [2000, 0, 2000] }
+        try await h.eventually("the screen, then the history") { h.attaches().map { $0["history"] as? Int } == [0, 0, 2000] }
         try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
         // It leaves the front with a history on its way.
         h.holdHistories()
@@ -1893,8 +1897,8 @@ final class CoreFindHistoryTests: XCTestCase {
     }
 
     func testARefusedPaneLeavesTheOtherAloneAndIsNotAskedForWithoutAPause() async throws {
-        let h = Harness(terminals: 2, split: true) { $0.refusedAttaches = ["t1"] }
         let start = Date()
+        let h = Harness(terminals: 2, split: true) { $0.refusedAttaches = ["t1"] }
         try await h.eventually("the other is drawn") { self.drawn(h).last == ["t2"] }
         try await h.eventually("it is asked for again") { h.attaches().filter { self.pane($0) == "t1" }.count > 1 }
         try await Task.sleep(for: .milliseconds(600))
@@ -2013,6 +2017,121 @@ final class CoreFindHistoryTests: XCTestCase {
         XCTAssertEqual(typed(), [])
         h.server.releaseReplies()
         try await h.eventually("the text goes") { typed() == [h.channels[1]] }
+        await h.stop()
+    }
+
+    /// A window that only watches over SSH asks for the screens alone, or its panes would hold the line up together. The history is
+    /// owed once the window is active.
+    func testAWatchingWindowOverSSHGetsItsHistoryOnceItIsActive() async throws {
+        let h = Harness(terminals: 2, remote: true, split: true, focused: false)
+        try await h.eventually("both are drawn") { self.drawn(h).last == ["t1", "t2"] }
+        XCTAssertEqual(h.attaches().map { $0["observe"] as? Bool }, [true, true])
+        XCTAssertEqual(h.attaches().map { $0["history"] as? Int }, [0, 0])
+        h.presentation.loadHistory(in: "t1")
+        h.scrollUp(10)
+        try await Task.sleep(for: .milliseconds(1200))
+        XCTAssertEqual(h.attaches().count, 2)
+        XCTAssertNotEqual(h.isLoading, true, "Nothing is on its way")
+        h.presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        try await h.eventually("both have it") { ["t1", "t2"].allSatisfy { (h.presentation.searchedLines(in: $0) ?? 0) > 2000 } }
+        XCTAssertEqual(h.attaches().dropFirst(2).map { $0["history"] as? Int }, [0, 0, 2000, 2000])
+        await h.stop()
+        // A core on this Mac has no line to hold up.
+        let local = Harness(focused: false)
+        try await local.eventually("drawn") { !local.surfaces.value.isEmpty }
+        XCTAssertEqual(local.attaches().map { $0["history"] as? Int }, [CoreHistoryTurn.lines])
+        await local.stop()
+    }
+
+    /// The window comes back, and its size changes before Core has answered: nothing was refused, so nothing waits.
+    func testAPaneThatChangedItsSizeOnTheWayIsAttachedWithoutAPause() async throws {
+        let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        var pauses: [TimeInterval] = []
+        // The pause after a refusal is 2 s each time; a machine that is busy is not slow every time.
+        for _ in 0..<5 where (pauses.min() ?? 2) >= 1.5 {
+            let h = Harness(focused: false)
+            try await h.eventually("it is watched") { !h.surfaces.value.isEmpty }
+            h.core.update { $0.holdReplyIf = { $0.method == "terminal.attach" } }
+            h.presentation.updateHost(theme: theme, focused: true)
+            try await h.eventually("it is asked for") { h.attaches().count == 2 }
+            h.presentation.resize(cols: 100, rows: 30, cellWidth: 8, cellHeight: 16)
+            h.server.releaseReplies()
+            let answered = ProcessInfo.processInfo.systemUptime
+            try await h.eventually("it is asked for at the new size") { h.attaches().count == 3 }
+            pauses.append(ProcessInfo.processInfo.systemUptime - answered)
+            XCTAssertTrue(h.isClosed(h.channels[1]))
+            XCTAssertEqual(h.attaches().last?["cols"] as? Int, 100)
+            await h.stop()
+        }
+        XCTAssertLessThan(try XCTUnwrap(pauses.min()), 1.5)
+    }
+
+    /// One answer that never comes is that pane's trouble alone.
+    func testAPaneWhoseAnswerNeverComesLeavesTheConnectionAlone() async throws {
+        let h = Harness(terminals: 2, split: true, attachTimeout: 1) {
+            $0.holdReplyIf = { $0.method == "terminal.attach" && $0.params["terminal"] as? String == "t1" }
+        }
+        try await h.eventually("it is asked for again") { h.attaches().filter { self.pane($0) == "t1" }.count > 1 }
+        try await h.eventually("the other is drawn") { self.drawn(h).last?.contains("t2") == true }
+        h.type("abc", in: "t2")
+        try await h.eventually("and typed into") { h.server.recordedFrames().contains { $0.kind == .data && $0.payload == Data("abc".utf8) } }
+        let first = try XCTUnwrap(h.attaches().firstIndex { pane($0) == "t1" })
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the late answer's stream is closed") { h.isClosed(h.channels[first]) }
+        try await h.eventually("and the pane is drawn") { self.drawn(h).last == ["t1", "t2"] }
+        XCTAssertEqual(h.core.lock.withLock { h.core.connections.count }, 1)
+        await h.stop()
+    }
+
+    /// A stream that takes the terminal's size, on its way when the window left the front: another window may have it by now.
+    func testAnActiveStreamThatComesToAWindowInTheBackgroundIsClosed() async throws {
+        let h = Harness(holding: true), theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        try await h.eventually("it is asked for") { h.attaches().count == 1 }
+        h.presentation.updateHost(theme: theme, focused: false)
+        h.server.releaseReplies()
+        try await h.eventually("it is closed") { h.isClosed(h.channels[0]) }
+        try await h.eventually("and only watched") { h.attaches().count == 2 }
+        XCTAssertEqual(h.attaches().map { $0["observe"] as? Bool }, [false, true])
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("drawn") { !h.surfaces.value.isEmpty }
+        XCTAssertEqual(h.server.recordedFrames().filter { [.resize, .focus, .data].contains($0.kind) }.count, 0)
+        await h.stop()
+    }
+
+    /// The stream that a history would join is about to go.
+    func testNoHistoryStartsBesideAPaneThatIsBeingAttachedAgain() async throws {
+        let h = Harness(remote: true).typing(), theme = WoolooTheme.named(WoolooTheme.fallbackID)!
+        try await h.eventually("the screen") { (h.lines ?? 0) >= 24 }
+        h.core.update { $0.holdReplyIf = { $0.method == "terminal.attach" } }
+        h.presentation.updateHost(theme: theme, focused: false)
+        h.presentation.updateHost(theme: theme, focused: true)
+        // Typing goes on until then, so no history was due before.
+        try await h.eventually("it is attached again") { h.attaches().count == 2 }
+        h.stopTyping()
+        try await Task.sleep(for: .milliseconds(1300))
+        XCTAssertEqual(h.histories, [])
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("then it comes") { (h.lines ?? 0) > 2000 }
+        XCTAssertEqual(h.histories, ["t1:2000"])
+        await h.stop()
+    }
+
+    /// A late stream that was replaced gets nothing that is typed after that, and none of it twice.
+    func testAReplacedLateStreamTakesNoMoreInput() async throws {
+        let h = Harness { core in
+            let paint = core.initialPaintForAttach!
+            core.initialPaintForAttach = { ($0["history"] as? Int ?? 0) > 0 ? nil : paint($0) }
+        }
+        h.type("a")
+        try await h.eventually("the second stream") { h.attaches(history: 0).count == 1 && h.isClosed(h.channels[0]) }
+        h.type("b")
+        func typed() -> [CoreFrame] { h.server.recordedFrames().filter { $0.kind == .data } }
+        try await h.eventually("both keys") { typed().count == 2 }
+        XCTAssertEqual(typed().map(\.channel), [h.channels[1], h.channels[1]])
+        XCTAssertEqual(typed().map(\.payload), [Data("a".utf8), Data("b".utf8)])
         await h.stop()
     }
 }

@@ -591,6 +591,22 @@ final class TerminalMouseTests: XCTestCase {
         return surface
     }
 
+    /// The place of a pane whose picture has not come (#561) has nothing to select: what is drawn there later was not selected.
+    func testNothingIsSelectedInAPaneWithoutAPicture() {
+        var empty = historySurface(revision: 1, leftTop: 10)
+        empty.paneScrollback["w1:p1"] = nil
+        for select in [{ self.drag(from: (2, 1), to: (6, 2)) }, { self.click(2, 1, clicks: 3) }, { self.view.selectAll(nil) }] {
+            show(empty)
+            select()
+            XCTAssertTrue(view.visibleSelectedRanges().isEmpty)
+            TerminalRenderHarness.show(historySurface(revision: 2, leftTop: 10), in: view)
+            XCTAssertTrue(view.visibleSelectedRanges().isEmpty)
+        }
+        // With the picture there is.
+        drag(from: (2, 1), to: (6, 2))
+        XCTAssertFalse(view.visibleSelectedRanges().isEmpty)
+    }
+
     func testHistorySelectionFollowsScrollbackAndCopiesOffscreen() {
         var reads: [(String, UInt64, Int, Int, Int, Int)] = []
         show(historySurface(revision: 1, leftTop: 10))

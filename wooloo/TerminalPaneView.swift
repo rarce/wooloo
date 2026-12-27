@@ -2045,6 +2045,12 @@ final class HerdrTerminalTextView: NSTextView {
         return surfacePos
     }
 
+    /// The panes of a core have a scrollback from their first picture on; those of the TUI never have one.
+    private func awaitsPicture(_ pane: String?) -> Bool {
+        guard let pane, let surface, surface.popup == nil, !surface.paneScrollback.isEmpty else { return false }
+        return surface.paneScrollback[pane] == nil
+    }
+
     private func beginCellSelection(with event: NSEvent, in grid: TerminalGrid) {
         window?.makeFirstResponder(self)
         guard grid.width > 0, grid.height > 0 else { return }
@@ -2066,8 +2072,8 @@ final class HerdrTerminalTextView: NSTextView {
         dragAskedForHistory = false
         selectedSnapshot = nil
         let bounds = selectionBounds
-        if pane != nil && bounds == nil {
-            // A pane without content cells has nothing to select.
+        if pane != nil && bounds == nil || awaitsPicture(pane) {
+            // A pane without content cells, or whose picture has not come, has nothing to select.
             selectionAnchor = nil
             selectionHead = nil
             selectionScrollGeneration = nil
@@ -2188,6 +2194,11 @@ final class HerdrTerminalTextView: NSTextView {
                 return
             }
             selectionScrollGeneration = nil
+            guard !awaitsPicture(selectionPaneID) else {
+                (selectionAnchor, selectionHead, selectedSnapshot) = (nil, nil, nil)
+                needsDisplay = true
+                return
+            }
             if let inner = selectionBounds {
                 selectionAnchor = GridPoint(row: inner.y, column: inner.x)
                 selectionHead = GridPoint(row: inner.y + inner.height - 1, column: inner.x + inner.width)
