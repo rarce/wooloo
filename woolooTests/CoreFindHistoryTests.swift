@@ -1314,9 +1314,10 @@ final class CoreFindHistoryTests: XCTestCase {
         h.scrollUp(50)
         try await h.eventually("it is asked for") { h.histories.count == 1 }
         try await h.find("line", times: 11)
+        h.scrollUp(10)
         XCTAssertEqual(h.presentation.withEmulator("t1") { $0.isAtBottom }, false)
         let selected = selectedLine(h)
-        XCTAssertNotNil(selected)
+        XCTAssertGreaterThan(selected?.below ?? 0, 0)
         h.core.update { $0.holdReplyIf = nil }
         h.server.releaseReplies()
         try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
