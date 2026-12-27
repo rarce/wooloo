@@ -343,38 +343,22 @@ struct CoreOutputTail {
 }
 
 /// Where the rows of an attachment are in the one that took its place, when both had brought the same output (#561). Rows
-/// count as in `HerdrPaneScrollback`. Each may have one blank row, which herdr-core leaves between the history and the
-/// screen of its first picture, and which the other has elsewhere or not at all.
+/// count as in `HerdrPaneScrollback`.
 struct HerdrHistoryMove: Equatable, Sendable {
     /// The scrollback generation whose rows these were.
     let from: UInt64
     /// How far the end of the rows moved.
     let shift: Int
-    let oldBlankRow: Int?
-    let newBlankRow: Int?
     /// The old rows whose text was found at their new place. Of any other row nothing is said: after a resize, or where Core
     /// left out output, the same place holds other text.
     var rows = IndexSet()
 
     func covers(_ rows: ClosedRange<Int>) -> Bool { self.rows.contains(integersIn: rows) }
 
-    func row(_ row: Int) -> Int { point(row: row, column: 0).row }
+    func row(_ row: Int) -> Int { row + shift }
 
     /// What Select All selected up to `end`, in the `new` rows: from their first one, and to their last where the end was not found.
     func everything(to end: (row: Int, column: Int), in new: HerdrPaneScrollback) -> (start: (row: Int, column: Int), end: (row: Int, column: Int)) {
-        ((new.minRow, 0), rows.contains(end.row) ? point(row: end.row, column: end.column) : (new.minRow + new.totalRows - 1, end.column))
-    }
-
-    func point(row: Int, column: Int) -> (row: Int, column: Int) {
-        // As if neither had a blank row above this one.
-        var moved = row + shift
-        var column = column
-        if let oldBlankRow, row <= oldBlankRow {
-            moved += 1
-            // The blank row is not there: its place is the start of the next.
-            if row == oldBlankRow { column = 0 }
-        }
-        if let newBlankRow, moved <= newBlankRow { moved -= 1 }
-        return (moved, column)
+        ((new.minRow, 0), rows.contains(end.row) ? (row(end.row), end.column) : (new.minRow + new.totalRows - 1, end.column))
     }
 }

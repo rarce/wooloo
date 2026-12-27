@@ -453,6 +453,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         var awaitingInitialPaint = true
         var initialComposeDeadline = ProcessInfo.processInfo.systemUptime + 0.025
         var receivedInitialBytes = false
+        var seam: CoreHistorySeam
         var paint = CoreInitialPaintScanner()
         var initialModesReady = false
         /// Neither attach got its picture in time. It still counts when it comes; until then what is typed waits (`HeldTerminalInput`).
@@ -583,8 +584,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 return
             }
             let wasComplete = paint.isComplete
-            var data = data
-            var end = paint.append(data)
+            let (data, dropped) = seam.filter(data)
+            if dropped > 0 { measurementConnection?.recordPresentationDrain(dropped, channel: channel, generation: measurementGeneration) }
+            let end = paint.append(data)
             if paint.isComplete { initialModesReady = true }
             if output != nil {
                 if paint.isPainting || !paint.isComplete {
@@ -595,12 +597,6 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 } else {
                     output?.append(data, now: now)
                 }
-            }
-            if let drawn = paint.mainScreenEnd {
-                writePTY(data.prefix(drawn))
-                emulator.markBlankRowAboveScreen()
-                data = Data(data.dropFirst(drawn))
-                end = end.map { $0 - drawn }
             }
             guard hasPendingImages else { return writePTY(data) }
             if let end {
@@ -676,8 +672,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         /// is there. After a resize it may not be: Core paints a wrapped line as separate rows, which wrap anew here.
         func move(to other: Attachment, finding wanted: [Range<Int>]) -> HerdrHistoryMove {
             let here = scrollback(), there = other.scrollback()
-            var move = HerdrHistoryMove(from: here.generation, shift: there.minRow + there.totalRows - here.minRow - here.totalRows,
-                                        oldBlankRow: emulator.blankRow, newBlankRow: other.emulator.blankRow)
+            var move = HerdrHistoryMove(from: here.generation, shift: there.minRow + there.totalRows - here.minRow - here.totalRows)
             let held = there.minRow..<there.minRow + there.totalRows
             for rows in wanted {
                 let rows = rows.clamped(to: here.minRow..<here.minRow + here.totalRows)
@@ -686,7 +681,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 let theirs = other.emulator.rowTexts(places)
                 for (row, text) in zip(rows, emulator.rowTexts(rows)) {
                     let place = move.row(row)
-                    if row == move.oldBlankRow || places.contains(place) && theirs[place - places.lowerBound] == text { move.rows.insert(row) }
+                    if places.contains(place), theirs[place - places.lowerBound] == text { move.rows.insert(row) }
                 }
             }
             return move
@@ -1379,18 +1374,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 if isAll {
                     (start, end) = move.everything(to: end, in: scrollback)
                 } else {
-                    (start, end) = (move.point(row: start.row, column: start.column), move.point(row: end.row, column: end.column))
+                    (start.row, end.row) = (move.row(start.row), move.row(end.row))
                 }
                 generation = scrollback.generation
             }
-            func text(_ start: (row: Int, column: Int), _ end: (row: Int, column: Int)) -> String? {
-                attachment.emulator.text(fromRow: start.row, column: start.column, toRow: end.row, column: end.column,
-                                         generation: generation & 0xffff_ffff)
-            }
-            // The blank row Core left is not the program's, and a switch moves it: a copy across it is the same without it.
-            guard let blank = attachment.emulator.blankRow, start.row < blank, blank < end.row else { return text(start, end) }
-            let parts = [text(start, (blank, 0)), text((blank + 1, 0), end)].compactMap { $0 }
-            return parts.isEmpty ? nil : parts.joined()
+            return attachment.emulator.text(fromRow: start.row, column: start.column, toRow: end.row, column: end.column,
+                                            generation: generation & 0xffff_ffff)
         }
     }
 
@@ -1854,8 +1843,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 paintComplete: candidate.initialModesReady,
                 candidateRows: { candidate.emulator.scrollPosition.total }, candidateColumns: candidate.emulator.cols,
                 displayedRows: { live.emulator.scrollPosition.total }, displayedColumns: live.emulator.cols,
-                // What is owed may be a few lines, but the blank row above the screen is none.
-                margin: live.debt == nil ? live.emulator.scrollPosition.length : 1, now: now, started: candidate.candidateStartedAt,
+                // What is owed may be a few lines.
+                margin: live.debt == nil ? live.emulator.scrollPosition.length : 0, now: now, started: candidate.candidateStartedAt,
                 quietUntil: candidate.candidateQuietUntil, limits: candidate.candidateLimits)
             switch verdict {
             case .wait: widening[terminal]?.candidateReadySince = nil
@@ -2108,7 +2097,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                   let live = replaceable(terminal), live.id == liveID, live.rect == rect else { return false }
             let now = ProcessInfo.processInfo.systemUptime
             var candidate = Attachment(id: attach, terminal: terminal, channel: channel, channelGeneration: channelGeneration,
-                                       emulator: emulator, rect: rect, observing: false, history: lines,
+                                       emulator: emulator, rect: rect, observing: false, seam: CoreHistorySeam(rows: rect.height), history: lines,
                                        grid: [], measurementConnection: connection, measurementGeneration: generation)
             candidate.findTried = true
             candidate.automatic = connection.hello?.features.contains("automatic_input") == true && result.automaticInput == true
@@ -2286,7 +2275,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             }
             attachments[terminal] = Attachment(id: nextAttachmentID, terminal: terminal, channel: channel,
                                                channelGeneration: channelGeneration, emulator: emulator, rect: rect, observing: observe,
-                                               followsSizeEvents: followsSizeEvents, swallowsClick: swallowsClick,
+                                               followsSizeEvents: followsSizeEvents, swallowsClick: swallowsClick, seam: CoreHistorySeam(rows: rows),
                                                history: history, debt: history == 0 ? CoreHistoryDebt() : nil, pendingImages: carried, pendingWatcher: watched,
                                                grid: Self.blankGrid(cols: cols, rows: rows), measurementConnection: connection, measurementGeneration: generation)
             if !observe {
@@ -2806,7 +2795,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                                     highlight: (start: (column: Int, row: Int), end: (column: Int, row: Int))? = nil,
                                     findColors: FindColors = FindColors(nil)) -> HerdrSurface {
         var attachment = Attachment(id: 1, terminal: terminal, channel: 1, emulator: emulator,
-                                    rect: area, grid: grid, cursor: cursor)
+                                    rect: area, seam: CoreHistorySeam(rows: emulator.rows), grid: grid, cursor: cursor)
         // What the drain does for a searching attachment after a frame: the match list when a feed made a new one.
         if emulator.isSearching { attachment.refreshMatches() }
         attachment.highlight = highlight
@@ -3092,12 +3081,66 @@ struct FindColors: Equatable {
     }
 }
 
+/// Joins the history of a first picture and its screen. After the history hc 0.1.23 sends one line feed more than the screen has
+/// rows, which leaves a blank row that the program never printed: that one line feed is dropped. A core that sends as many as the
+/// screen has rows is left alone, and so is everything after the picture.
+struct CoreHistorySeam {
+    private static let clear = Array("\u{1b}[H\u{1b}[2J".utf8), end = Array("\u{1b}[?9001".utf8)
+    /// Of the screen that the picture was asked for.
+    let rows: Int
+    private var isOver = false, hasBegun = false
+    private var lineFeeds = 0
+    /// How much of `clear`, after the line feeds, and of `end` was read.
+    private var clearing = 0, ending = 0
+    /// The last line feed and what follows it, until it is known whether that is the seam.
+    private var held = Data()
+
+    init(rows: Int) { self.rows = rows }
+
+    /// The bytes for the terminal, and how many were dropped.
+    mutating func filter(_ data: Data) -> (bytes: Data, dropped: Int) {
+        guard !isOver, !data.isEmpty else { return (data, 0) }
+        // A picture starts with a CAN or an escape sequence.
+        if !hasBegun, let first = data.first, first != 0x18, first != 0x1b { isOver = true; return (data, 0) }
+        hasBegun = true
+        var bytes = held + data
+        // Where the line feed is that may be one too many.
+        var extra = held.isEmpty ? nil : 0, at = held.count
+        held = Data()
+        for byte in data {
+            defer { at += 1 }
+            ending = byte == Self.end[ending] ? ending + 1 : byte == Self.end[0] ? 1 : 0
+            if ending == Self.end.count {
+                isOver = true
+                return (bytes, 0)
+            }
+            if byte == 0x0a, clearing == 0 {
+                lineFeeds += 1
+                extra = lineFeeds == rows + 1 ? at : nil
+            } else if extra != nil, byte == Self.clear[clearing] {
+                clearing += 1
+                if clearing == Self.clear.count, let extra {
+                    isOver = true
+                    bytes.remove(at: extra)
+                    return (bytes, 1)
+                }
+            } else {
+                (lineFeeds, clearing, extra) = (byte == 0x0a ? 1 : 0, 0, nil)
+            }
+        }
+        if let extra {
+            held = Data(bytes[extra...])
+            bytes = Data(bytes[..<extra])
+        }
+        return (bytes, 0)
+    }
+}
+
 /// hc 0.1.23 has no explicit first-paint/overflow frame. Recognize its reset and
 /// paint-state trailer at VT sequence boundaries, including across DATA frames.
 /// Live bytes that reproduce a complete paint within 200 ms remain indistinguishable
 /// from replay until upstream provides an end_of_first_paint/overflow feature.
 struct CoreInitialPaintScanner {
-    private static let mainScreenEnds = ["?1049h", "?1047h", "?47h", "?9001l", "?9001h"].map { Array($0.utf8) }
     private enum State { case ground, escape, csi, string, stringEscape }
     private var state = State.ground
     private var csi: [UInt8] = []
@@ -3112,10 +3155,6 @@ struct CoreInitialPaintScanner {
     /// Where, in the bytes of the last `append`, its last picture ended.
     private(set) var pictureEnd: Int?
     private var previousByte: UInt8 = 0, followsCancel = false
-    /// Where, in the bytes of the last `append`, the paint had drawn the main screen: before its trailer, or before it goes
-    /// to the alternate screen.
-    private(set) var mainScreenEnd: Int?
-    private var drewMainScreen = false
 
     /// Feeds bytes and returns how many of them it took up to and including the final byte of
     /// the paint's `?9001` trailer, when that byte is in `data` (the paint's end: the parser is
@@ -3124,12 +3163,9 @@ struct CoreInitialPaintScanner {
     mutating func append(_ data: Data) -> Int? {
         let wasComplete = isComplete
         var completedAt: Int?
-        mainScreenEnd = nil
         pictureEnd = nil
-        // Where the sequence being read starts, or 0 when that was in an earlier call.
-        var sequence = 0
         for (index, byte) in data.enumerated() {
-            if byte == 0x1b { (sequence, followsCancel) = (index, previousByte == 0x18) }
+            if byte == 0x1b { followsCancel = previousByte == 0x18 }
             previousByte = byte
             if byte == 0x18 || byte == 0x1a { state = .ground; csi = []; continue }
             switch state {
@@ -3149,17 +3185,11 @@ struct CoreInitialPaintScanner {
                     if csi == Array("!p".utf8) || csi == Array("?2004l".utf8) {
                         sawInitialPaintPreamble = true
                     }
-                    // Once the paint is over a program may send this reset too, but not right after a CAN, as Core does.
-                    if csi == Array("!p".utf8), !isComplete || followsCancel {
+                    // A program may send this reset too, and Core does before it draws a full-screen program, but only a picture
+                    // of Core's has a CAN right before it.
+                    if csi == Array("!p".utf8), pictures == 0 || followsCancel {
                         pictures += 1
                         isPainting = true
-                        drewMainScreen = false
-                    }
-                    if !isComplete {
-                        if sawInitialPaintPreamble, !drewMainScreen, Self.mainScreenEnds.contains(csi) {
-                            drewMainScreen = true
-                            mainScreenEnd = sequence
-                        }
                     }
                     if sawInitialPaintPreamble && (csi == Array("?9001l".utf8) || csi == Array("?9001h".utf8)) {
                         if !isComplete && !wasComplete && completedAt == nil { completedAt = index + 1 }

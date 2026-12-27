@@ -1789,10 +1789,7 @@ final class HerdrTerminalTextView: NSTextView {
                isEverythingSelected || move.covers(min(anchor, head).row...max(anchor, head).row) {
                 // Another attachment took the pane's place: the selection stays on its text. Where that was not found, it goes.
                 // Everything stays everything.
-                func moved(_ point: GridPoint) -> GridPoint {
-                    let place = move.point(row: point.row, column: point.column)
-                    return GridPoint(row: place.row, column: place.column)
-                }
+                func moved(_ point: GridPoint) -> GridPoint { GridPoint(row: move.row(point.row), column: point.column) }
                 if isEverythingSelected {
                     let all = move.everything(to: (head.row, head.column), in: newScroll)
                     selectionAnchor = GridPoint(row: all.start.row, column: all.start.column)

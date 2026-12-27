@@ -82,7 +82,7 @@ A key every 100 ms on the shown stream, coloured 120×40, 50 ms each way (echo w
 | Question | Answer (measured) |
 |---|---|
 | Do both streams carry the same output? | Yes. What the second sends after its picture is, byte for byte, the end of what the first sent, in all 4 captures with output and no repaint. |
-| Are the rows the same? | Yes, except **one blank row that core leaves between the history and the screen**. With that rule, 10,589 rows of 4 captures (quiet, output, a 250 KB/s line, wrapped lines) mapped with 0 wrong. |
+| Are the rows the same? | Yes, except **one blank row that core leaves between the history and the screen** (wooloo no longer keeps it, see below). With that rule, 10,589 rows of 4 captures (quiet, output, a 250 KB/s line, wrapped lines) mapped with 0 wrong. |
 | Are both at the same output at some moment? | Under output of 20–200 KB/s, at about half of the frames, with at most 109 ms between two such moments. It took 1.6 s to get there once, with coloured output on a 250 KB/s line. At 2 MB/s the longest gap was 0.7 s. |
 | Is typed input kept in order across a swap? | Yes: 2,000 keys over 200 swaps arrived once and in order, with the old stream closed right after its last key. |
 | Does the program notice? | No focus event when the second attaches or the first closes. A later FOCUS 0 on the second gives the program its `ESC [ O`. |
@@ -128,14 +128,14 @@ Rejected:
 | | Today | Change |
 |---|---|---|
 | **Scroll position** | Lost: goes to the bottom | Scroll the new emulator to the mapped row |
-| **Selection** | Lost: its generation contains the attachment's id (read) | The surface says how rows moved (`from` generation, rows added, the blank row). `TerminalPaneView.show` moves the anchor and the head instead of clearing them. `selectedText` accepts the old generation for a copy made just before the next surface |
+| **Selection** | Lost: its generation contains the attachment's id (read) | The surface says how rows moved (`from` generation, rows added). `TerminalPaneView.show` moves the anchor and the head instead of clearing them. `selectedText` accepts the old generation for a copy made just before the next surface |
 | **Search** | Runs again and selects the newest match (read) | `VTSearch` selects the match at the mapped row, without scrolling |
 | **Kitty images** | Kept: `retire(handingOff:)` passes them on, tests exist | Nothing. The snapshot holds every placement, also those whose rows are only in the history (read). Add a test for that case |
 | **Typed input, held input, a click half done** | Kept, once and in order | Nothing |
 | **Queries, clipboard, echo pacing** | Kept (tests exist) | Nothing |
 | **Size** | Taken from another viewer | `resumed: true`, and drop the second stream if its reply has another size |
 
-**The row rule.** With both emulators at the same output, a row `n` rows above the end is `n` rows above the end of the other. Rows above the blank one are one further up.
+**The row rule.** With both emulators at the same output, a row `n` rows above the end is `n` rows above the end of the other.
 
 **When they are at the same output:** their bytes say so. What the second stream brings after its picture is, byte for byte, the end of what the first one brings. So each keeps the end of its output since the second attach was asked for:
 
@@ -193,10 +193,11 @@ Each phase is a pull request that is useful without the next.
 - `CoreTerminalPresentation.swift`: ask for the second attach off the thread that draws, with `resumed: true`; the check for the same output; the row mapping; no verdict on the alternate screen. `CoreInitialPaintScanner` reports a picture that starts again.
 - `HerdrSurface.swift` and `TerminalPaneView.swift`: the selection moves with its rows.
 - `Vendor/GhosttyVt/Sources/WoolooTerminalEngine/VTTerminal.swift`, `VTSearch.swift`: scroll to a row, select the match at a place.
-- Tests: `CoreFindHistoryTests` (the three failures above, a scrolled view, a selection, a selected match, the blank row, a reply with another size, output during the swap), `CoreKittyImageTests` (an image only in the history), `CoreTerminalInputTests` (scanner), and `resumed` in `FakeCoreServer`.
+- Tests: `CoreFindHistoryTests` (the three failures above, a scrolled view, a selection, a selected match, the seam between the history and the screen, a reply with another size, output during the swap), `CoreKittyImageTests` (an image only in the history), `CoreTerminalInputTests` (scanner), and `resumed` in `FakeCoreServer`.
 
 What the implementation adds to the design:
-- **The blank row is marked when it is drawn,** in each emulator, with a libghostty reference that follows it. Both attachments can have one, since the first also comes with a history. A copy across it leaves it out: the program never printed it, and otherwise the same selection would copy another text after the swap.
+- **The blank row is never drawn.** Between the history and the screen core 0.1.23 sends one line feed more than the screen has rows (measured, also with a full-screen program, coloured, wide and wrapped rows, and fewer lines than the screen has rows). `CoreHistorySeam` drops that one, and only when exactly that many come right before the screen is cleared, in the first picture; a core that sends as many as it takes is left alone. So the rows of both attachments are the program's, and nothing has to step over a blank one.
+- **Two things that core's bytes don't tell stay as they are.** Core leaves out the blank lines that end a history: three or twenty of them give the same bytes as none, so the last line with text is right above the screen. And it sends each row of a wrapped line as a line of its own, so a line that the seam cuts can't be joined: a wrapped one and one that ends at the last column give the same bytes.
 - **A search without a selected match starts again** in the new attachment, as today, and selects its newest match. There is no place to keep.
 - **The window tells the presentation which rows are selected,** so that their text can be compared.
 - **A stream is known by the generation its reply brought,** not by its number: core may give the number to another stream before the caller looks.
@@ -254,7 +255,7 @@ What the implementation adds to the design, or does otherwise:
 - **A history that is in, and waits for a full-screen program to end, doesn't hold up the other panes.**
 - **Asking doesn't skip the wait after a failure** (5 s, or 0.5 s after a repaint). A scroll wheel asks many times a second, and would otherwise do the same to core. The notice stays until the history is in or given up.
 - **"At once" is the next pass of the loop.** A history that comes by itself starts up to 0.25 s after its half second of quiet.
-- **What is owed may be a few lines.** For a find, "more" means more than a screenful. Here one row more than the blank one is enough.
+- **What is owed may be a few lines.** For a find, "more" means more than a screenful. Here one row more is enough.
 - **Select All takes in the older lines that come after it,** and a copy has them. It keeps no place, so it never refuses a swap. Output that comes later is not selected, as before.
 - **Dragging a selection above the first row asks for the history** too, once in each drag, and goes on when it is in.
 

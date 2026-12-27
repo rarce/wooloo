@@ -128,31 +128,6 @@ final class CoreFindWideningTests: XCTestCase {
         XCTAssertLessThanOrEqual(tail(all).bytes.count, 2 * CoreOutputTail.kept)
     }
 
-    /// Rows are named by their text here: `nil` is the blank row that Core leaves.
-    func testEveryRowIsFoundInTheOtherAttachment() {
-        func rows(_ printed: Range<Int>, blankAbove line: Int?) -> [Int?] {
-            printed.flatMap { $0 == line ? [nil, $0] : [$0] }
-        }
-        for oldBlank in [nil, 80, 95] as [Int?] {
-            for newBlank in [nil, 70, 80, 95] as [Int?] {
-                let old = rows(60..<100, blankAbove: oldBlank), new = rows(0..<100, blankAbove: newBlank)
-                // The numbers of the old rows start at 7, as after a trim.
-                let move = HerdrHistoryMove(from: 1, shift: new.count - old.count - 7,
-                                            oldBlankRow: old.firstIndex(of: nil).map { $0 + 7 }, newBlankRow: new.firstIndex(of: nil))
-                for (index, line) in old.enumerated() {
-                    let place = move.point(row: index + 7, column: 5)
-                    if let line {
-                        XCTAssertEqual(new[place.row], line, "blank above \(oldBlank ?? -1) and \(newBlank ?? -1)")
-                        XCTAssertEqual(place.column, 5)
-                    } else {
-                        XCTAssertEqual(new[place.row], oldBlank, "The blank row is the start of the next line")
-                        XCTAssertEqual(place.column, 0)
-                    }
-                }
-            }
-        }
-    }
-
     // MARK: The history of a pane whose screen came first (#561)
 
     private typealias Pane = CoreHistoryTurn.Pane

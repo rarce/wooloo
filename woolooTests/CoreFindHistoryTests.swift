@@ -466,7 +466,7 @@ final class CoreFindHistoryTests: XCTestCase {
         await h.stop()
     }
 
-    /// The view is across the blank row that Core left in the first attachment, which the new one has elsewhere.
+    /// The view is across the seam between the history and the screen of the first attachment, which the new one has elsewhere.
     func testAScrolledViewStaysOnItsText() async throws {
         let h = Harness()
         try await h.ready()
@@ -478,11 +478,10 @@ final class CoreFindHistoryTests: XCTestCase {
             core.initialPaintForAttach = { _ in FakeCore.paint(lines: lines, history: 3030) }
         }
         let text = h.view
-        XCTAssertEqual(text.filter(\.isEmpty).count, 1, "\(text)")
+        XCTAssertFalse(text.contains(""), "No row that nobody printed: \(text)")
         h.presentation.widenHistory(in: "t1")
         try await h.eventually("the switch") { (h.lines ?? 0) > 2000 }
-        XCTAssertEqual(h.view.first, text.first)
-        XCTAssertEqual(h.view.filter { !$0.isEmpty }.prefix(23), text.filter { !$0.isEmpty }.prefix(23))
+        XCTAssertEqual(h.view, text)
         await h.stop()
     }
 
@@ -492,13 +491,14 @@ final class CoreFindHistoryTests: XCTestCase {
         try await h.ready()
         try await h.eventually("a surface") { h.surfaces.value.last?.paneScrollback["t1"] != nil }
         let old = try XCTUnwrap(h.surfaces.value.last?.paneScrollback["t1"])
-        // From the history into the screen, across the blank row of each attachment; and on one side of it.
+        // From the history into the screen, across the seam of each attachment; and on one side of it.
         let ranges = [(10, 5, 90, 3), (3, 0, 20, 6), (85, 2, 95, 0), (12, 1, 12, 7)]
         let copy = { (range: (Int, Int, Int, Int)) in
             h.presentation.selectedText(in: "t1", generation: old.generation, fromRow: range.0, column: range.1, toRow: range.2, column: range.3)
         }
         let before = ranges.map(copy)
         XCTAssertTrue(before.allSatisfy { $0?.isEmpty == false }, "\(before)")
+        XCTAssertFalse(before[0]?.contains("\n\n") == true, "No row that nobody printed")
         h.select(3...95)
         h.presentation.widenHistory(in: "t1")
         try await h.eventually("the switch") { (h.lines ?? 0) > 2000 }
@@ -966,7 +966,7 @@ final class CoreFindHistoryTests: XCTestCase {
         return h
     }
 
-    /// The rows that came back into view include Core's blank one, which the other attachment has elsewhere.
+    /// The rows that came back into view go across the seam of the history and the screen, which the other attachment has elsewhere.
     func testAFindInATallerPaneBringsTheOlderLinesAndKeepsItsMatch() async throws {
         let h = try await resized("short-taller") { h in
             try await h.find("line", times: 40)

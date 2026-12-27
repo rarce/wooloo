@@ -669,7 +669,7 @@ final class TerminalMouseTests: XCTestCase {
         XCTAssertTrue(view.visibleSelectedRanges().isEmpty)
     }
 
-    /// #561: another attachment takes the pane's place, with its rows elsewhere. A row inserted by Core's blank one included.
+    /// #561: another attachment takes the pane's place, with its rows elsewhere.
     func testHistorySelectionStaysOnItsTextWhenAnotherAttachmentTakesThePane() {
         var reads: [(UInt64, Int, Int, Int, Int)] = [], selected: [TerminalSelectedRows?] = []
         show(historySurface(revision: 1, leftTop: 10))
@@ -685,8 +685,7 @@ final class TerminalMouseTests: XCTestCase {
         XCTAssertEqual(selected.count, said, "Said once")
         var moved = historySurface(revision: 2, leftTop: 1009, generation: 9, totalRows: 1050)
         let scrollback = moved.paneScrollback["w1:p1"]!
-        moved.paneScrollback["w1:p1"]!.move = HerdrHistoryMove(from: 1, shift: 1000, oldBlankRow: nil, newBlankRow: 1020,
-                                                                  rows: IndexSet(integersIn: 11...14))
+        moved.paneScrollback["w1:p1"]!.move = HerdrHistoryMove(from: 1, shift: 999, rows: IndexSet(integersIn: 11...14))
         TerminalRenderHarness.show(moved, in: view)
         XCTAssertEqual(view.visibleSelectedRanges().map(\.row), [1, 2], "The same rows on screen")
         XCTAssertEqual(view.visibleSelectedRanges().map(\.columns), [2..<10, 0..<6])
@@ -704,7 +703,7 @@ final class TerminalMouseTests: XCTestCase {
         other.revision = 4
         other.paneScrollback["w1:p1"] = HerdrPaneScrollback(generation: 11, topRow: scrollback.topRow, minRow: 0, totalRows: 1050, cols: 10,
                                                             viewportRows: 4, isAlternateScreen: false,
-                                                            move: HerdrHistoryMove(from: 10, shift: 5, oldBlankRow: nil, newBlankRow: nil))
+                                                            move: HerdrHistoryMove(from: 10, shift: 5))
         TerminalRenderHarness.show(other, in: view)
         XCTAssertTrue(view.visibleSelectedRanges().isEmpty)
         XCTAssertEqual(selected.last, .some(nil))
@@ -737,8 +736,7 @@ final class TerminalMouseTests: XCTestCase {
         /// The pane's 4 rows, then the same after 1000 older ones.
         func surfaces(found: Bool) -> (HerdrSurface, HerdrSurface) {
             var after = historySurface(revision: 2, leftTop: 1000, generation: 9, totalRows: 1004)
-            after.paneScrollback["w1:p1"]!.move = HerdrHistoryMove(from: 1, shift: 1000, oldBlankRow: nil, newBlankRow: nil,
-                                                                   rows: found ? IndexSet(0...3) : IndexSet())
+            after.paneScrollback["w1:p1"]!.move = HerdrHistoryMove(from: 1, shift: 1000, rows: found ? IndexSet(0...3) : IndexSet())
             return (historySurface(revision: 1, leftTop: 0, totalRows: 4), after)
         }
         for found in [true, false] {
@@ -752,7 +750,7 @@ final class TerminalMouseTests: XCTestCase {
             XCTAssertEqual(selected.last, TerminalSelectedRows(paneID: "w1:p1", generation: 9, rows: 0...1003, isAll: true))
             // And again, for what a find brings after that.
             var deeper = historySurface(revision: 3, leftTop: 1500, generation: 11, totalRows: 1504)
-            deeper.paneScrollback["w1:p1"]!.move = HerdrHistoryMove(from: 9, shift: 500, oldBlankRow: nil, newBlankRow: nil)
+            deeper.paneScrollback["w1:p1"]!.move = HerdrHistoryMove(from: 9, shift: 500)
             TerminalRenderHarness.show(deeper, in: view)
             XCTAssertEqual(copied(), "text")
             XCTAssertEqual(reads.last, [11, 0, 0, 1503, 10])
@@ -800,7 +798,7 @@ final class TerminalMouseTests: XCTestCase {
         view.performDragAutoscroll()
         XCTAssertEqual(asked, ["w1:p1", "w1:p1"])
         var after = historySurface(revision: 2, leftTop: 1000, generation: 9, totalRows: 1004)
-        after.paneScrollback["w1:p1"]!.move = HerdrHistoryMove(from: 1, shift: 1000, oldBlankRow: nil, newBlankRow: nil, rows: IndexSet(0...3))
+        after.paneScrollback["w1:p1"]!.move = HerdrHistoryMove(from: 1, shift: 1000, rows: IndexSet(0...3))
         TerminalRenderHarness.show(after, in: view)
         XCTAssertFalse(view.visibleSelectedRanges().isEmpty)
         view.performDragAutoscroll()
@@ -813,8 +811,7 @@ final class TerminalMouseTests: XCTestCase {
         show(historySurface(revision: 1, leftTop: 10))
         drag(from: (2, 1), to: (6, 2))
         var moved = historySurface(revision: 2, leftTop: 1009, generation: 9, totalRows: 1050)
-        moved.paneScrollback["w1:p1"]!.move = HerdrHistoryMove(from: 1, shift: 1000, oldBlankRow: nil, newBlankRow: 1020,
-                                                              rows: IndexSet([10, 11, 13]))
+        moved.paneScrollback["w1:p1"]!.move = HerdrHistoryMove(from: 1, shift: 1000, rows: IndexSet([10, 11, 13]))
         TerminalRenderHarness.show(moved, in: view)
         XCTAssertTrue(view.visibleSelectedRanges().isEmpty)
     }

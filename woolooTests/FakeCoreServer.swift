@@ -825,8 +825,8 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
 }
 
 extension FakeCore {
-    /// A first picture as herdr-core 0.1.23 draws it: the history, one line feed more than the screen has rows, which leaves a
-    /// blank row above the screen, and the screen, which `screen` fills from its first row. `alternate` is a full-screen
+    /// A first picture as herdr-core 0.1.23 draws it: the history, one line feed more than the screen has rows, which would leave
+    /// a blank row above the screen, and the screen, which `screen` fills from its first row. `alternate` is a full-screen
     /// program's screen in front of it.
     static func paint(history: [String], screen: [String], rows: Int = 24, alternate: String? = nil, finished: Bool = true) -> Data {
         var text = "\u{18}\u{1b}[!p\u{1b}[?2004l\u{1b}[H\u{1b}[2J"
