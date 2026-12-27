@@ -1130,8 +1130,11 @@ struct ReviewSurfaceView: View {
             whitespace: session.options.ignoresWhitespace ? session.whitespace.summary : nil)
     }
 
-    /// One step of the toolbar, for `header` and for the test that measures it.
-    func headerRow(_ fit: ReviewToolbar.Fit) -> some View {
+    /// A step of the toolbar for the test that measures it. Erased: the row's own type has parts of SwiftUI that Xcode 26
+    /// does not let another module link.
+    func measuredRow(_ fit: ReviewToolbar.Fit) -> AnyView { AnyView(headerRow(fit)) }
+
+    private func headerRow(_ fit: ReviewToolbar.Fit) -> some View {
         let toolbar = toolbar, name = toolbar.name
         return HStack(spacing: ReviewToolbar.spacing(fit)) {
             Menu {

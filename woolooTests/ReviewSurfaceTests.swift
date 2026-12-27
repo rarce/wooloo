@@ -93,7 +93,7 @@ final class ReviewSurfaceTests: XCTestCase {
                 let view = ReviewSurfaceView(session: session, worktrees: [entry])
                 for size in [11.0, 13, 17] {
                     for fit in ReviewToolbar.Fit.allCases {
-                        let row = NSHostingView(rootView: view.headerRow(fit).font(.system(size: size)).fixedSize()).fittingSize.width
+                        let row = NSHostingView(rootView: view.measuredRow(fit).font(.system(size: size)).fixedSize()).fittingSize.width
                         let expected = view.toolbar.width(fit, text: size)
                         XCTAssertGreaterThanOrEqual(expected, row, "\(scope), \(label), text \(size), \(fit)")
                         if #available(macOS 26, *) { XCTAssertLessThan(expected, row + 40, "\(scope), \(label), text \(size), \(fit)") }
