@@ -40,7 +40,8 @@ The cycle is ⌃⌘↓ (next change), ⌥⌘P (read it), ⌃⌘⌫ (revert it, f
   review (the find bar) the same key does what it always did there: ⌘⌫ deletes the line in a terminal and trashes in
   the explorer, ⌥⌘N is New Folder in the explorer.
 - ⌘F belongs to one view at a time: the editor with a file document in focus, a terminal when no document is, and
-  the review when it is the focused document.
+  the review when it is the focused document. The menu bar shows it on that view's Find, and on none while there is
+  nothing to find in: a disabled item with the key would keep it from the others (#573).
 - A terminal acts on Herdr's direct ⌘ bindings only while it is the first responder, so a terminal beside the
   review never takes a review key. A prefix typed just before the keyboard leaves the terminal is dropped.
 - The command palette lists and runs the commands against what applied when it opened, then gives the table the
