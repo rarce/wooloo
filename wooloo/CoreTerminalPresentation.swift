@@ -1927,20 +1927,16 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         return switched
     }
 
-    /// Where the selected match is in rows that end elsewhere, and the first row of the view that shows the same there; nil to
-    /// stay at the end.
-    private typealias FoundPlace = (match: (row: Int, offset: Int), top: Int?)
+    /// Where the selected match is in rows that end elsewhere, and the first row of the view that shows the same there.
+    private typealias FoundPlace = (match: (row: Int, offset: Int), top: Int)
 
     private static func place(ofMatchIn shown: VTTerminal, in other: VTTerminal) -> FoundPlace? {
         guard let old = shown.selectedMatchRow, let (row, match) = other.placeOfSelectedMatch(in: shown) else { return nil }
         let state = shown.scrollbackState, view = state.topRow..<state.topRow + state.viewportRows
-        guard view.contains(old) else {
-            // They scrolled on from it.
-            if shown.isAtBottom { return (match, nil) }
-            return other.place(ofRow: state.topRow, in: shown).map { (match, $0.row) }
-        }
-        let there = other.scrollbackState
-        if shown.isAtBottom, row >= there.minRow + there.totalRows - there.viewportRows { return (match, nil) }
+        // They may have scrolled on from it.
+        guard view.contains(old) else { return other.place(ofRow: state.topRow, in: shown).map { (match, $0.row) } }
+        // The same text never takes more rows there than here, where the rows from before a resize still end a line each: a view
+        // at the end stays at the end.
         return (match, row - (old - state.topRow))
     }
 
@@ -1956,7 +1952,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         candidate.moveGeneration = candidate.scrollback().generation
         let top = live.scrollback().topRow
         if let found {
-            if let top = found.top { candidate.emulator.scroll(toRow: top) }
+            candidate.emulator.scroll(toRow: found.top)
         } else if !live.emulator.isAtBottom, place.rows.contains(top) {
             candidate.emulator.scroll(toRow: place.row(top))
         } else if !live.emulator.isAtBottom, live.debt?.isScrolledFor == true {

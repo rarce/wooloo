@@ -1296,7 +1296,9 @@ final class CoreFindHistoryTests: XCTestCase {
         try await h.eventually("all of it is searched") { h.presentation.findStatus(in: "t1").map { $0.complete && $0.total > 900 } == true }
         XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 5)
         XCTAssertEqual(selectedLine(h)?.line, line)
-        XCTAssertEqual(h.presentation.withEmulator("t1") { $0.isAtBottom }, true, "New output is still followed")
+        h.prints("more\r\n")
+        try await h.eventually("new output is still followed") { h.view.contains("more") }
+        XCTAssertEqual(h.presentation.withEmulator("t1") { $0.isAtBottom }, true)
         XCTAssertEqual(restarts.value, 0)
         let next = try await h.find("needle", request: 20)
         XCTAssertEqual(next?.index, 6)
@@ -1305,7 +1307,8 @@ final class CoreFindHistoryTests: XCTestCase {
 
     /// Someone who went on to an older match looks at that, whatever they scrolled for before.
     func testAnOlderMatchInAScrolledViewStaysAtItsPlaceWhenTheHistoryWrapsElsewhere() async throws {
-        let h = try await narrower()
+        // Lines of three rows each in both, which end at other columns: the eleventh match is above the last screen.
+        let h = try await narrower(ending: String(repeating: "z", count: 30))
         let restarts = Locked(0)
         h.presentation.onFindRestart = { _, _ in restarts.value += 1 }
         h.scrollUp(50)
@@ -1319,10 +1322,8 @@ final class CoreFindHistoryTests: XCTestCase {
         try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
         XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 11)
         XCTAssertEqual(selectedLine(h)?.line, selected?.line)
-        // As far below the top as it was, or as near as the end allows.
-        let bottom = h.presentation.withEmulator("t1") { $0.isAtBottom } == true
-        XCTAssertTrue(selectedLine(h)?.below == selected?.below || bottom)
-        XCTAssertTrue((0..<24).contains(selectedLine(h)?.below ?? -1))
+        XCTAssertEqual(selectedLine(h)?.below, selected?.below)
+        XCTAssertEqual(h.presentation.withEmulator("t1") { $0.isAtBottom }, false)
         XCTAssertEqual(restarts.value, 0)
         await h.stop()
     }
@@ -1372,17 +1373,18 @@ final class CoreFindHistoryTests: XCTestCase {
 
     /// Scrolled on from the match, the text in view stays in view.
     func testAViewScrolledAwayFromAnOlderMatchKeepsItsText() async throws {
-        let h = try await narrower()
+        let h = try await narrower(ending: String(repeating: "z", count: 30))
+        func firstLine() -> String? { h.view.first { $0.hasPrefix("line ") } }
         try await h.find("line", times: 2)
         h.scrollUp(50)
         try await h.eventually("it is asked for") { h.histories.count == 1 }
         try await h.eventually("at the top") { h.scrollback.map { $0.topRow == $0.minRow } == true }
-        let first = h.view[0]
-        XCTAssertFalse(first.isEmpty)
+        let first = firstLine()
+        XCTAssertNotNil(first)
         h.core.update { $0.holdReplyIf = nil }
         h.server.releaseReplies()
         try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
-        XCTAssertTrue(h.view[0].contains(first) || first.contains(h.view[0]), "\(first) became \(h.view[0])")
+        XCTAssertEqual(firstLine(), first)
         XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 2)
         await h.stop()
     }
@@ -1424,7 +1426,12 @@ final class CoreFindHistoryTests: XCTestCase {
         h.server.releaseReplies()
         try await Task.sleep(for: .seconds(3))
         XCTAssertLessThan(h.lines ?? 0, 100)
+        // Nor for the place of an older match.
+        try await h.find("line", times: 3)
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertLessThan(h.lines ?? 0, 100)
         XCTAssertEqual(h.copy(rows, of: first), text)
+        h.presentation.endFind()
         // Everything is selected instead: that takes in the older lines, and no text is lost by them.
         h.presentation.setSelection(TerminalSelectedRows(paneID: "t1", generation: first.generation,
                                                          rows: first.minRow...first.minRow + first.totalRows - 1, isAll: true))
