@@ -669,6 +669,58 @@ final class TerminalMouseTests: XCTestCase {
         XCTAssertTrue(view.visibleSelectedRanges().isEmpty)
     }
 
+    /// #561: another attachment takes the pane's place, with its rows elsewhere. A row inserted by Core's blank one included.
+    func testHistorySelectionStaysOnItsTextWhenAnotherAttachmentTakesThePane() {
+        var reads: [(UInt64, Int, Int, Int, Int)] = [], selected: [TerminalSelectedRows?] = []
+        show(historySurface(revision: 1, leftTop: 10))
+        view.readSelectedText = { _, generation, r0, c0, r1, c1 in
+            reads.append((generation, r0, c0, r1, c1))
+            return "text"
+        }
+        view.onSelectionChanged = { selected.append($0) }
+        drag(from: (2, 1), to: (6, 2))
+        XCTAssertEqual(selected.last, TerminalSelectedRows(paneID: "w1:p1", generation: 1, rows: 11...12))
+        let said = selected.count
+        view.mouseDragged(with: event(.leftMouseDragged, 6, 2))
+        XCTAssertEqual(selected.count, said, "Said once")
+        var moved = historySurface(revision: 2, leftTop: 1009, generation: 9, totalRows: 1050)
+        let scrollback = moved.paneScrollback["w1:p1"]!
+        moved.paneScrollback["w1:p1"]!.move = HerdrHistoryMove(from: 1, shift: 1000, oldBlankRow: nil, newBlankRow: 1020,
+                                                                  rows: IndexSet(integersIn: 11...14))
+        TerminalRenderHarness.show(moved, in: view)
+        XCTAssertEqual(view.visibleSelectedRanges().map(\.row), [1, 2], "The same rows on screen")
+        XCTAssertEqual(view.visibleSelectedRanges().map(\.columns), [2..<10, 0..<6])
+        XCTAssertEqual(selected.last, TerminalSelectedRows(paneID: "w1:p1", generation: 9, rows: 1010...1011))
+        XCTAssertEqual(copied(), "text")
+        // The surfaces after it say so too, and move nothing twice.
+        moved.revision = 3
+        TerminalRenderHarness.show(moved, in: view)
+        XCTAssertEqual(view.visibleSelectedRanges().map(\.row), [1, 2])
+        // Extended, it is read again: from where it started, with the new rows.
+        click(6, 3, flags: .shift)
+        XCTAssertEqual(reads.last.map { [Int($0.0), $0.1, $0.2, $0.3, $0.4] }, [9, 1010, 2, 1012, 6])
+        // A move from other rows than the selected ones says nothing about them.
+        var other = moved
+        other.revision = 4
+        other.paneScrollback["w1:p1"] = HerdrPaneScrollback(generation: 11, topRow: scrollback.topRow, minRow: 0, totalRows: 1050, cols: 10,
+                                                            viewportRows: 4, isAlternateScreen: false,
+                                                            move: HerdrHistoryMove(from: 10, shift: 5, oldBlankRow: nil, newBlankRow: nil))
+        TerminalRenderHarness.show(other, in: view)
+        XCTAssertTrue(view.visibleSelectedRanges().isEmpty)
+        XCTAssertEqual(selected.last, .some(nil))
+    }
+
+    /// Where the same text was not found, nothing is selected rather than something else.
+    func testHistorySelectionGoesWhenItsTextIsNotInTheNewAttachment() {
+        show(historySurface(revision: 1, leftTop: 10))
+        drag(from: (2, 1), to: (6, 2))
+        var moved = historySurface(revision: 2, leftTop: 1009, generation: 9, totalRows: 1050)
+        moved.paneScrollback["w1:p1"]!.move = HerdrHistoryMove(from: 1, shift: 1000, oldBlankRow: nil, newBlankRow: 1020,
+                                                              rows: IndexSet([10, 11, 13]))
+        TerminalRenderHarness.show(moved, in: view)
+        XCTAssertTrue(view.visibleSelectedRanges().isEmpty)
+    }
+
     func testDoubleClickReadsSelectedTextOnce() {
         var readCount = 0
         show(historySurface(revision: 1, leftTop: 10))

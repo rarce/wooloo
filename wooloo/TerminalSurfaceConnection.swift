@@ -108,6 +108,7 @@ extension TerminalSurfaceConnection {
     func searchedLines(in paneID: String) -> Int? { nil }
     func widenHistory(in paneID: String) {}
     func cancelWidening() {}
+    func setSelection(_ selection: TerminalSelectedRows?) {}
     func selectedText(in paneID: String, generation: UInt64,
                       fromRow startRow: Int, column startColumn: Int,
                       toRow endRow: Int, column endColumn: Int) -> String? { nil }

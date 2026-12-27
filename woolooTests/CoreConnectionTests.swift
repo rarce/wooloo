@@ -2366,6 +2366,36 @@ extension CoreConnectionTests {
         try assertCredited(5, core, server, connection, channels[0])
     }
 
+    /// #561: whoever opened a stream learns late that it ended, when its number may be another stream's.
+    func testAStreamIsKnownByTheGenerationItsReplyBrought() throws {
+        let (core, server, connection, channels) = try streams(1)
+        func open() throws -> (channel: UInt32, generation: UUID?) {
+            let opened = try connection.open("terminal.attach", ["terminal": "t1", "cols": 80, "rows": 24], as: CoreAttachResult.self)
+            return (opened.result.channel, opened.generation)
+        }
+        let first = try open()
+        XCTAssertNotEqual(first.channel, channels[0])
+        server.send(Data("old".utf8), on: first.channel)
+        server.closeChannel(first.channel)
+        core.lock.withLock { server.recycledChannel = first.channel }
+        let second = try open()
+        XCTAssertEqual(second.channel, first.channel)
+        XCTAssertNotEqual(second.generation, first.generation)
+        server.send(Data("new".utf8), on: second.channel)
+        _ = try attach(connection)
+        // The first one's owner gets nothing that is not its own, and closes nothing.
+        var ended = false
+        connection.route(channel: first.channel, ifActiveGeneration: first.generation, onData: { XCTFail("\($0)") }, onClose: { ended = true })
+        XCTAssertTrue(ended)
+        ended = false
+        connection.discard(channel: first.channel, ifActiveGeneration: first.generation)
+        var received = Data()
+        connection.route(channel: second.channel, ifActiveGeneration: second.generation, onData: { received += $0 }, onClose: { ended = true })
+        XCTAssertEqual(String(decoding: received, as: UTF8.self), "new")
+        XCTAssertFalse(ended)
+        XCTAssertFalse(server.recordedFrames().contains { $0.kind == .close && $0.channel == second.channel })
+    }
+
     /// `route` hands these over on its caller's thread, while the reader already waits for more.
     func testBytesBeforeTheRouteAreCreditedExactlyOnceTaken() throws {
         let (core, server, connection, channels) = try streams(1)

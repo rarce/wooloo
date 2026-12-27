@@ -1744,6 +1744,52 @@ extension CoreTerminalInputTests {
         }
     }
 
+    /// A second start before the end: Core gave the first picture up halfway (#561).
+    func testInitialPaintScannerReportsAPictureThatStartsAgain() {
+        let start = "\u{18}\u{1b}[!p\u{1b}[?2004l", end = "\u{1b}[?9001l"
+        let cut = Data((start + "line 1\r\nli" + start + "screen" + end).utf8)
+        for split in 0...cut.count {
+            var scanner = CoreInitialPaintScanner()
+            scanner.append(cut.prefix(split))
+            scanner.append(cut.suffix(cut.count - split))
+            XCTAssertTrue(scanner.wasCut, "split at \(split)")
+        }
+        var whole = CoreInitialPaintScanner()
+        whole.append(Data((start + "screen" + end).utf8))
+        XCTAssertFalse(whole.wasCut)
+        // What the program itself sends later is not a picture of Core's.
+        whole.append(Data("\u{1b}[!p".utf8))
+        XCTAssertFalse(whole.wasCut)
+        XCTAssertFalse(whole.isPainting)
+        // Core's starts with a CAN, whatever frame it comes in, and its end is where the output goes on.
+        whole.append(Data("text\u{18}".utf8))
+        whole.append(Data("\u{1b}[!p\u{1b}[?2004lscr".utf8))
+        XCTAssertTrue(whole.wasCut)
+        XCTAssertTrue(whole.isPainting)
+        XCTAssertNil(whole.pictureEnd)
+        whole.append(Data("een\u{1b}[?9001lon".utf8))
+        XCTAssertFalse(whole.isPainting)
+        XCTAssertEqual(whole.pictureEnd, 11)
+    }
+
+    /// Where the blank row is looked for: the main screen is drawn, and nothing after it is.
+    func testInitialPaintScannerFindsTheEndOfTheMainScreen() {
+        for rest in ["\u{1b}[?9001l", "\u{1b}[?9001h", "\u{1b}[?1049hfull screen\u{1b}[?9001l"] {
+            let main = Data("\u{18}\u{1b}[!p\u{1b}[?2004l\u{1b}[?1049lline\r\n\u{1b}[0m".utf8), paint = main + Data((rest + "after").utf8)
+            for split in 0...paint.count {
+                var scanner = CoreInitialPaintScanner(), found: [Int] = []
+                scanner.append(paint.prefix(split))
+                if let end = scanner.mainScreenEnd { found.append(end) }
+                scanner.append(paint.suffix(paint.count - split))
+                if let end = scanner.mainScreenEnd { found.append(split + end) }
+                XCTAssertEqual(found.count, 1, "split at \(split)")
+                // A sequence cut in two is written in two: its start is with the emulator already, and prints nothing.
+                let expected = split > main.count && split < main.count + rest.prefix(8).count ? split : main.count
+                XCTAssertEqual(found.first, expected, "split at \(split)")
+            }
+        }
+    }
+
     func testInitialPaintScannerIgnoresTrailerInsideOSCAndIsolatedLiveMode() {
         var scanner = CoreInitialPaintScanner()
         scanner.append(Data("\u{1b}[?9001h".utf8))

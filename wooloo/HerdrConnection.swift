@@ -2149,6 +2149,9 @@ final class HerdrStore: ObservableObject {
         surfaceStream?.cancelWidening()
     }
 
+    /// The rows with selected text, if any: a deeper attachment takes the pane's place only if it has the same text there.
+    func setTerminalSelection(_ selection: TerminalSelectedRows?) { surfaceStream?.setSelection(selection) }
+
     func selectedTerminalText(in paneID: String, generation: UInt64,
                               fromRow startRow: Int, column startColumn: Int,
                               toRow endRow: Int, column endColumn: Int) -> String? {

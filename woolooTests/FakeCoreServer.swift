@@ -31,6 +31,8 @@ final class FakeCore: @unchecked Sendable {
     var overrides: [String: ([String: Any]) -> Any?] = [:]
     /// A `terminal.attach` asking for more history than this is refused, as a core with a limit would (#483).
     var refusesHistoryAbove: Int?
+    /// The size another viewer gave a terminal: an attach that says `resumed` leaves it, and any other active one takes it back.
+    var sizeByAnotherViewer: [String: (cols: Int, rows: Int)] = [:]
     var calls: [Call] = []
     var trace: [String] = []
     /// Methods whose replies wait for `FakeCoreServer.releaseReplies()`, as from a slow core.
@@ -751,7 +753,13 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 backlog[channel] = nil
                 attachChannels.append(channel)
                 let terminal = core.terminals.first { $0.address == params["terminal"] as? String }
-                result = ["channel": channel, "terminal": try terminal.map(encoded) ?? [:],
+                var facts = try terminal.map(encoded) as? [String: Any] ?? [:]
+                if params["observe"] as? Bool != true, let address = terminal?.address {
+                    if params["resumed"] as? Bool != true { core.sizeByAnotherViewer[address] = nil }
+                    facts["cols"] = core.sizeByAnotherViewer[address]?.cols ?? params["cols"]
+                    facts["rows"] = core.sizeByAnotherViewer[address]?.rows ?? params["rows"]
+                }
+                result = ["channel": channel, "terminal": facts,
                           "resize_notifications": params["resize_notifications"] as? Bool == true
                               && core.features.contains("resize_notifications"),
                           "automatic_input": true]
@@ -813,5 +821,27 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
 
     private func encoded<Value: Encodable>(_ value: Value) throws -> Any {
         try JSONSerialization.jsonObject(with: JSONEncoder().encode(value))
+    }
+}
+
+extension FakeCore {
+    /// A first picture as herdr-core 0.1.23 draws it: the history, one line feed more than the screen has rows, which leaves a
+    /// blank row above the screen, and the screen, which `screen` fills from its first row. `alternate` is a full-screen
+    /// program's screen in front of it.
+    static func paint(history: [String], screen: [String], rows: Int = 24, alternate: String? = nil, finished: Bool = true) -> Data {
+        var text = "\u{18}\u{1b}[!p\u{1b}[?2004l\u{1b}[H\u{1b}[2J"
+        if !history.isEmpty {
+            text += history.joined(separator: "\r\n") + "\r" + String(repeating: "\n", count: rows + 1) + "\u{1b}[H\u{1b}[2J"
+        }
+        text += screen.map { $0 + "\r\n" }.joined()
+        if let alternate { text += "\u{1b}[?1049h\u{1b}[H" + alternate }
+        return Data((text + (finished ? "\u{1b}[?9001l" : "")).utf8)
+    }
+
+    /// The picture of a terminal that printed `lines`: those that fit above the cursor's row are on the screen, and `history`
+    /// of the others come with it.
+    static func paint(lines: [String], history: Int, rows: Int = 24, alternate: String? = nil, finished: Bool = true) -> Data {
+        paint(history: Array(lines.dropLast(rows - 1).suffix(history)), screen: lines.suffix(rows - 1), rows: rows,
+              alternate: alternate, finished: finished)
     }
 }
