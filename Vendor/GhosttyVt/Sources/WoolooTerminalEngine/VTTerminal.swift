@@ -723,13 +723,54 @@ public final class VTTerminal {
     /// there at once, and the rest is searched in steps as always. Nothing if it has none selected, or one whose row is not
     /// here (nil): there is no place to keep, and a new search selects one here.
     public func continueSearch(of other: VTTerminal, row: (Int) -> Int?) {
-        guard let theirs = other.search, let place = theirs.selected, let row = row(place.row) else { return }
+        guard let place = other.search?.selected, let row = row(place.row) else { return }
+        continueSearch(of: other, at: (row, place.offset))
+    }
+
+    /// The same, with the selected match at `match`.
+    public func continueSearch(of other: VTTerminal, at match: (row: Int, offset: Int)) {
+        guard let theirs = other.search else { return }
         endSearch()
         search = VTSearchIndex(like: theirs)
         stepSearch()
-        search?.expectSelection(at: VTSearchPlace(row: row, offset: place.offset))
+        search?.expectSelection(at: VTSearchPlace(row: match.row, offset: match.offset))
         pinSelection()
         readShownMatches()
+    }
+
+    /// How many rows `place(ofRow:in:)` compares at most: a few milliseconds.
+    static let comparedRows = 4000
+
+    /// Where the text that starts `row` of `other` is here, when the lines of the two wrap at other columns: everything from
+    /// there to the end must be the same here, but for blanks and where the rows end. Nil if it isn't, or is too long.
+    public func place(ofRow row: Int, in other: VTTerminal) -> (row: Int, offset: Int)? {
+        place(of: VTSearchPlace(row: row, offset: 0), in: other).map { ($0.row, $0.offset) }
+    }
+
+    /// The same for the match that `other` has selected: the row where its text starts, and the match to select. That is another
+    /// one where a row ends within the text here: the next newer one, from which the next older one is the same as before.
+    public func placeOfSelectedMatch(in other: VTTerminal) -> (row: Int, match: (row: Int, offset: Int))? {
+        guard let theirs = other.search, let selected = theirs.selected, let place = place(of: selected, in: other) else { return nil }
+        var older: VTSearchPlace?, newer: VTSearchPlace?
+        let first = max(prunedRows, place.row - rows), end = prunedRows + scrollPosition.total
+        searchText(first..<end).matches(of: theirs.needle, startingIn: first..<end) { start, _ in
+            if start < place { older = start } else if newer == nil { newer = start }
+        }
+        return (newer ?? older).map { (place.row, ($0.row, $0.offset)) }
+    }
+
+    private func place(of place: VTSearchPlace, in other: VTTerminal) -> VTSearchPlace? {
+        let theirEnd = other.prunedRows + other.scrollPosition.total
+        guard place.row >= other.prunedRows, place.row < theirEnd, theirEnd - place.row <= Self.comparedRows else { return nil }
+        let ink = other.searchText(place.row..<theirEnd).inked(from: place)
+        let end = prunedRows + scrollPosition.total
+        var count = theirEnd - place.row + rows
+        while true {
+            let first = max(prunedRows, end - count)
+            let found = searchText(first..<end).place(ofLast: ink)
+            guard found.isShort, first > prunedRows, count < 2 * Self.comparedRows else { return found.place }
+            count *= 2
+        }
     }
 
     /// One bounded step of the search: copies the next rows and searches them. True once it has caught up with the

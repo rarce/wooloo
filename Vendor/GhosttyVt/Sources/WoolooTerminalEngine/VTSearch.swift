@@ -106,6 +106,26 @@ struct VTSearchText {
         }
     }
 
+    /// The bytes that are not blank from `place` on, whatever row each is in.
+    func inked(from place: VTSearchPlace) -> [UInt8] {
+        guard let row = rows.first(where: { $0.row == place.row }) else { return [] }
+        return bytes[min(row.start + place.offset, bytes.count)...].filter { $0 != 0x20 && $0 != 0x0a }
+    }
+
+    /// Where the last bytes that are not blank start, if they are `ink`; `isShort` when there are fewer here.
+    func place(ofLast ink: [UInt8]) -> (place: VTSearchPlace?, isShort: Bool) {
+        var at = bytes.count, left = ink.count
+        while left > 0 {
+            guard at > 0 else { return (nil, true) }
+            at -= 1
+            if bytes[at] == 0x20 || bytes[at] == 0x0a { continue }
+            left -= 1
+            guard bytes[at] == ink[left] else { return (nil, false) }
+        }
+        guard !ink.isEmpty, let row = rows.last(where: { $0.start <= at }) else { return (nil, false) }
+        return (VTSearchPlace(row: row.row, offset: at - row.start), false)
+    }
+
     static func folded(_ text: String) -> [UInt8] { text.utf8.map { $0 &- 0x41 < 26 ? $0 | 0x20 : $0 } }
 }
 

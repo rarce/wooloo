@@ -77,10 +77,12 @@ enum CoreFindWidening {
     /// What becomes of a candidate that holds more, `since` it could first take the pane's place. It does so as soon as both
     /// streams are at the `same` output and everything that has a place keeps it (`keeps`, asked only then). Later it also does
     /// if no text the person chose is lost by it (`holds`: selected text, or a view scrolled by hand, but not by the scroll that
-    /// asked for these lines); a search then starts again. If some is, the candidate goes, and the pane stays as it is.
-    static func step(same: Bool, keeps: () -> Bool, holds: Bool, now: TimeInterval, since: TimeInterval) -> Step {
+    /// asked for these lines); a search then starts again. If some is, it is looked for in rows that end elsewhere (`follows`).
+    /// Where that finds nothing the candidate goes, and the pane stays as it is.
+    static func step(same: Bool, keeps: () -> Bool, holds: Bool, follows: () -> Bool = { false }, now: TimeInterval,
+                     since: TimeInterval) -> Step {
         if same, keeps() { return .change(keeping: true) }
-        if !holds, now >= since + levelLimit { return .change(keeping: same) }
+        if now >= since + levelLimit, !holds || follows() { return .change(keeping: same) }
         return now >= since + hardLimit ? .drop(.place) : .wait
     }
 

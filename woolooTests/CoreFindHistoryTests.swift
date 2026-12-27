@@ -1,4 +1,5 @@
 import AppKit
+import WoolooTerminalEngine
 import XCTest
 @testable import wooloo
 
@@ -1230,9 +1231,9 @@ final class CoreFindHistoryTests: XCTestCase {
     }
 
     /// Long lines that wrapped before the pane was made narrower are elsewhere in the picture of the second stream.
-    private func narrower() async throws -> Harness {
+    private func narrower(ending: String = "") async throws -> Harness {
         let h = Harness(remote: true).typing()
-        let lines = (0..<3000).map { "line \($0) " + String(repeating: "abcdefghij", count: 9) }
+        let lines = (0..<3000).map { "line \($0) " + String(repeating: "abcdefghij", count: 9) + ending }
         h.core.update { $0.initialPaintForAttach = { params in
             let cols = params["cols"] as? Int ?? 80
             let rows = lines.flatMap { line in stride(from: 0, to: line.count, by: cols).map { String(line.dropFirst($0).prefix(cols)) } }
@@ -1262,22 +1263,151 @@ final class CoreFindHistoryTests: XCTestCase {
         await h.stop()
     }
 
+    /// The number of the line that the selected match is in, and how far below the view's top it starts.
+    private func selectedLine(_ h: Harness) -> (line: Int, below: Int)? {
+        h.presentation.withEmulator("t1") { emulator -> (line: Int, below: Int)? in
+            let state = emulator.scrollbackState
+            guard let row = emulator.selectedMatchRow else { return nil }
+            for start in stride(from: row, to: max(state.minRow - 1, row - 5), by: -1) {
+                let words = emulator.rowTexts(start..<start + 1)[0].split(separator: " ")
+                if words.first == "line", words.count > 1, let number = Int(words[1]) { return (number, row - state.topRow) }
+            }
+            return nil
+        } ?? nil
+    }
+
+    /// The match is on the last screen, so nothing is scrolled: it is what the person looks at all the same.
+    func testAnOlderMatchOnTheLastScreenStaysSelectedWhenTheHistoryWrapsElsewhere() async throws {
+        let h = try await narrower(ending: " needle")
+        let restarts = Locked(0)
+        h.presentation.onFindRestart = { _, _ in restarts.value += 1 }
+        h.scrollUp(50)
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        try await h.find("needle", times: 5)
+        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 5)
+        XCTAssertEqual(h.presentation.withEmulator("t1") { $0.isAtBottom }, true)
+        let line = selectedLine(h)?.line
+        XCTAssertNotNil(line)
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 5)
+        XCTAssertEqual(selectedLine(h)?.line, line)
+        try await h.eventually("all of it is searched") { h.presentation.findStatus(in: "t1").map { $0.complete && $0.total > 900 } == true }
+        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 5)
+        XCTAssertEqual(selectedLine(h)?.line, line)
+        XCTAssertEqual(h.presentation.withEmulator("t1") { $0.isAtBottom }, true, "New output is still followed")
+        XCTAssertEqual(restarts.value, 0)
+        let next = try await h.find("needle", request: 20)
+        XCTAssertEqual(next?.index, 6)
+        await h.stop()
+    }
+
     /// Someone who went on to an older match looks at that, whatever they scrolled for before.
-    func testAnOlderMatchInANarrowerPaneIsNotGivenUpForTheHistory() async throws {
+    func testAnOlderMatchInAScrolledViewStaysAtItsPlaceWhenTheHistoryWrapsElsewhere() async throws {
         let h = try await narrower()
         let restarts = Locked(0)
         h.presentation.onFindRestart = { _, _ in restarts.value += 1 }
         h.scrollUp(50)
         try await h.eventually("it is asked for") { h.histories.count == 1 }
-        try await h.find("line", times: 9)
-        try await h.eventually("the match is shown") { h.presentation.findStatus(in: "t1")?.index == 9 }
-        try await Task.sleep(for: .milliseconds(200))
+        try await h.find("line", times: 11)
+        XCTAssertEqual(h.presentation.withEmulator("t1") { $0.isAtBottom }, false)
+        let selected = selectedLine(h)
+        XCTAssertNotNil(selected)
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 11)
+        XCTAssertEqual(selectedLine(h)?.line, selected?.line)
+        // As far below the top as it was, or as near as the end allows.
+        let bottom = h.presentation.withEmulator("t1") { $0.isAtBottom } == true
+        XCTAssertTrue(selectedLine(h)?.below == selected?.below || bottom)
+        XCTAssertTrue((0..<24).contains(selectedLine(h)?.below ?? -1))
+        XCTAssertEqual(restarts.value, 0)
+        await h.stop()
+    }
+
+    func testTheTextOfAMatchIsFoundInRowsThatEndElsewhere() throws {
+        /// `lines` as core paints them, a row each, and then at `cols`.
+        func terminal(_ lines: [String], at painted: Int, cols: Int) throws -> VTTerminal {
+            let terminal = try VTTerminal(cols: painted, rows: 6)
+            let rows = lines.flatMap { line in stride(from: 0, to: max(line.count, 1), by: painted).map { String(line.dropFirst($0).prefix(painted)) } }
+            terminal.write(Data(rows.joined(separator: "\r\n").utf8))
+            try terminal.resize(cols: cols, rows: 6, cellWidth: 8, cellHeight: 16)
+            return terminal
+        }
+        let lines = (0..<40).map { "\($0) é \(String(repeating: "x", count: 25)) needle end" }
+        let shown = try terminal(Array(lines.suffix(20)), at: 30, cols: 20)
+        for cols in [20, 22] {
+            shown.endSearch()
+            let other = try terminal(lines, at: cols, cols: cols)
+            for _ in 0..<7 { _ = shown.find("needle") }
+            let (row, match) = try XCTUnwrap(other.placeOfSelectedMatch(in: shown))
+            XCTAssertEqual(row, match.row)
+            other.continueSearch(of: shown, at: match)
+            while !other.continueFind() {}
+            XCTAssertEqual(other.searchStatus()?.selected, 7)
+            XCTAssertEqual(other.searchStatus()?.total, 40)
+            let top = shown.scrollbackState.minRow
+            let place = try XCTUnwrap(other.place(ofRow: top, in: shown))
+            XCTAssertTrue(other.rowTexts(place.row..<place.row + 1)[0].hasPrefix("20 é"))
+        }
+        // "needle" goes over the end of a row in every line: another match is selected there.
+        let split = try terminal(["needle 0"] + lines + ["needle 1", "last"], at: 16, cols: 16)
+        let whole = try terminal(lines + ["needle 1", "last"], at: 60, cols: 60)
+        for _ in 0..<3 { _ = whole.find("needle") }
+        let found = try XCTUnwrap(split.placeOfSelectedMatch(in: whole))
+        XCTAssertLessThan(found.row, found.match.row)
+        XCTAssertEqual(split.rowTexts(found.match.row..<found.match.row + 1), ["needle 1"], "The next newer one that is there")
+        // Other text after it, or more than there is here.
+        whole.write(Data("\r\nmore".utf8))
+        XCTAssertNil(split.placeOfSelectedMatch(in: whole))
+        XCTAssertNil(try terminal(["needle 1", "last", "more"], at: 16, cols: 16).placeOfSelectedMatch(in: whole))
+        // Too long to compare.
+        let long = try VTTerminal(cols: 20, rows: 6)
+        long.write(Data(("needle\r\n" + (0..<4100).map { "\($0)\r\n" }.joined()).utf8))
+        XCTAssertNotNil(long.find("needle"))
+        XCTAssertNil(long.placeOfSelectedMatch(in: long))
+    }
+
+    /// Scrolled on from the match, the text in view stays in view.
+    func testAViewScrolledAwayFromAnOlderMatchKeepsItsText() async throws {
+        let h = try await narrower()
+        try await h.find("line", times: 2)
+        h.scrollUp(50)
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        try await h.eventually("at the top") { h.scrollback.map { $0.topRow == $0.minRow } == true }
+        let first = h.view[0]
+        XCTAssertFalse(first.isEmpty)
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        XCTAssertTrue(h.view[0].contains(first) || first.contains(h.view[0]), "\(first) became \(h.view[0])")
+        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 2)
+        await h.stop()
+    }
+
+    /// Where the text after the match is not the same, nothing says which one it is.
+    func testAnOlderMatchIsNotGivenUpForAHistoryWithOtherText() async throws {
+        let h = try await narrower()
+        let restarts = Locked(0)
+        h.presentation.onFindRestart = { _, _ in restarts.value += 1 }
+        h.scrollUp(50)
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        h.prints("only here\r\n", to: [h.channels[0]])
+        try await h.eventually("printed") {
+            h.presentation.withEmulator("t1") { emulator in
+                let state = emulator.scrollbackState
+                return emulator.rowTexts(state.minRow..<state.minRow + state.totalRows).contains("only here")
+            } == true
+        }
+        try await h.find("line", times: 4)
         let view = h.view
         h.core.update { $0.holdReplyIf = nil }
         h.server.releaseReplies()
         try await Task.sleep(for: .seconds(3.5))
         XCTAssertLessThan(h.lines ?? 0, 100)
-        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 9)
+        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 4)
         XCTAssertEqual(h.view, view)
         XCTAssertEqual(restarts.value, 0)
         await h.stop()

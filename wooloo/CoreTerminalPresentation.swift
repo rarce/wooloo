@@ -1883,12 +1883,14 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 let selected = selection.flatMap { $0.isAll ? nil : $0.rows }
                 let end = selection.flatMap { $0.isAll ? $0.rows.upperBound..<$0.rows.upperBound + 1 : nil }
                 let match = live.emulator.selectedMatchRow
-                // A new search selects the newest match, and shows it: a view that shows it already is not lost.
+                // A new search selects the newest match, and shows it: a view that shows it already is not lost. Who went on to an
+                // older one looks at that, also on the last screen, where nothing is scrolled.
                 let isNewestMatch = live.emulator.searchStatus()?.selected == 1
+                let isOnOlderMatch = match != nil && !isNewestMatch
                 let isOnNewestMatch = isNewestMatch && match.map(view.contains) == true
-                // Who scrolled to the top for this history wants it more than the place, unless they went on to an older match.
-                let isScrolledForIt = live.debt?.isScrolledFor == true && (match == nil || isNewestMatch)
-                var move: HerdrHistoryMove?
+                // Who scrolled to the top for this history wants it more than the place.
+                let isScrolled = !live.emulator.isAtBottom && !isOnNewestMatch && live.debt?.isScrolledFor != true
+                var move: HerdrHistoryMove?, place: FoundPlace?
                 let step = CoreFindWidening.step(
                     same: live.isLevel(with: candidate, now: now),
                     keeps: {
@@ -1900,7 +1902,13 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                         if !keeps { widening[terminal]?.candidateNextLook = now + 0.25 }
                         return keeps
                     },
-                    holds: selected != nil || !live.emulator.isAtBottom && !isOnNewestMatch && !isScrolledForIt,
+                    holds: selected != nil || isOnOlderMatch || isScrolled,
+                    follows: {
+                        guard selected == nil, isOnOlderMatch, now >= candidate.candidateNextLook else { return false }
+                        place = Self.place(ofMatchIn: live.emulator, in: candidate.emulator)
+                        if place == nil { widening[terminal]?.candidateNextLook = now + 0.25 }
+                        return place != nil
+                    },
                     now: now, since: since)
                 switch step {
                 case .wait: break
@@ -1910,7 +1918,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     // The pane still has only the usual history: a new find may ask again.
                     attachments[terminal]?.findTried = false
                 case .change(let keeping):
-                    switchToCandidate(terminal, move: keeping ? move : nil, now: now)
+                    switchToCandidate(terminal, move: keeping ? move : nil, place: place, now: now)
                     switched.append(terminal)
                 }
             }
@@ -1919,24 +1927,45 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         return switched
     }
 
+    /// Where the selected match is in rows that end elsewhere, and the first row of the view that shows the same there; nil to
+    /// stay at the end.
+    private typealias FoundPlace = (match: (row: Int, offset: Int), top: Int?)
+
+    private static func place(ofMatchIn shown: VTTerminal, in other: VTTerminal) -> FoundPlace? {
+        guard let old = shown.selectedMatchRow, let (row, match) = other.placeOfSelectedMatch(in: shown) else { return nil }
+        let state = shown.scrollbackState, view = state.topRow..<state.topRow + state.viewportRows
+        guard view.contains(old) else {
+            // They scrolled on from it.
+            if shown.isAtBottom { return (match, nil) }
+            return other.place(ofRow: state.topRow, in: shown).map { (match, $0.row) }
+        }
+        let there = other.scrollbackState
+        if shown.isAtBottom, row >= there.minRow + there.totalRows - there.viewportRows { return (match, nil) }
+        return (match, row - (old - state.topRow))
+    }
+
     /// Called with `lock` held. The ONLY point where a candidate moves per-pane state: it takes the place of the displayed
     /// attachment in one step (that one retired with its images handed on, its search handed over by D2, its held input going
     /// on through the new channel at the next pass), and is born with its try spent. With `move`, the view, the window's
-    /// selection and the selected match stay on their text.
-    private func switchToCandidate(_ terminal: String, move: HerdrHistoryMove?, now: TimeInterval) {
+    /// selection and the selected match stay on their text; with `found`, the match and the view do.
+    private func switchToCandidate(_ terminal: String, move: HerdrHistoryMove?, place found: FoundPlace? = nil, now: TimeInterval) {
         guard var candidate = widening.removeValue(forKey: terminal), let live = attachments[terminal] else { return }
         // Without rows it still says whose place this one takes, for what Select All selected.
         let place = move ?? live.move(to: candidate, finding: [])
         candidate.move = place
         candidate.moveGeneration = candidate.scrollback().generation
         let top = live.scrollback().topRow
-        if !live.emulator.isAtBottom, place.rows.contains(top) {
+        if let found {
+            if let top = found.top { candidate.emulator.scroll(toRow: top) }
+        } else if !live.emulator.isAtBottom, place.rows.contains(top) {
             candidate.emulator.scroll(toRow: place.row(top))
         } else if !live.emulator.isAtBottom, live.debt?.isScrolledFor == true {
             // As far from the end as it was.
             candidate.emulator.scroll(toRow: top + place.shift)
         }
-        if let move {
+        if let found {
+            candidate.emulator.continueSearch(of: live.emulator, at: found.match)
+        } else if let move {
             candidate.emulator.continueSearch(of: live.emulator) { move.rows.contains($0) ? move.row($0) : nil }
         }
         let carried = retire(live, handingOff: true)
