@@ -231,6 +231,8 @@ struct TerminalSelectedRows: Equatable, Sendable {
     let paneID: String
     let generation: UInt64
     let rows: ClosedRange<Int>
+    /// It comes from Select All, so it takes in whatever comes above, and loses nothing by a change of attachment.
+    var isAll = false
 }
 
 /// Scrollback coordinates of a client-emulated pane (herdr-core), in absolute rows within
@@ -245,6 +247,8 @@ struct HerdrPaneScrollback: Equatable, Sendable {
     let isAlternateScreen: Bool
     /// Set when another attachment took the pane's place without a change on screen: where the rows of the old one are now.
     var move: HerdrHistoryMove? = nil
+    /// The older lines are on their way, and someone waits for them.
+    var isLoadingHistory = false
 }
 
 struct HerdrSurface: Equatable {

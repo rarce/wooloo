@@ -48,6 +48,9 @@ protocol TerminalSurfaceConnection: AnyObject, Sendable {
     func searchedLines(in paneID: String) -> Int?
     /// A new find opened on `paneID`: tries once per attachment a deeper attach beside the displayed one (#483).
     func widenHistory(in paneID: String)
+    /// Someone wants the older lines of `paneID` (scrolled past the top, selected everything): a pane whose screen came first
+    /// gets its history now (#561). Nothing on a pane that has it.
+    func loadHistory(in paneID: String)
     /// The find bar closed: a deeper attach still being painted is dropped.
     func cancelWidening()
     /// Reads the text of a pane's selection in absolute scrollback coordinates (start inclusive,
@@ -107,6 +110,7 @@ extension TerminalSurfaceConnection {
     func findStatus(in paneID: String) -> TerminalFindStatus? { nil }
     func searchedLines(in paneID: String) -> Int? { nil }
     func widenHistory(in paneID: String) {}
+    func loadHistory(in paneID: String) {}
     func cancelWidening() {}
     func setSelection(_ selection: TerminalSelectedRows?) {}
     func selectedText(in paneID: String, generation: UInt64,

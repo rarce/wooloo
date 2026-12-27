@@ -1183,9 +1183,15 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertEqual(deepAttaches(), 1)
     }
 
-    /// Only a local core is asked: replaying up to 5 MB over SSH is not measured.
-    func testAPaneOfAnSSHCoreIsNotAskedForADeeperAttach() async throws {
-        paintsByDepth()
+    /// Over SSH too (#561): the screen first, then all that core keeps. The bar searches meanwhile, and then says how far it reached.
+    func testAFindInAPaneOfAnSSHCoreReachesAllThatCoreKeeps() async throws {
+        core.greeting = [CoreTarget.banner]
+        HerdrStore.makeCoreBackend = { [core] _, machine in
+            CoreSessionBackend(target: CoreTarget(executable: "/fake/ssh", arguments: [machine?.target ?? ""], banner: CoreTarget.banner),
+                               makeTransport: { _ in core!.connect() })
+        }
+        let printed = (0..<3000).map { $0 % 10 == 0 ? "needle \($0)" : "line \($0)" }
+        core.initialPaintForAttach = { FakeCore.paint(lines: printed, history: $0["history"] as? Int ?? 0, rows: 30) }
         let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
         let remote = HerdrStore()
         defer { remote.stop() }
@@ -1195,20 +1201,18 @@ final class HerdrStoreCoreTests: XCTestCase {
         remote.setPresentationActive(true)
         await waitUntil("connected") { remote.isConnected }
         remote.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
-        await waitUntil("painted") { (remote.terminalSearchedLines() ?? 0) > 100 }
+        await waitUntil("painted") { remote.findsInTerminal && (remote.terminalSearchedLines() ?? 0) >= 30 }
+        XCTAssertEqual(core.callsTo("terminal.attach").first?.params["history"] as? Int, 0)
         remote.widenTerminalFindHistory()
-        try await Task.sleep(for: .milliseconds(400))
-        XCTAssertEqual(deepAttaches(), 0)
-        XCTAssertLessThan(remote.terminalSearchedLines() ?? 0, 2000, "the note keeps its reach")
-        // The same core as a local connection is asked.
-        store.updateTerminalHost(theme: theme, focused: true)
-        store.connect(toCore: "wooloo-ui-test")
-        store.setPresentationActive(true)
-        await waitUntil("connected") { store.isConnected }
-        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
-        await waitUntil("painted") { (store.terminalSearchedLines() ?? 0) > 100 }
-        store.widenTerminalFindHistory()
-        await waitUntil("a local pane is asked") { self.deepAttaches() == 1 }
+        _ = await remote.findInTerminal("needle", older: true)
+        await waitUntil("the search runs on all of it") {
+            remote.terminalFindStatus() == TerminalFindStatus(total: 300, index: 1, complete: true)
+        }
+        XCTAssertEqual(deepAttaches(), 1)
+        let lines = try XCTUnwrap(remote.terminalSearchedLines())
+        XCTAssertGreaterThan(lines, 2900)
+        XCTAssertEqual(TerminalFindBar.reachNote(status: remote.terminalFindStatus(), lines: lines),
+                       "Searched the last \(lines.formatted(.number)) lines")
     }
 
     /// Nothing but a new find asks: a pane change and the connection becoming established do not.
@@ -1792,10 +1796,12 @@ final class HerdrStoreCoreTests: XCTestCase {
         store.sendPaste("safe", to: "t1")
         await waitUntil("history zero replacement") { core.callsTo("terminal.attach").contains { $0.params["history"] as? Int == 0 } }
         await waitUntil("paste on replacement") { server.recordedFrames().contains { $0.kind == .data } }
-        let calls = core.callsTo("terminal.attach")
         XCTAssertGreaterThan(core.lock.withLock { core.droppedPaintBytes }, 4 * 1024 * 1024)
-        XCTAssertEqual(calls.map { $0.params["cols"] as? Int }, [450, 450])
-        XCTAssertEqual(calls.map { $0.params["rows"] as? Int }, [360, 360])
+        // The pane was left without its history, which is tried again beside the replacement (#561).
+        await waitUntil("history tried again") { self.core.callsTo("terminal.attach").count >= 3 }
+        let calls = core.callsTo("terminal.attach")
+        XCTAssertEqual(calls.prefix(3).map { $0.params["history"] as? Int }, [2000, 0, 2000])
+        XCTAssertTrue(calls.allSatisfy { $0.params["cols"] as? Int == 450 && $0.params["rows"] as? Int == 360 })
         XCTAssertFalse(server.recordedFrames().contains { $0.channel == original && $0.kind == .data })
         XCTAssertTrue(server.recordedFrames().contains { $0.channel == original && $0.kind == .close })
         let trace = core.lock.withLock { core.trace }
@@ -1828,6 +1834,11 @@ final class HerdrStoreCoreTests: XCTestCase {
         return try XCTUnwrap(attachedServer())
     }
 
+    /// The attaches without history. On a busy machine the pane may ask for the history it was left without by now (#561).
+    private func attachesForTheScreen() -> Int {
+        core.callsTo("terminal.attach").filter { $0.params["history"] as? Int == 0 }.count
+    }
+
     /// Being late is not failing (#559): however late the picture is, within the limit, what was typed goes once, in order and with its modes.
     func testWhatIsTypedArrivesOnceAndInOrderWhenBothPicturesAreLate() async throws {
         for delay in [0.25, 0.5, 2] {
@@ -1849,7 +1860,7 @@ final class HerdrStoreCoreTests: XCTestCase {
             await waitUntil("typing works") { typed(server).count == 4 }
             XCTAssertEqual(typed(server).map(\.text), ["\u{1b}[200~one\u{1b}[201~", "two", "\r", "three"])
             XCTAssertEqual(Set(typed(server).map(\.channel)), [second])
-            XCTAssertEqual(core.callsTo("terminal.attach").count, 2)
+            XCTAssertEqual(attachesForTheScreen(), 1)
         }
     }
 
@@ -1873,7 +1884,7 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertNil(store.inputError, "The next key ends the notice")
         await waitUntil("typing works") { !typed(server).isEmpty }
         XCTAssertEqual(typed(server).map(\.text), ["after"])
-        XCTAssertEqual(core.callsTo("terminal.attach").count, 2)
+        XCTAssertEqual(attachesForTheScreen(), 1)
     }
 
     /// The person comes back to an old "y" and types a command, key by key, before and after the new picture: it arrives whole, without the "y".

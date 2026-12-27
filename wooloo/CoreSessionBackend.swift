@@ -9,6 +9,9 @@ struct CoreTarget: Hashable, Sendable {
 
     static let banner = "wooloo-core-ready"
 
+    /// At the end of an SSH line, whose script prints the banner.
+    var isRemote: Bool { banner != nil }
+
     static func local(hc: String, session: String) -> CoreTarget {
         CoreTarget(executable: hc, arguments: ["connect", "--session", session], banner: nil)
     }

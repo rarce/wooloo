@@ -1144,6 +1144,7 @@ private struct DestinationContentView: View {
                                                    toRow: endRow, column: endColumn)
                     },
                     onSelectionChanged: { selection in herdr.setTerminalSelection(selection) },
+                    loadHistory: { paneID in herdr.loadTerminalHistory(in: paneID) },
                     forwardsCopyShortcut: herdr.backendKind == .core
                 )
             }

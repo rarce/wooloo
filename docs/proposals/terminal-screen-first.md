@@ -1,6 +1,6 @@
 # A terminal's screen first, its history beside it
 
-Status: accepted, 2026-12-26, for #561 (part 3 of #559). **Phase 1 is implemented; phases 2 to 4 are not.** "Today" is wooloo before phase 1. Code references are to `32d2c95a`; the core is herdr-core 0.1.23.
+Status: accepted, 2026-12-26, for #561 (part 3 of #559). **Phases 1 to 3 are implemented; phase 4 is not.** "Today" is wooloo before phase 1. Code references are to `32d2c95a`; the core is herdr-core 0.1.23.
 
 **Measured** marks what a run showed. **Read** marks what the code says. Everything else is reasoning.
 
@@ -205,17 +205,58 @@ One limit remains, and it is Core's: it writes the history row by row, so **a li
 
 The rule and the mapping were also checked with streams captured from core 0.1.23: with output cut and mixed at random, and after resizes to more rows, fewer rows and other widths. Three of them are test fixtures (`woolooTests/Fixtures/CoreHistory`).
 
-What is left: output that repeats without a pause. The streams usually count as level only once it changes or stops, and the swap is made after 2 s if nothing is lost by it. They can also count as level while the second is ahead by whole repeats, since what is compared looks the same. Nothing moves to other text, because the text is compared too, but a query in just those moments can be answered twice or not at all.
+What is left: output that repeats without a pause. The streams count as level only once it changes or stops, and the swap is made after 2 s if nothing is lost by it. Until phase 2 they could also count as level while one was ahead by whole repeats, and a query in just those moments was answered twice (the second stream behind) or not at all (ahead). See phase 2.
 
-**2. Pacing**
+**2. Pacing. Done.**
 - `CoreConnection.swift`: hold back a channel's credit, and pay it when the channel is shown.
 - Tests: `CoreConnectionTests`, with the fake core that enforces the window. Nothing stalls, and the credit in the end equals the bytes.
 
-**3. Screen first over SSH**
+What it does to repeated output: with its credit held back, the second stream has 64 KiB on the way at most and the shown one 256 KiB, so the second is ahead even more rarely, and behind more often. A query would then be answered twice rather than not at all. It is closed for both: an end that repeats itself (by half or by 32 bytes) no longer says that the streams are level, and they are waited for until quiet. One case can't be told from the bytes: the second stream has brought exactly one repeat since its picture, and the shown one the repeat before it. Core would have to send the second stream first, on one connection.
+
+**3. Screen first over SSH. Done.**
 - `CoreFindWidening.swift` grows into the rules for both uses (owed, quiet, order, limits, tries). They stay Foundation-only, with the time as an argument. The speed of a connection's first history is one of them: under about 250 KB/s, the later ones are owed until someone asks.
 - `CoreTerminalPresentation.swift`: `history: 0` for an active attach to a machine, the requests from scrolling and Select All, the notice. `HerdrConnection.swift`: Find over SSH.
 - Tests: `CoreFindWideningTests` for the rules, the slow line included; `HerdrStoreCoreTests` for SSH and local. `testAPaneOfAnSSHCoreIsNotAskedForADeeperAttach` holds today's rule and changes.
 - `docs/herdr-core.md` and `openspec/specs/terminal-find`: the new reach over SSH.
+
+What the implementation adds to the design, or does otherwise:
+- **The rules are three small values** beside `CoreFindWidening`: `CoreHistoryDebt` (what a pane is owed, its tries and who asked), `CoreHistoryTurn` (whose turn it is) and `CoreLineSpeed`.
+- **The speed is that of the first window only,** which core sends without waiting for credit. After it, pacing limits the stream to 64 KiB for each round trip, and a fast line with a long delay would look slow. A history that someone asks for measures the line again, and so does one that is dropped halfway: someone who goes from tab to tab on a slow line sees none of them whole.
+- **What counts is how long a history held the line,** from its first bytes to its last. Over a second is slow, at once. Over half a second is slow if the next one says so too. Two things keep a fast line from being called slow:
+  - TCP starts slowly, also after a pause, so over 300 ms of round trip a history can take 0.9 s on a line of 5 MB/s, as long as on one of 100 KB/s. But ssh hands over what comes in reads of 32 KiB, and on the fast line two of those come one after the other at some point. One such pair, faster than 256 KiB/s, says that the line is fast; it takes two where the history held the line for over a second. The last read doesn't count: it isn't full, and part of it can have come with the one before.
+  - Two are needed there because one stall on a slow line, such as a lost packet, brings two reads together. The recordings at 60 KB/s with one such stall put in each history, at each place in turn: 1 tab came by itself in 31 of 36, and 2 in the other 5. Before, it was 12 of 36, and all four in 11. **At 100 and 150 KB/s this doesn't help,** since a history there holds the line for just under a second: with a stall in every history, all four came by themselves in 13 of 28 and 22 of 28; with one in a single history, in about one of ten.
+  - Only bytes that came can call a line slow at once. A silence before a history is dropped counts as time that it held the line, but takes a second history to decide.
+  - A pause counts like any other time. A fast line shows two quick reads in most histories, so it does no harm there. In a short history there are too few reads: one pause of over half a second then raises a doubt, and one of over a second calls the line slow, until two histories say otherwise.
+  - A line called slow is called fast again only after two histories in a row that say so. Text that compresses well comes fast over any line.
+- **The rule was chosen with recordings, not with a model** (`woolooTests/Fixtures/CoreHistory/ssh-arrivals.json.xz`, judged by `CoreFindWideningTests`): 440 histories over real ssh with compression, from core 0.1.23 in a container limited to 60, 100, 150, 400, 1,000 and 5,000 KB/s with 20, 100, 200 and 300 ms of round trip, for text that ssh makes a quarter smaller and text that it makes ten times smaller or more. An earlier rule had been chosen with a model whose data came in single frames of 16 KiB. Over ssh they come in twos, so it took the second of a pair for a fast stretch, and called a line of 60 KB/s fast.
+
+  How many of four tabs brought their history by themselves, with wooloo's own code over that ssh (2026-12-27; base64, 139 KiB each, 71×34):
+
+  | Line | 20 ms | 100 ms | 200 ms | 300 ms |
+  |---|---|---|---|---|
+  | 60 KB/s | 1 | 1 | 1 | 1 |
+  | 100 KB/s | 2 | 2 | 2 | 1 |
+  | 150 KB/s | 2 | 2 | 2 | 2 |
+  | 200, 250 and 300 KB/s | – | 4 | – | 4 |
+  | 400, 1,000 and 5,000 KB/s | 4 | 4 | 4 | 4 |
+
+  At 200 KB/s this text comes at 260 KB/s once ssh has expanded it, which is the limit. Going from tab to tab 0.6 s into each history, eight times, asks for one or two at 60 to 150 KB/s and for all eight at 1 MB/s and more. Text that compresses to a tenth came by itself in all four tabs at 60 KB/s and 100 ms too: it holds the line for 0.1 to 0.3 s.
+- **What the rule leaves alone:** a history that holds the line for half a second or less. On a line of 60 KB/s that is one of up to about 50 KiB, so tabs with short histories bring them by themselves.
+- **A find during the usual history doesn't start over.** The usual one is shown when it is in, and the rest follows on another stream.
+- **Closing the find bar** ends the find's own replay, as before. The pane is still owed its 2,000 lines, and a usual history on its way goes on.
+- **A find whose replay core cut** (over 4 MiB behind) falls back to the usual history.
+- **What is asked for is 2,000 lines beyond those that the pane has above its screen,** since core counts from the end. A pane that printed more than 2,000 lines before its turn would otherwise get back only what it printed.
+- **Who scrolled up for the history gets it, even where its lines wrap elsewhere.** After a pane is made narrower, the text of a scrolled view can be at another place in the new attachment, and the swap would be refused each time. After 2 s it is made anyway, with the view as far from the end as it was. Selected text, and a view scrolled for another reason, still refuse it.
+- **An older match of a find keeps its place there too,** also on the last screen, where nothing is scrolled. After the same 2 s it is looked for by its text: everything from the match to the end, without blanks and without where the rows end, must be the same in the new attachment. That takes 4 ms at most (4,000 rows, a Release build). The match stays as far below the top of the view as it was, except at the end of the output: there the view stays at the end, and the match can be just above it. It keeps its number unless rows that end within other matches change the count. Three limits remain:
+  - Where a row now ends within the match itself, it is no match there. The view stays on its text, and the next newer match is selected, so Return goes on to the same older one.
+  - Where the text differs, or there are more than 4,000 rows after the match, the pane stays as it is. The history is given up after 10 s and asked for again, three times.
+  - The newest match has no place to keep: the search starts again, and selects the newest.
+- **A history that is in, and waits for a full-screen program to end, doesn't hold up the other panes.**
+- **Asking doesn't skip the wait after a failure** (5 s, or 0.5 s after a repaint). A scroll wheel asks many times a second, and would otherwise do the same to core. The notice stays until the history is in or given up.
+- **"At once" is the next pass of the loop.** A history that comes by itself starts up to 0.25 s after its half second of quiet.
+- **What is owed may be a few lines.** For a find, "more" means more than a screenful. Here one row more than the blank one is enough.
+- **Select All takes in the older lines that come after it,** and a copy has them. It keeps no place, so it never refuses a swap. Output that comes later is not selected, as before.
+- **Dragging a selection above the first row asks for the history** too, once in each drag, and goes on when it is in.
 
 **4. Panes that don't wait for each other**
 - `arrange` sends the attaches of a tab together and installs each as its reply comes. This gives 228 ms instead of 496 for four panes at 250 KB/s, and helps without a history too. It touches the order of installs, so it goes last and alone.
@@ -226,16 +267,20 @@ What is left: output that repeats without a pause. The streams usually count as 
 
 With the line of 50 ms each way and 250 KB/s, and the terminals above:
 
-- [ ] First picture within 300 ms at 120×40 and 450 ms at 200×60, in 5 of 5 rounds. No pane is left without a way to its history.
-- [ ] Four panes: the last picture within 600 ms after phase 3, and 300 ms after phase 4.
-- [ ] A key typed every 100 ms while a coloured history loads: median echo under 250 ms. No echo later than the first window takes (256 KiB at the line's speed) plus 150 ms.
-- [ ] No history is asked for within 0.5 s of a key, or before every pane of the tab has its picture.
-- [ ] Slow line: after a first history that shows under about 250 KB/s, no other is asked for by itself in that connection, whatever tabs are opened. Scrolling past the top, a new Find and Select All each bring it, with "Loading earlier output…" until it is in. On a faster line every pane gets its history by itself.
-- [ ] Across a swap, with and without output: the same text at the same place in a scrolled view, the same copied text (except for line breaks in lines that had wrapped), the same selected match, the same images. No surface shows the pane empty.
-- [ ] The shown pane draws output within 50 ms while the reply of the second attach is held back.
-- [ ] A history cut by a repaint is never shown.
-- [ ] A size set by another viewer stays until the person types or focuses here.
-- [ ] A local core makes the same attach calls as today when its picture is in time. `scripts/core-terminal-e2e.sh tabs` does not get slower.
+Checked on 2026-12-26 with wooloo's own code: `CoreTerminalPresentation` and `CoreConnection` in a test (Debug build) against a private core 0.1.23, with a transport that simulates the line. Times end when the surface with the picture is composed; drawing is not in them. A checked box was measured so, or is held by a test where that is said.
+
+- [x] First picture within 300 ms at 120×40 and 450 ms at 200×60, in 5 of 5 rounds. No pane is left without a way to its history. **Measured:** 124–129 ms (git log, 120×40), 216–231 ms (coloured, 120×40), 131–138 ms (git log, 200×60), 371–377 ms (coloured, 200×60).
+- [x] Four panes: the last picture within 600 ms after phase 3, and 300 ms after phase 4. **Measured:** 476–510 ms in five rounds. Phase 4 is open.
+- [x] A key typed every 100 ms while a coloured history loads: median echo under 250 ms. No echo later than the first window takes (256 KiB at the line's speed) plus 150 ms. **Measured:** median 226 ms and at most 1,086 ms at 120×40, 221 and 1,085 ms at 200×60 (limits 250 and 1,199); 115 to 131 ms without a history. At 1 MB/s 125 and 292 ms. No key was lost.
+- [x] No history is asked for within 0.5 s of a key, or before every pane of the tab has its picture. **Tests,** and none came while a key was typed every 100 ms.
+- [x] Slow line (measured before the rule changed; see the table below for the new one): after a first history that shows under about 250 KB/s, no other is asked for by itself in that connection, whatever tabs are opened. Scrolling past the top, a new Find and Select All each bring it, with "Loading earlier output…" until it is in. On a faster line every pane gets its history by itself. **Measured:** at 250 KB/s none of three more tabs asked in 4 s; a scroll brought theirs in 0.8 s (git log), 1.3 s (plain) and 4.9 s (coloured, 200×60), with the notice. At 1 MB/s all three came by themselves. Find and Select All are held by tests.
+- [x] Across a swap, with and without output: the same text at the same place in a scrolled view, the same copied text (except for line breaks in lines that had wrapped), the same selected match, the same images. No surface shows the pane empty. **Tests** of phase 1; no empty surface in the measurements.
+- [x] The shown pane draws output within 50 ms while the reply of the second attach is held back. **Measured** with the fake core: 1–5 ms from the output's arrival to the surface, 20 times. A test holds that it draws and that keys go out meanwhile.
+- [x] A history cut by a repaint is never shown. **Test.**
+- [x] A size set by another viewer stays until the person types or focuses here. **Test,** with the fake core.
+- [ ] A local core makes the same attach calls as today when its picture is in time: **measured,** one attach with 2,000 lines for each tab. `scripts/core-terminal-e2e.sh tabs` does not get slower: not run, since it opens a window.
+
+What only a real line or a person can say: SSH's own buffers, which can be larger than the 256 KiB assumed here; losses; a line whose speed changes; and whether the notice and the late history feel right.
 
 ## Decision
 

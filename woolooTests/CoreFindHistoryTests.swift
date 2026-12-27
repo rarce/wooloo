@@ -1,4 +1,5 @@
 import AppKit
+import WoolooTerminalEngine
 import XCTest
 @testable import wooloo
 
@@ -9,6 +10,9 @@ final class CoreFindHistoryTests: XCTestCase {
     private nonisolated static func paint(lines count: Int, finished: Bool = true, alternate: String? = nil) -> Data {
         FakeCore.paint(lines: (3000 - count..<3000).map { "line \($0)" }, history: count, alternate: alternate, finished: finished)
     }
+
+    /// The screen alone.
+    private nonisolated static let screen = FakeCore.paint(lines: (0..<3000).map { "line \($0)" }, history: 0)
 
     /// A presentation of a core with `t1` (and `t2`), whose paints depend on the history asked for.
     private final class Harness {
@@ -22,7 +26,8 @@ final class CoreFindHistoryTests: XCTestCase {
         /// The parts of the deep paint after the first, for a test that sends them later.
         let deepRest: [Data]
 
-        init(shallow: Int = 100, deep: Int = 3000, deepFinished: Bool = true, terminals: Int = 1, parts: Int = 1, alternate: String? = nil) {
+        init(shallow: Int = 100, deep: Int = 3000, deepFinished: Bool = true, terminals: Int = 1, parts: Int = 1, alternate: String? = nil,
+             remote: Bool = false, split: Bool = false, focused: Bool = true) {
             let all = CoreFindHistoryTests.paint(lines: deep, finished: deepFinished, alternate: alternate)
             let size = (all.count + parts - 1) / parts
             let pieces = stride(from: 0, to: all.count, by: size).map { Data(all[$0..<min($0 + size, all.count)]) }
@@ -30,16 +35,26 @@ final class CoreFindHistoryTests: XCTestCase {
             deepRest = Array(pieces.dropFirst())
             core.terminals = (1...terminals).map { CoreTerminal(address: "t\($0)", cols: 80, rows: 24) }
             core.initialPaintForAttach = { params in
-                (params["history"] as? Int ?? 0) >= CoreFindWidening.history ? first
+                let history = params["history"] as? Int ?? 0
+                if history >= CoreFindWidening.history { return first }
+                return remote ? FakeCore.paint(lines: (3000 - deep..<3000).map { "line \($0)" }, history: history, alternate: alternate)
                     : CoreFindHistoryTests.paint(lines: shallow, alternate: alternate)
             }
-            let core = core
-            backend = CoreSessionBackend(target: .local(hc: "/fake/hc", session: "find-history"), makeTransport: { _ in core.connect() })
+            if split {
+                let structure = CoreStructure(spaces: [.init(id: "s", name: "Split", tabs: [
+                    .init(id: "split", name: nil, root: .split(.right, ratio: 0.5, first: .terminal("t1"), second: .terminal("t2")))])])
+                core.documents[CoreStructure.documentName] = (structure.encoded(over: nil), 1)
+            }
+            if remote { core.greeting = [CoreTarget.banner] }
+            let core = core, local = CoreTarget.local(hc: "/fake/hc", session: "find-history")
+            let target = remote ? CoreTarget(executable: "/fake/ssh", arguments: ["dev-host"], banner: CoreTarget.banner) : local
+            backend = split ? CoreSessionBackend(target: target, layoutStore: { .wooloo }, makeTransport: { _ in core.connect() })
+                : CoreSessionBackend(target: target, makeTransport: { _ in core.connect() })
             presentation = CoreTerminalPresentation(backend: backend)
             let held = held
             presentation.drainHeld = { held.value }
-            presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
-            presentation.focus(tabID: "tab-t1")
+            presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: focused)
+            presentation.focus(tabID: split ? "split" : "tab-t1")
             let presentation = presentation
             let clipboard = clipboard, surfaces = surfaces
             worker = Task.detached {
@@ -52,6 +67,32 @@ final class CoreFindHistoryTests: XCTestCase {
         func attaches(history: Int? = nil) -> [[String: Any]] {
             core.callsTo("terminal.attach").map(\.params).filter { history == nil || $0["history"] as? Int == history }
         }
+        /// The histories that were asked for on a second stream, by pane.
+        var histories: [String] {
+            attaches().filter { $0["resumed"] as? Bool == true }.map { "\($0["terminal"]!):\($0["history"]!)" }
+        }
+        /// The screen came, and nothing else yet. On the main thread, so that the last key is typed after any wait for it.
+        @MainActor func hasScreen(_ pane: String = "t1") async throws {
+            try await eventually("the screen of \(pane)") { (self.presentation.searchedLines(in: pane) ?? 0) >= 24 }
+            if let typist { typist.cancel(); type("a"); self.typist = nil }
+        }
+        var isLoading: Bool? { surfaces.value.last?.paneScrollback["t1"]?.isLoadingHistory }
+        private var typist: Task<Void, Never>?
+        /// Someone types until the screen is there, which puts the history off for half a second from then on.
+        func typing() -> Self {
+            type("a")
+            // Not on the main thread, which may stall while the test process starts.
+            typist = Task.detached { [presentation] in
+                while !Task.isCancelled {
+                    _ = presentation.sendInput(.text("a"), to: "t1")
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+            }
+            return self
+        }
+        func type(_ text: String, in pane: String = "t1") { _ = presentation.sendInput(.text(text), to: pane) }
+        /// From now on, answers no history.
+        func holdHistories() { core.update { $0.holdReplyIf = { $0.method == "terminal.attach" && $0.params["resumed"] as? Bool == true } } }
         var deepAttaches: Int { attaches(history: CoreFindWidening.history).count }
         var lines: Int? { presentation.searchedLines(in: "t1") }
 
@@ -311,6 +352,27 @@ final class CoreFindHistoryTests: XCTestCase {
         // OSC 52 on the new stream reaches the window's clipboard handler.
         server.send(Data("\u{1b}]52;c;\(Data("copied".utf8).base64EncodedString())\u{07}".utf8), on: channels[1])
         try await h.eventually("the copy") { h.clipboard.value == ["copied"] }
+        await h.stop()
+    }
+
+    /// #561, pacing: while nobody sees the second stream, most of what it brings is not credited, so that Core never has much of
+    /// it to send. Once it is the pane's it is owed nothing.
+    func testTheSecondStreamIsCreditedWhenItIsShown() async throws {
+        let h = Harness(deepFinished: false)
+        try await h.ready()
+        let server = h.server, total = 300 * 1024
+        func credited(_ channel: UInt32) -> Int { h.core.lock.withLock { server.credits[channel] ?? 0 } }
+        h.presentation.widenHistory(in: "t1")
+        try await h.eventually("it is there") { h.presentation.wideningPanes == ["t1"] }
+        let second = h.channels[1], painted = Self.paint(lines: 3000, finished: false).count
+        h.prints(String(repeating: "\u{1b}[0m", count: (total - painted) / 4), to: [second])
+        let sent = painted + (total - painted) / 4 * 4
+        try await h.eventually("all but what is held back") { credited(second) == sent - CoreConnection.heldBack }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(credited(second), sent - CoreConnection.heldBack)
+        h.prints("\u{1b}[?9001l", to: [second])
+        try await h.eventually("the switch") { (h.lines ?? 0) > 2000 }
+        try await h.eventually("the rest") { credited(second) == sent + 8 }
         await h.stop()
     }
 
@@ -946,5 +1008,830 @@ final class CoreFindHistoryTests: XCTestCase {
         try await h.eventually("the older lines") { h.scrollback?.generation != old.generation && h.presentation.wideningPanes.isEmpty }
         XCTAssertNil(h.copy(rows, of: old))
         await h.stop()
+    }
+
+    // MARK: The screen first, and its history beside it (#561)
+
+    func testOverSSHTheScreenComesFirstAndTheHistoryByItself() async throws {
+        let h = Harness(remote: true).typing()
+        try await h.hasScreen()
+        let view = h.view
+        XCTAssertLessThan(h.lines ?? 0, 100, "The screen alone")
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        XCTAssertEqual(h.attaches().map { $0["history"] as? Int }, [0, 2000])
+        XCTAssertEqual(h.histories, ["t1:2000"], "It does not take the size from another viewer")
+        XCTAssertEqual(h.view, view)
+        try await h.eventually("the first stream is closed") { h.isClosed(h.channels[0]) }
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertEqual(h.attaches().count, 2, "Once")
+        // A new find reaches further, as on a local core.
+        h.presentation.widenHistory(in: "t1")
+        try await h.eventually("all that core keeps") { (h.lines ?? 0) > 2990 }
+        XCTAssertEqual(h.histories, ["t1:2000", "t1:50000"])
+        await h.stop()
+    }
+
+    func testALocalCoreBringsBothAtOnce() async throws {
+        let h = Harness()
+        try await h.ready()
+        try await Task.sleep(for: .milliseconds(900))
+        h.presentation.loadHistory(in: "t1")
+        h.scrollUp(500)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(h.attaches().map { $0["history"] as? Int }, [2000])
+        await h.stop()
+    }
+
+    /// The first attach was too late, so its history was left out: the pane is owed it, on any core.
+    func testALocalPaneThatLostItsHistoryIsGivenIt() async throws {
+        let h = Harness()
+        let first = Locked(true)
+        h.core.update {
+            let paint = $0.initialPaintForAttach!
+            $0.initialPaintForAttach = { params in
+                if first.value { first.value = false; return nil }
+                return params["history"] as? Int == 0 ? CoreFindHistoryTests.screen : paint(params)
+            }
+        }
+        try await h.eventually("the history") { (h.lines ?? 0) > 100 }
+        XCTAssertEqual(h.attaches().map { $0["history"] as? Int }, [2000, 0, 2000])
+        await h.stop()
+    }
+
+    func testAKeyPutsOffTheHistory() async throws {
+        let h = Harness(remote: true).typing()
+        try await h.hasScreen()
+        var last = Date()
+        for _ in 0..<8 {
+            h.type("a")
+            last = Date()
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(h.histories, [], "Nobody asks for it while someone types")
+        try await h.eventually("it is asked for") { !h.histories.isEmpty }
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(last), CoreHistoryTurn.quiet - 0.02)
+        await h.stop()
+    }
+
+    func testOutputPutsOffTheHistory() async throws {
+        let h = Harness(remote: true).typing()
+        try await h.hasScreen()
+        for index in 0..<8 {
+            h.prints(String(repeating: "\u{1b}[0m", count: 5000) + "\(index)\r\n")
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(h.histories, [])
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        await h.stop()
+    }
+
+    func testEveryPaneOfTheTabHasItsPictureBeforeAnyHistoryAndTheFocusedOneGoesFirst() async throws {
+        let h = Harness(terminals: 2, remote: true, split: true)
+        h.presentation.focus(paneID: "t2")
+        let late = Locked(true)
+        h.core.update {
+            let paint = $0.initialPaintForAttach!
+            $0.initialPaintForAttach = { $0["terminal"] as? String == "t1" && late.value ? nil : paint($0) }
+        }
+        try await h.hasScreen("t2")
+        try await h.eventually("both are attached") { h.attaches().count == 2 }
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertEqual(h.histories, [])
+        late.value = false
+        let first = try XCTUnwrap(h.attaches().firstIndex { $0["terminal"] as? String == "t1" })
+        h.server.send(Self.screen, on: h.channels[first])
+        h.holdHistories()
+        try await h.eventually("one is asked for") { !h.histories.isEmpty }
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(h.histories, ["t2:2000"], "One at a time")
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("then the other") { h.histories == ["t2:2000", "t1:2000"] }
+        try await h.eventually("both have it") { ["t1", "t2"].allSatisfy { (h.presentation.searchedLines(in: $0) ?? 0) > 2000 } }
+        await h.stop()
+    }
+
+    /// Scrolling past the top asks at once, and the pane says that the older lines are coming, until they are there.
+    func testScrollingPastTheTopBringsTheHistoryAtOnce() async throws {
+        let h = Harness(remote: true).typing()
+        h.holdHistories()
+        try await h.hasScreen()
+        h.type("a")
+        XCTAssertNotEqual(h.isLoading, true)
+        h.scrollUp(10)
+        try await h.eventually("it is asked for", timeout: 0.4) { h.histories == ["t1:2000"] }
+        try await h.eventually("the pane says so") { h.isLoading == true }
+        h.scrollUp(50)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(h.histories.count, 1)
+        let view = h.view
+        h.server.releaseReplies()
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        XCTAssertEqual(h.view, view, "The view stays")
+        try await h.eventually("and no longer") { h.isLoading == false }
+        await h.stop()
+    }
+
+    func testSelectAllBringsTheHistory() async throws {
+        let h = Harness(remote: true).typing()
+        try await h.hasScreen()
+        h.type("a")
+        h.presentation.loadHistory(in: "t1")
+        try await h.eventually("it is asked for", timeout: 0.4) { h.histories == ["t1:2000"] }
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        await h.stop()
+    }
+
+    /// The bar searches what is there, and says that it is not all until the history is in.
+    func testANewFindOverSSHBringsAllThatCoreKeepsAndSearchesUntilThen() async throws {
+        let h = Harness(remote: true).typing()
+        h.presentation.onFindRestart = { [presentation = h.presentation] pane, query in
+            _ = presentation.restartFind(query, in: pane, request: 9)
+        }
+        h.holdHistories()
+        try await h.hasScreen()
+        h.type("a")
+        h.presentation.widenHistory(in: "t1")
+        try await h.eventually("it is asked for", timeout: 0.4) { h.histories == ["t1:50000"] }
+        try await h.find("line 299")
+        XCTAssertEqual(h.presentation.findStatus(in: "t1").map(\.complete), false)
+        h.server.releaseReplies()
+        try await h.eventually("the history") { (h.lines ?? 0) > 2990 }
+        try await h.eventually("it is all of it") { h.presentation.findStatus(in: "t1") == TerminalFindStatus(total: 11, index: 1, complete: true) }
+        XCTAssertEqual(h.histories, ["t1:50000"])
+        await h.stop()
+    }
+
+    /// A find that comes while the usual history does goes on from there.
+    func testAFindDuringTheUsualHistoryIsNotLost() async throws {
+        let h = Harness(remote: true)
+        h.holdHistories()
+        try await h.hasScreen()
+        h.scrollUp(10)
+        try await h.eventually("the usual one") { h.histories == ["t1:2000"] }
+        h.presentation.widenHistory(in: "t1")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(h.histories, ["t1:2000"])
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("all of it") { (h.lines ?? 0) > 2990 }
+        XCTAssertEqual(h.histories, ["t1:2000", "t1:50000"])
+        await h.stop()
+    }
+
+    /// What the pane printed since it was attached is not the history it is owed: that is what came before.
+    func testAPaneThatPrintedMoreThanTheUsualHistoryGetsWhatCameBeforeIt() async throws {
+        let h = Harness(remote: true).typing()
+        try await h.hasScreen()
+        let printed = (0..<2500).map { "printed \($0)" }
+        h.core.update { $0.initialPaintForAttach = {
+            FakeCore.paint(lines: (0..<3000).map { "line \($0)" } + printed, history: $0["history"] as? Int ?? 0)
+        } }
+        h.prints(printed.map { $0 + "\r\n" }.joined())
+        try await h.eventually("the history") { (h.lines ?? 0) > 4400 }
+        XCTAssertEqual(h.histories, ["t1:4500"], "2,000 lines above the 2,500 that it had")
+        for _ in 0..<60 { h.scrollUp(100) }
+        XCTAssertTrue(h.view.first?.hasPrefix("line ") == true, h.view.first ?? "")
+        // A new find reaches further, as in any pane.
+        h.presentation.widenHistory(in: "t1")
+        try await h.eventually("all that core keeps") { (h.lines ?? 0) > 5490 }
+        XCTAssertEqual(h.histories, ["t1:4500", "t1:50000"])
+        await h.stop()
+    }
+
+    /// The notice goes when the answer is in, though the terminal prints nothing after it.
+    func testTheNoticeGoesWhenThereIsNothingAbove() async throws {
+        let h = Harness(remote: true).typing()
+        h.core.update { $0.initialPaintForAttach = { FakeCore.paint(lines: (0..<10).map { "line \($0)" }, history: $0["history"] as? Int ?? 0) } }
+        h.holdHistories()
+        try await h.hasScreen()
+        h.scrollUp(10)
+        try await h.eventually("the notice") { h.isLoading == true }
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the notice goes", timeout: 2) { h.isLoading == false }
+        XCTAssertEqual(h.histories.count, 1)
+        await h.stop()
+    }
+
+    func testTheNoticeGoesWithTheLastTry() async throws {
+        let h = Harness(remote: true).typing()
+        // Core starts every history again, as it does for a viewer that is too far behind.
+        let cut = FakeCore.paint(lines: (0..<3000).map { "line \($0)" }, history: 2000, finished: false) + Self.screen
+        h.core.update { $0.initialPaintForAttach = { $0["history"] as? Int == 0 ? Self.screen : cut } }
+        try await h.hasScreen()
+        h.scrollUp(10)
+        try await h.eventually("the notice") { h.isLoading == true }
+        try await h.eventually("three tries") { h.histories.count == 3 }
+        try await h.eventually("the notice goes", timeout: 2) { h.isLoading == false }
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertEqual(h.histories.count, 3)
+        XCTAssertLessThan(h.lines ?? 0, 100)
+        await h.stop()
+    }
+
+    /// Long lines that wrapped before the pane was made narrower are elsewhere in the picture of the second stream.
+    private func narrower(ending: String = "") async throws -> Harness {
+        let h = Harness(remote: true).typing()
+        let lines = (0..<3000).map { "line \($0) " + String(repeating: "abcdefghij", count: 9) + ending }
+        h.core.update { $0.initialPaintForAttach = { params in
+            let cols = params["cols"] as? Int ?? 80
+            let rows = lines.flatMap { line in stride(from: 0, to: line.count, by: cols).map { String(line.dropFirst($0).prefix(cols)) } }
+            return FakeCore.paint(lines: rows, history: params["history"] as? Int ?? 0)
+        } }
+        h.holdHistories()
+        try await h.hasScreen()
+        h.presentation.resize(cols: 60, rows: 24, cellWidth: 8, cellHeight: 16)
+        try await h.eventually("resized") { h.scrollback?.cols == 60 }
+        return h
+    }
+
+    /// Who scrolled to the top to get the history gets it, at the same distance from the end.
+    func testAScrollInANarrowerPaneBringsTheHistory() async throws {
+        let h = try await narrower()
+        h.scrollUp(50)
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        try await h.eventually("the view is above the end") { h.scrollback.map { $0.topRow + $0.viewportRows < $0.minRow + $0.totalRows } == true }
+        func above() -> Int? { h.scrollback.map { $0.minRow + $0.totalRows - $0.topRow } }
+        let distance = above()
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        try await h.eventually("it is drawn") { (h.scrollback?.totalRows ?? 0) > 2000 }
+        XCTAssertEqual(above(), distance)
+        XCTAssertEqual(h.histories.count, 1, "At the first try")
+        await h.stop()
+    }
+
+    /// The number of the line that the selected match is in, and how far below the view's top it starts.
+    private func selectedLine(_ h: Harness) -> (line: Int, below: Int)? {
+        h.presentation.withEmulator("t1") { emulator -> (line: Int, below: Int)? in
+            let state = emulator.scrollbackState
+            guard let row = emulator.selectedMatchRow else { return nil }
+            for start in stride(from: row, to: max(state.minRow - 1, row - 5), by: -1) {
+                let words = emulator.rowTexts(start..<start + 1)[0].split(separator: " ")
+                if words.first == "line", words.count > 1, let number = Int(words[1]) { return (number, row - state.topRow) }
+            }
+            return nil
+        } ?? nil
+    }
+
+    /// The match is on the last screen, so nothing is scrolled: it is what the person looks at all the same.
+    func testAnOlderMatchOnTheLastScreenStaysSelectedWhenTheHistoryWrapsElsewhere() async throws {
+        let h = try await narrower(ending: " needle")
+        let restarts = Locked(0)
+        h.presentation.onFindRestart = { _, _ in restarts.value += 1 }
+        h.scrollUp(50)
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        try await h.find("needle", times: 5)
+        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 5)
+        XCTAssertEqual(h.presentation.withEmulator("t1") { $0.isAtBottom }, true)
+        let line = selectedLine(h)?.line
+        XCTAssertNotNil(line)
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 5)
+        XCTAssertEqual(selectedLine(h)?.line, line)
+        try await h.eventually("all of it is searched") { h.presentation.findStatus(in: "t1").map { $0.complete && $0.total > 900 } == true }
+        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 5)
+        XCTAssertEqual(selectedLine(h)?.line, line)
+        h.prints("more\r\n")
+        try await h.eventually("new output is still followed") { h.view.contains("more") }
+        XCTAssertEqual(h.presentation.withEmulator("t1") { $0.isAtBottom }, true)
+        XCTAssertEqual(restarts.value, 0)
+        let next = try await h.find("needle", request: 20)
+        XCTAssertEqual(next?.index, 6)
+        await h.stop()
+    }
+
+    /// The text from the match on takes one row more there: 60 + 20 + 50 columns here are 60 + 60 + 10, and the match is in the
+    /// second row of both.
+    func testAPaneAtTheEndStaysThereWhereTheTextAfterTheMatchTakesMoreRows() async throws {
+        let h = try await narrower(ending: "needle" + String(repeating: "z", count: 24))
+        h.scrollUp(50)
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        try await h.find("needle", times: 3)
+        XCTAssertEqual(h.presentation.withEmulator("t1") { $0.isAtBottom }, true)
+        let line = selectedLine(h)?.line
+        XCTAssertNotNil(line)
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        XCTAssertEqual(h.presentation.withEmulator("t1") { $0.isAtBottom }, true)
+        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 3)
+        XCTAssertEqual(selectedLine(h)?.line, line)
+        h.prints("more\r\n")
+        try await h.eventually("new output is in view") { h.view.contains("more") }
+        await h.stop()
+    }
+
+    func testAMatchThatStartsWithASpaceStaysSelectedWhenTheHistoryWrapsElsewhere() async throws {
+        let h = try await narrower(ending: "  needle")
+        h.scrollUp(50)
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        try await h.find("  needle", times: 5)
+        let line = selectedLine(h)?.line
+        XCTAssertNotNil(line)
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 5)
+        XCTAssertEqual(selectedLine(h)?.line, line)
+        await h.stop()
+    }
+
+    /// Someone who went on to an older match looks at that, whatever they scrolled for before.
+    func testAnOlderMatchInAScrolledViewStaysAtItsPlaceWhenTheHistoryWrapsElsewhere() async throws {
+        // Lines of three rows each in both, which end at other columns: the eleventh match is above the last screen.
+        let h = try await narrower(ending: String(repeating: "z", count: 30))
+        let restarts = Locked(0)
+        h.presentation.onFindRestart = { _, _ in restarts.value += 1 }
+        h.scrollUp(50)
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        try await h.find("line", times: 11)
+        h.scrollUp(10)
+        XCTAssertEqual(h.presentation.withEmulator("t1") { $0.isAtBottom }, false)
+        let selected = selectedLine(h)
+        XCTAssertGreaterThan(selected?.below ?? 0, 0)
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 11)
+        XCTAssertEqual(selectedLine(h)?.line, selected?.line)
+        XCTAssertEqual(selectedLine(h)?.below, selected?.below)
+        XCTAssertEqual(h.presentation.withEmulator("t1") { $0.isAtBottom }, false)
+        XCTAssertEqual(restarts.value, 0)
+        await h.stop()
+    }
+
+    func testTheTextOfAMatchIsFoundInRowsThatEndElsewhere() throws {
+        /// `lines` as core paints them, a row each, and then at `cols`.
+        func terminal(_ lines: [String], at painted: Int, cols: Int) throws -> VTTerminal {
+            let terminal = try VTTerminal(cols: painted, rows: 6)
+            let rows = lines.flatMap { line in stride(from: 0, to: max(line.count, 1), by: painted).map { String(line.dropFirst($0).prefix(painted)) } }
+            terminal.write(Data(rows.joined(separator: "\r\n").utf8))
+            try terminal.resize(cols: cols, rows: 6, cellWidth: 8, cellHeight: 16)
+            return terminal
+        }
+        let lines = (0..<40).map { "\($0) é \(String(repeating: "x", count: 25)) needle end" }
+        let shown = try terminal(Array(lines.suffix(20)), at: 30, cols: 20)
+        for cols in [20, 22] {
+            shown.endSearch()
+            let other = try terminal(lines, at: cols, cols: cols)
+            for _ in 0..<7 { _ = shown.find("needle") }
+            let (row, match) = try XCTUnwrap(other.placeOfSelectedMatch(in: shown))
+            XCTAssertEqual(row, match.row)
+            other.continueSearch(of: shown, at: match)
+            while !other.continueFind() {}
+            XCTAssertEqual(other.searchStatus()?.selected, 7)
+            XCTAssertEqual(other.searchStatus()?.total, 40)
+            let top = shown.scrollbackState.minRow
+            let place = try XCTUnwrap(other.place(ofRow: top, in: shown))
+            XCTAssertTrue(other.rowTexts(place.row..<place.row + 1)[0].hasPrefix("20 é"))
+        }
+        // "needle" goes over the end of a row in every line: another match is selected there.
+        let split = try terminal(["needle 0"] + lines + ["needle 1", "last"], at: 16, cols: 16)
+        let whole = try terminal(lines + ["needle 1", "last"], at: 60, cols: 60)
+        for _ in 0..<3 { _ = whole.find("needle") }
+        let found = try XCTUnwrap(split.placeOfSelectedMatch(in: whole))
+        XCTAssertLessThan(found.row, found.match.row)
+        XCTAssertEqual(split.rowTexts(found.match.row..<found.match.row + 1), ["needle 1"], "The next newer one that is there")
+        // Other text after it, or more than there is here.
+        whole.write(Data("\r\nmore".utf8))
+        XCTAssertNil(split.placeOfSelectedMatch(in: whole))
+        XCTAssertNil(try terminal(["needle 1", "last", "more"], at: 16, cols: 16).placeOfSelectedMatch(in: whole))
+        // Too long to compare.
+        let long = try VTTerminal(cols: 20, rows: 6)
+        long.write(Data(("needle\r\n" + (0..<4100).map { "\($0)\r\n" }.joined()).utf8))
+        XCTAssertNotNil(long.find("needle"))
+        XCTAssertNil(long.placeOfSelectedMatch(in: long))
+    }
+
+    /// Scrolled on from the match, the text in view stays in view.
+    func testAViewScrolledAwayFromAnOlderMatchKeepsItsText() async throws {
+        let h = try await narrower(ending: String(repeating: "z", count: 30))
+        func firstLine() -> String? { h.view.first { $0.hasPrefix("line ") } }
+        try await h.find("line", times: 2)
+        h.scrollUp(50)
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        try await h.eventually("at the top") { h.scrollback.map { $0.topRow == $0.minRow } == true }
+        let first = firstLine()
+        XCTAssertNotNil(first)
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        XCTAssertEqual(firstLine(), first)
+        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 2)
+        await h.stop()
+    }
+
+    /// Where the text after the match is not the same, nothing says which one it is.
+    func testAnOlderMatchIsNotGivenUpForAHistoryWithOtherText() async throws {
+        let h = try await narrower()
+        let restarts = Locked(0)
+        h.presentation.onFindRestart = { _, _ in restarts.value += 1 }
+        h.scrollUp(50)
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        h.prints("only here\r\n", to: [h.channels[0]])
+        try await h.eventually("printed") {
+            h.presentation.withEmulator("t1") { emulator in
+                let state = emulator.scrollbackState
+                return emulator.rowTexts(state.minRow..<state.minRow + state.totalRows).contains("only here")
+            } == true
+        }
+        try await h.find("line", times: 4)
+        let view = h.view
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await Task.sleep(for: .seconds(3.5))
+        XCTAssertLessThan(h.lines ?? 0, 100)
+        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 4)
+        XCTAssertEqual(h.view, view)
+        XCTAssertEqual(restarts.value, 0)
+        await h.stop()
+    }
+
+    func testSelectedTextInANarrowerPaneIsNotGivenUpForTheHistory() async throws {
+        let h = try await narrower()
+        h.scrollUp(50)
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        try await h.eventually("a surface at the top") { h.scrollback.map { $0.topRow == $0.minRow } == true }
+        let first = h.scrollback!, rows = first.minRow...first.minRow + 3, text = h.copy(rows, of: first)
+        h.select(rows)
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertLessThan(h.lines ?? 0, 100)
+        // Nor for the place of an older match.
+        try await h.find("line", times: 3)
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertLessThan(h.lines ?? 0, 100)
+        XCTAssertEqual(h.copy(rows, of: first), text)
+        h.presentation.endFind()
+        // Everything is selected instead: that takes in the older lines, and no text is lost by them.
+        h.presentation.setSelection(TerminalSelectedRows(paneID: "t1", generation: first.generation,
+                                                         rows: first.minRow...first.minRow + first.totalRows - 1, isAll: true))
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        try await h.eventually("the window is told where it came from") { h.scrollback?.move?.from == first.generation }
+        // Copied before the window has a surface with them, the rows are still those of the first stream.
+        let all = first.minRow...first.minRow + first.totalRows - 1
+        XCTAssertGreaterThan(h.copy(all, of: first)?.components(separatedBy: "line ").count ?? 0, 900)
+        await h.stop()
+    }
+
+    /// Two streams that are never at the same output: the history is shown after 2 s, and what Select All selected goes along.
+    func testEverythingStaysSelectedWhereNoRowWasCompared() async throws {
+        let h = Harness(remote: true).typing()
+        h.holdHistories()
+        try await h.hasScreen()
+        h.presentation.loadHistory(in: "t1")
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        h.prints("only here\r\n", to: [h.channels[0]])
+        try await h.eventually("it is drawn") { h.view.contains("only here") }
+        let first = h.scrollback!, all = first.minRow...first.minRow + first.totalRows - 1
+        h.presentation.setSelection(TerminalSelectedRows(paneID: "t1", generation: first.generation, rows: all, isAll: true))
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        try await h.eventually("the window is told where it came from") { h.scrollback?.move?.from == first.generation }
+        XCTAssertGreaterThan(h.copy(all, of: first)?.components(separatedBy: "line ").count ?? 0, 2000)
+        await h.stop()
+    }
+
+    /// A history that is in, and waits for a full-screen program to end, does not hold up the other panes.
+    func testAFullScreenProgramDoesNotHoldUpTheOtherPanesHistory() async throws {
+        let h = Harness(terminals: 2, remote: true, split: true)
+        h.presentation.focus(paneID: "t1")
+        h.holdHistories()
+        try await h.eventually("one is asked for") { h.histories == ["t1:2000"] }
+        h.prints("\u{1b}[?1049h\u{1b}[Heditor", to: [h.channels[0]])
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the other") { h.histories == ["t1:2000", "t2:2000"] }
+        try await h.eventually("the other has it") { (h.presentation.searchedLines(in: "t2") ?? 0) > 2000 }
+        XCTAssertEqual(h.presentation.wideningPanes, ["t1"])
+        h.prints("\u{1b}[?1049l", to: [h.channels[0]])
+        try await h.eventually("the first, when the program ends") { (h.lines ?? 0) > 2000 }
+        await h.stop()
+    }
+
+    /// A selection being dragged past the top asks for the history, and stays on its text when it comes.
+    func testASelectionDraggedPastTheTopStaysOnItsText() async throws {
+        let h = Harness(remote: true).typing()
+        try await h.hasScreen()
+        try await h.eventually("a surface") { h.scrollback != nil }
+        let old = h.scrollback!, rows = try h.row("line 2980"), text = h.copy(rows, of: old)
+        h.select(rows)
+        h.presentation.loadHistory(in: "t1")
+        try await h.eventually("the history") { (h.scrollback?.totalRows ?? 0) > 2000 }
+        let new = h.scrollback!, move = try XCTUnwrap(new.move)
+        XCTAssertTrue(move.covers(rows))
+        XCTAssertEqual(h.copy(move.row(rows.lowerBound)...move.row(rows.upperBound), of: new), text)
+        await h.stop()
+    }
+
+    /// The bar's own replay ends with it. The history that the pane is owed does not.
+    func testClosingTheBarLeavesTheHistoryOnItsWay() async throws {
+        let h = Harness(remote: true)
+        h.holdHistories()
+        try await h.hasScreen()
+        try await h.eventually("the usual one") { h.histories == ["t1:2000"] }
+        h.presentation.widenHistory(in: "t1")
+        h.presentation.cancelWidening()
+        h.server.releaseReplies()
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        XCTAssertFalse(h.isClosed(h.channels[1]))
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(h.histories, ["t1:2000"])
+        await h.stop()
+    }
+
+    func testAfterClosingTheBarThePaneIsStillOwedItsHistory() async throws {
+        let h = Harness(remote: true).typing()
+        h.holdHistories()
+        try await h.hasScreen()
+        h.presentation.widenHistory(in: "t1")
+        try await h.eventually("the find's") { h.histories == ["t1:50000"] }
+        h.presentation.cancelWidening()
+        h.core.update { $0.holdReplyIf = nil }
+        try await h.eventually("the usual one") { h.histories == ["t1:50000", "t1:2000"] }
+        try await h.eventually("it is shown") { (h.lines ?? 0) > 2000 }
+        h.server.releaseReplies()
+        try await h.eventually("the find's is closed") { h.isClosed(h.channels[1]) }
+        XCTAssertFalse(h.isClosed(h.channels[2]))
+        await h.stop()
+    }
+
+    /// The user's decision: once a history showed that the line is slow, the others wait until someone asks.
+    func testOnASlowLineTheNextHistoryWaitsUntilSomeoneAsks() async throws {
+        let h = Harness(terminals: 2, remote: true)
+        let history = FakeCore.paint(lines: (0..<3000).map { "line \($0) " + String(repeating: "x", count: 30) }, history: 2000)
+        h.core.update {
+            let paint = $0.initialPaintForAttach!
+            // The first one comes in pieces, at about 40 KB/s.
+            $0.initialPaintForAttach = { $0["history"] as? Int == 2000 && $0["terminal"] as? String == "t1" ? Data(history.prefix(100)) : paint($0) }
+        }
+        try await h.hasScreen()
+        try await h.eventually("the first one comes by itself") { h.presentation.wideningPanes == ["t1"] }
+        for start in stride(from: 100, to: history.count, by: 4000) {
+            try await Task.sleep(for: .milliseconds(65))
+            h.server.send(Data(history.dropFirst(start).prefix(4000)), on: h.channels[1])
+        }
+        XCTAssertGreaterThan(Double(history.count / 4000) * 0.065, CoreLineSpeed.slow)
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        h.presentation.focus(tabID: "tab-t2")
+        try await h.hasScreen("t2")
+        try await Task.sleep(for: .milliseconds(1000))
+        XCTAssertEqual(h.histories, ["t1:2000"], "Not by itself")
+        _ = h.presentation.sendInput(.mouse(.init(kind: .scrollUp, column: 0, row: 0, modifiers: 0, lines: 1)), to: "t2")
+        try await h.eventually("the history of the second") { (h.presentation.searchedLines(in: "t2") ?? 0) > 2000 }
+        XCTAssertEqual(h.histories, ["t1:2000", "t2:2000"])
+        await h.stop()
+    }
+
+    /// Someone who goes from tab to tab on a slow line sees no history whole, and each one dropped still held the line.
+    func testHistoriesDroppedHalfwayTellASlowLine() async throws {
+        let h = Harness(terminals: 3, remote: true)
+        h.core.update {
+            let paint = $0.initialPaintForAttach!
+            $0.initialPaintForAttach = { $0["history"] as? Int == 0 ? paint($0) : paint($0).map { Data($0.prefix(2000)) } }
+        }
+        try await h.hasScreen()
+        for pane in ["t1", "t2"] {
+            try await h.eventually("the history of \(pane) begins") { h.presentation.wideningPanes == [pane] }
+            try await Task.sleep(for: .milliseconds(700))
+            h.presentation.focus(tabID: pane == "t1" ? "tab-t2" : "tab-t3")
+        }
+        try await h.hasScreen("t3")
+        try await Task.sleep(for: .milliseconds(1200))
+        XCTAssertEqual(h.histories, ["t1:2000", "t2:2000"], "The third does not come by itself")
+        await h.stop()
+    }
+
+    /// Reading a little further up is no wish for the older lines; the top is.
+    func testScrollingAsksOnlyAtTheTop() async throws {
+        let h = Harness(remote: true).typing()
+        h.holdHistories()
+        try await h.hasScreen()
+        h.prints((0..<200).map { "printed \($0)\r\n" }.joined())
+        try await h.eventually("printed") { (h.lines ?? 0) > 200 }
+        h.scrollUp(20)
+        try await h.eventually("scrolled") { h.scrollback.map { $0.topRow > $0.minRow && $0.topRow + $0.viewportRows < $0.minRow + $0.totalRows } == true }
+        XCTAssertEqual(h.isLoading, false)
+        XCTAssertEqual(h.histories, [])
+        h.scrollUp(300)
+        try await h.eventually("the notice") { h.isLoading == true }
+        await h.stop()
+    }
+
+    func testAPastePutsOffTheHistory() async throws {
+        let h = Harness(remote: true).typing()
+        try await h.hasScreen()
+        var last = Date()
+        for _ in 0..<8 {
+            XCTAssertEqual(h.presentation.pasteNow("a note", to: "t1", bracketedOnly: false), .sent)
+            last = Date()
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(h.histories, [])
+        try await h.eventually("it is asked for") { !h.histories.isEmpty }
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(last), CoreHistoryTurn.quiet - 0.02)
+        await h.stop()
+    }
+
+    /// What was typed before the screen came goes out when it does, and its echo must not wait behind a history.
+    func testHeldKeysPutOffTheHistoryWhenTheyAreSent() async throws {
+        let h = Harness(remote: true)
+        h.core.update { $0.holdReplyIf = { $0.method == "terminal.attach" } }
+        try await h.eventually("the screen is asked for") { h.core.callsTo("terminal.attach").count == 1 }
+        h.type("held")
+        try await Task.sleep(for: .milliseconds(700))
+        h.core.update { $0.holdReplyIf = nil }
+        let released = Date()
+        h.server.releaseReplies()
+        try await h.eventually("it is asked for") { !h.histories.isEmpty }
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(released), CoreHistoryTurn.quiet)
+        await h.stop()
+    }
+
+    /// A line can stop for a while: what came was paid for, and is not asked for again.
+    func testAHistoryThatStopsForAWhileIsNotGivenUp() async throws {
+        let h = Harness(remote: true)
+        let history = FakeCore.paint(lines: (0..<3000).map { "line \($0)" }, history: 2000)
+        h.core.update { $0.initialPaintForAttach = { $0["history"] as? Int == 0 ? Self.screen : Data(history.prefix(1000)) } }
+        try await h.hasScreen()
+        try await h.eventually("it begins") { h.presentation.wideningPanes == ["t1"] }
+        try await Task.sleep(for: .milliseconds(2500))
+        h.server.send(Data(history.dropFirst(1000)), on: h.channels[1])
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        XCTAssertEqual(h.histories.count, 1)
+        await h.stop()
+    }
+
+    /// The first round trips of a history bring little each: that is the distance to the machine, not a slow line.
+    func testOnALineToADistantMachineTheNextHistoryComesByItself() async throws {
+        let h = Harness(terminals: 2, remote: true)
+        let history = FakeCore.paint(lines: (0..<3000).map { "line \($0) " + String(repeating: "x", count: 30) }, history: 2000)
+        h.core.update {
+            let paint = $0.initialPaintForAttach!
+            $0.initialPaintForAttach = { $0["history"] as? Int == 2000 && $0["terminal"] as? String == "t1" ? Data(history.prefix(100)) : paint($0) }
+        }
+        h.holdHistories()
+        try await h.hasScreen()
+        try await h.eventually("the first one is asked for") { h.histories.count == 1 }
+        try await Task.sleep(for: .milliseconds(250))
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the first one begins") { h.presentation.wideningPanes == ["t1"] }
+        // As recorded at 5 MB/s and 300 ms: a round trip for each of the first reads, and then two reads together.
+        XCTAssertGreaterThan(history.count, 100 + 16_384 + 2 * CoreLineSpeed.read)
+        var sent = 100
+        for (wait, size) in [(300, 16_384), (300, CoreLineSpeed.read), (4, CoreLineSpeed.read), (300, history.count)] {
+            try await Task.sleep(for: .milliseconds(wait))
+            h.server.send(Data(history.dropFirst(sent).prefix(size)), on: h.channels[1])
+            sent += size
+        }
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        h.presentation.focus(tabID: "tab-t2")
+        try await h.eventually("the second by itself") { h.histories == ["t1:2000", "t2:2000"] }
+        await h.stop()
+    }
+
+    /// The pane stays as it is, and core is not asked again at once, however often someone scrolls.
+    func testAHistoryThatFailsLeavesThePaneAndIsNotRepeatedAtOnce() async throws {
+        for refused in [true, false] {
+            let h = Harness(remote: true)
+            if refused { h.core.update { $0.refusesHistoryAbove = 0 } } else { h.holdHistories() }
+            try await h.hasScreen()
+            try await h.eventually("it is asked for") { h.histories.count == 1 }
+            if !refused {
+                h.server.releaseReplies()
+                h.server.closeChannel(h.channels[1])
+            }
+            try await Task.sleep(for: .milliseconds(200))
+            for _ in 0..<10 {
+                h.scrollUp(10)
+                try await Task.sleep(for: .milliseconds(80))
+            }
+            if refused { XCTAssertEqual(h.histories.count, 1); XCTAssertEqual(h.isLoading, true, "It will be tried again") }
+            h.prints("still here\r\n", to: [h.channels[0]])
+            try await h.eventually("the pane goes on") { h.view.contains("still here") }
+            XCTAssertEqual(h.core.callsTo("terminal.attach").filter { $0.params["history"] as? Int == 0 }.count, 1)
+            await h.stop()
+        }
+    }
+
+    /// Core ends the second stream halfway: the next try waits, whoever asks.
+    func testAHistoryWhoseStreamEndsIsNotAskedForAgainAtOnce() async throws {
+        let h = Harness(remote: true)
+        let begun = Data(FakeCore.paint(lines: (0..<3000).map { "line \($0)" }, history: 2000).prefix(1000))
+        h.core.update { $0.initialPaintForAttach = { $0["history"] as? Int == 0 ? Self.screen : begun } }
+        try await h.hasScreen()
+        try await h.eventually("it begins") { h.presentation.wideningPanes == ["t1"] }
+        h.server.closeChannel(h.channels[1])
+        try await h.eventually("it ends") { h.presentation.wideningPanes.isEmpty }
+        for _ in 0..<10 {
+            h.scrollUp(10)
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        XCTAssertEqual(h.histories.count, 1)
+        XCTAssertEqual(h.isLoading, true, "It will be tried again")
+        await h.stop()
+    }
+
+    func testAHistoryWaitsUntilThePanesSizeIsStillAndAResizeEndsOneOnItsWay() async throws {
+        let h = Harness(remote: true).typing()
+        try await h.hasScreen()
+        for rows in 25...34 {
+            h.presentation.resize(cols: 80, rows: rows, cellWidth: 8, cellHeight: 16)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(h.histories, [], "Not while the size changes")
+        h.holdHistories()
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        h.core.update { $0.holdReplyIf = nil }
+        h.presentation.resize(cols: 80, rows: 36, cellWidth: 8, cellHeight: 16)
+        try await h.eventually("the pane has its new size") {
+            h.server.recordedFrames().contains { $0.kind == .resize && $0.payload == CoreFrame.resize(cols: 80, rows: 36, channel: 1).payload }
+        }
+        h.server.releaseReplies()
+        try await h.eventually("the first is closed") { h.isClosed(h.channels[1]) }
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        XCTAssertEqual(h.attaches().last?["rows"] as? Int, 36)
+        XCTAssertEqual(h.histories.count, 2)
+        await h.stop()
+    }
+
+    func testAFullScreenProgramsPaneGetsItsHistoryWhenItLeaves() async throws {
+        let h = Harness(alternate: "full screen", remote: true)
+        try await h.eventually("the program is shown") { h.view.contains("full screen") }
+        h.presentation.widenHistory(in: "t1")
+        try await Task.sleep(for: .milliseconds(900))
+        XCTAssertEqual(h.histories, [])
+        XCTAssertNotEqual(h.isLoading, true, "Nothing is on its way")
+        h.presentation.cancelWidening()
+        h.core.update { $0.initialPaintForAttach = { FakeCore.paint(lines: (0..<3000).map { "line \($0)" }, history: $0["history"] as? Int ?? 0) } }
+        h.prints("\u{1b}[?1049l")
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        await h.stop()
+    }
+
+    /// A phone holds the size: the answer's rows are not the ones shown. The size stays, and core is not asked over and over.
+    func testAnotherViewersSizeStaysWhileThePaneIsOwedItsHistory() async throws {
+        let h = Harness(remote: true).typing()
+        try await h.hasScreen()
+        h.core.update { $0.sizeByAnotherViewer["t1"] = (40, 20) }
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        try await h.eventually("it is closed") { h.isClosed(h.channels[1]) }
+        h.scrollUp(10)
+        try await Task.sleep(for: .milliseconds(900))
+        XCTAssertEqual(h.histories.count, 1)
+        XCTAssertEqual(h.core.lock.withLock { h.core.sizeByAnotherViewer["t1"]?.cols }, 40)
+        XCTAssertLessThan(h.lines ?? 0, 100)
+        await h.stop()
+    }
+
+    /// A window in the background only watches, with one attach. In front, its panes attach again, the screen first.
+    func testABackgroundWindowKeepsItsSingleAttach() async throws {
+        let h = Harness(remote: true, focused: false)
+        try await h.eventually("it watches") { (h.lines ?? 0) > 2000 }
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(h.attaches().map { $0["history"] as? Int }, [2000])
+        XCTAssertEqual(h.attaches().first?["observe"] as? Bool, true)
+        h.presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        try await h.eventually("the screen, then the history") { h.attaches().map { $0["history"] as? Int } == [2000, 0, 2000] }
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        // It leaves the front with a history on its way.
+        h.holdHistories()
+        h.presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: false)
+        h.presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        try await h.eventually("one more on its way") { h.histories.count == 2 }
+        h.presentation.updateHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: false)
+        let last = h.channels.last!
+        h.server.releaseReplies()
+        try await h.eventually("it is closed") { h.isClosed(last) }
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(h.histories.count, 2, "Nothing is asked for in the background")
+        await h.stop()
+    }
+
+    /// A terminal that has printed little has little history, or none, and that is no failure.
+    func testAShortHistoryIsBroughtAndNoneIsNotAskedForTwice() async throws {
+        for (printed, rows) in [(26, 27), (10, 24)] {
+            let h = Harness(remote: true)
+            let lines = (0..<printed).map { "line \($0)" }
+            h.core.update { $0.initialPaintForAttach = { FakeCore.paint(lines: lines, history: $0["history"] as? Int ?? 0) } }
+            try await h.hasScreen()
+            try await h.eventually("it is asked for") { h.histories.count == 1 }
+            try await Task.sleep(for: .milliseconds(1200))
+            XCTAssertGreaterThanOrEqual(h.lines ?? 0, rows, "\(printed) lines")
+            h.scrollUp(10)
+            h.presentation.loadHistory(in: "t1")
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(h.histories.count, 1, "\(printed) lines")
+            XCTAssertEqual(h.isLoading, false)
+            await h.stop()
+        }
     }
 }

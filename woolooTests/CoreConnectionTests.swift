@@ -2301,6 +2301,74 @@ extension CoreConnectionTests {
         XCTAssertGreaterThanOrEqual(first?.bytes ?? 0, CoreConnection.creditThreshold, "Its first credit is not the small debt alone")
     }
 
+    /// #561: a second stream that nobody sees leaves the line to the one shown. After the window that Core sends without credit,
+    /// it never has more than `streamWindow - heldBack` on the way, and nothing stalls or is lost.
+    func testAStreamHeldBackNeverHasMoreThanASmallPartOnTheWay() throws {
+        let (core, server, connection, channels) = try streams(2, window: true)
+        let (shown, second) = (channels[0], channels[1])
+        let window = CoreConnection.streamWindow, small = window - CoreConnection.heldBack, total = 6 * window
+        XCTAssertEqual(small, 64 * 1024)
+        connection.holdBack(channel: second, generation: connection.channelGeneration(second))
+        let taken = Counter(), mostAhead = Locked(0)
+        connection.route(channel: shown, onData: { _ in }, onClose: {})
+        connection.route(channel: second, onData: { [weak self] data in
+            taken.add(data.count)
+            guard let self else { return }
+            // What Core may still send past what came: its window, and all it was credited.
+            let ahead = window + credited(core, server, second) - taken.value
+            if taken.value > window { mostAhead.value = max(mostAhead.value, ahead) }
+        }, onClose: {})
+        server.send(Array(repeating: (second, Data(count: Self.frame)), count: total / Self.frame))
+        try assertCredited(total - CoreConnection.heldBack, core, server, connection, second, "All but what is held back")
+        XCTAssertEqual(taken.value, total, "Nothing stalls")
+        XCTAssertLessThanOrEqual(mostAhead.value, small)
+        XCTAssertGreaterThan(mostAhead.value, 0)
+
+        // Shown now: it is an ordinary stream, and the credit in the end is what it brought.
+        connection.payHeldBack(channel: second, generation: connection.channelGeneration(second))
+        try assertCredited(total, core, server, connection, second)
+        server.send(Array(repeating: (second, Data(count: Self.frame)), count: 2 * window / Self.frame))
+        try assertCredited(total + 2 * window, core, server, connection, second, "Nothing is held back after that")
+        connection.payHeldBack(channel: second, generation: connection.channelGeneration(second))
+        try assertCredited(total + 2 * window, core, server, connection, second, "Nor paid twice")
+    }
+
+    /// The history may be shorter than what is held back, and come before the stream is routed.
+    func testAShortStreamHeldBackIsPaidWhatItBrought() throws {
+        let (core, server, connection, channels) = try streams(1, window: true)
+        let generation = connection.channelGeneration(channels[0])
+        server.send(Data(count: 50_000), on: channels[0])
+        _ = try attach(connection)
+        connection.holdBack(channel: channels[0], generation: generation)
+        connection.route(channel: channels[0], onData: { _ in }, onClose: {})
+        try assertCredited(0, core, server, connection, channels[0])
+        connection.payHeldBack(channel: channels[0], generation: generation)
+        XCTAssertEqual(credited(core, server, channels[0]), 50_000, "Paid at once")
+        server.send(Data(count: 7), on: channels[0])
+        try assertCredited(50_007, core, server, connection, channels[0])
+    }
+
+    /// The stream is dropped before it is shown, and Core gives its number to another.
+    func testWhatWasHeldBackIsNotPaidToAnotherStream() throws {
+        let (core, server, connection, channels) = try streams(1)
+        let old = connection.channelGeneration(channels[0])
+        connection.holdBack(channel: channels[0], generation: old)
+        connection.route(channel: channels[0], onData: { _ in }, onClose: {})
+        server.send(Data(count: 1000), on: channels[0])
+        _ = try attach(connection)
+        connection.discard(channel: channels[0], ifActiveGeneration: old)
+        core.lock.withLock { server.recycledChannel = channels[0] }
+        XCTAssertEqual(try attach(connection), channels[0])
+        connection.route(channel: channels[0], onData: { _ in }, onClose: {})
+        connection.payHeldBack(channel: channels[0], generation: old)
+        server.send(Data(count: 5), on: channels[0])
+        try assertCredited(5, core, server, connection, channels[0])
+        // Nor is the new one held back for the old one.
+        connection.holdBack(channel: channels[0], generation: old)
+        server.send(Data(count: 6), on: channels[0])
+        try assertCredited(11, core, server, connection, channels[0])
+    }
+
     /// Runs `body` while the reader is inside a handler that took `held` bytes of `channels[1]`, with 1000 bytes of
     /// `channels[0]` handed over and not credited yet.
     private func whileOwed(_ streams: (core: FakeCore, server: FakeCoreServer, connection: CoreConnection, channels: [UInt32]),

@@ -1,16 +1,30 @@
 import Foundation
 
-/// The rules of the deeper attach a new find in a herdr-core pane tries (#483, `openspec/changes/archive/2026-12-22-terminal-find-v2`, D7).
+/// The rules of the second attach that brings a herdr-core pane more history: for a new find (#483,
+/// `openspec/changes/archive/2026-12-22-terminal-find-v2`, D7), and for a pane whose screen came first (#561, `CoreHistoryTurn`).
 /// Foundation only: the attach itself is in `CoreTerminalPresentation`.
 enum CoreFindWidening {
     /// The lines the candidate asks Core for: more than the emulator can hold (10 MB: about 16,000 rows of 80 columns),
     /// so Core's own `history_mb` and the emulator's cap are the limits.
     static let history = 50_000
-    /// The candidate's paint is late when no byte of it arrived for this long. A candidate costs memory while it waits and
-    /// nothing else (the displayed pane keeps working), and one dropped spends the try, so the wait is generous: a 5 MB
-    /// replay over a slow link can stall for a moment between chunks.
-    static let paintQuiet: TimeInterval = 1
-    /// The longest a candidate lives, whatever arrives.
+    /// How long a candidate's paint may take.
+    struct Limits: Equatable {
+        /// It is late when no byte of it arrived for this long.
+        let quiet: TimeInterval
+        /// The longest it lives, whatever arrives.
+        let whole: TimeInterval
+
+        /// A find on a local core, where a candidate costs memory while it waits and nothing else.
+        static let find = Limits(quiet: 1, whole: hardLimit)
+        /// Over a slow line a history takes long, and what came of it was paid for (#561).
+        static let history = Limits(quiet: 10, whole: .infinity)
+
+        /// The time the paint may stay quiet until: pushed back while bytes arrive, never past the whole.
+        func quietUntil(now: TimeInterval, hadBytes: Bool, current: TimeInterval, started: TimeInterval) -> TimeInterval {
+            min(hadBytes ? now + quiet : current, started + whole)
+        }
+    }
+    /// The longest a switch waits for text that must keep its place.
     static let hardLimit: TimeInterval = 10
     /// How long the switch waits to keep every place, before it no longer waits for a search or for the same output.
     static let levelLimit: TimeInterval = 2
@@ -42,14 +56,14 @@ enum CoreFindWidening {
     /// screen neither shows its history, so the verdict waits until the program leaves it, however long that is.
     static func verdict(paintCut: Bool = false, alternateScreen: Bool = false, paintComplete: Bool, candidateRows: () -> Int, candidateColumns: Int, displayedRows: () -> Int,
                         displayedColumns: Int, margin: Int, now: TimeInterval, started: TimeInterval,
-                        quietUntil: TimeInterval) -> Verdict {
+                        quietUntil: TimeInterval, limits: Limits = .find) -> Verdict {
         if paintCut { return .drop(.cut) }
         if paintComplete {
             if alternateScreen { return .wait }
             guard candidateColumns == displayedColumns else { return .drop(.otherColumns) }
             return candidateRows() > displayedRows() + max(margin, 0) ? .switchToCandidate : .drop(.notMore)
         }
-        if now >= started + hardLimit || now >= quietUntil { return .drop(.late) }
+        if now >= started + limits.whole || now >= quietUntil { return .drop(.late) }
         return .wait
     }
 
@@ -62,26 +76,201 @@ enum CoreFindWidening {
 
     /// What becomes of a candidate that holds more, `since` it could first take the pane's place. It does so as soon as both
     /// streams are at the `same` output and everything that has a place keeps it (`keeps`, asked only then). Later it also does
-    /// if no text the person chose is lost by it (`holds`: selected text, or a view scrolled by hand); a search then starts
-    /// again. If some is, the candidate goes, and the pane stays as it is.
-    static func step(same: Bool, keeps: () -> Bool, holds: Bool, now: TimeInterval, since: TimeInterval) -> Step {
+    /// if no text the person chose is lost by it (`holds`: selected text, or a view scrolled by hand, but not by the scroll that
+    /// asked for these lines); a search then starts again. If some is, it is looked for in rows that end elsewhere (`follows`).
+    /// Where that finds nothing the candidate goes, and the pane stays as it is.
+    static func step(same: Bool, keeps: () -> Bool, holds: Bool, follows: () -> Bool = { false }, now: TimeInterval,
+                     since: TimeInterval) -> Step {
         if same, keeps() { return .change(keeping: true) }
-        if !holds, now >= since + levelLimit { return .change(keeping: same) }
+        if now >= since + levelLimit, !holds || follows() { return .change(keeping: same) }
         return now >= since + hardLimit ? .drop(.place) : .wait
-    }
-
-    /// The time the paint may stay quiet until: pushed back while bytes arrive, never past the hard limit.
-    static func quietUntil(now: TimeInterval, hadBytes: Bool, current: TimeInterval, started: TimeInterval) -> TimeInterval {
-        let pushed = hadBytes ? now + paintQuiet : current
-        return min(pushed, started + hardLimit)
     }
 
     /// When the layout loop must look again: the earliest of the quiet end and the hard limit. With the paint complete, only
     /// output can change the verdict, except at `times`; nil when nothing is left to wait for.
     static func nextCheck(quietUntil: TimeInterval, started: TimeInterval, painted: Bool = false,
-                          times: [TimeInterval] = [], now: TimeInterval = 0) -> TimeInterval? {
-        guard painted else { return min(quietUntil, started + hardLimit) }
+                          times: [TimeInterval] = [], now: TimeInterval = 0, limits: Limits = .find) -> TimeInterval? {
+        guard painted else { return min(quietUntil, started + limits.whole) }
         return (times + [quietUntil]).filter { $0 > now }.min()
+    }
+}
+
+/// The history that a pane is owed whose attach brought its screen alone (#561): when it may be asked for on a second stream,
+/// after what went wrong and what someone asked. Every time is an argument.
+struct CoreHistoryDebt: Equatable {
+    /// How often it is tried without anybody asking.
+    static let tries = 3
+    /// The wait after a stream that core refused or cut, and until a pane is quiet or its size still.
+    static let retry: TimeInterval = 5, settles: TimeInterval = 0.5
+
+    /// Someone scrolled past the top or selected everything.
+    private var scrolled = false
+    /// A new find, which wants all that core keeps.
+    private var searched = false
+    private var failures = 0
+    private var notBefore: TimeInterval = 0
+
+    /// Someone waits for it, so the pane says that it is on its way.
+    var isAsked: Bool { scrolled || searched }
+    /// Who scrolled up for it wants it more than the exact place: some lines may wrap elsewhere in it.
+    var isScrolledFor: Bool { scrolled }
+    var isDeep: Bool { searched }
+
+    /// The lines to ask for, where the pane has `held` rows above its screen: core counts them from the end, and what the pane
+    /// printed since its attach is not what it is owed. Never as many as a find's, which are told apart by their number.
+    func lines(held: Int) -> Int {
+        searched ? CoreFindWidening.history : min(CoreHistoryTurn.lines + max(held, 0), CoreFindWidening.history - 1)
+    }
+
+    mutating func ask(deep: Bool) {
+        if deep { searched = true } else { scrolled = true }
+    }
+
+    /// The find ended.
+    mutating func withdrawDeep() { searched = false }
+
+    /// The second stream did not bring it. `drop` is nil when core refused or ended it.
+    mutating func failed(_ drop: CoreFindWidening.Drop?, now: TimeInterval) {
+        failures += 1
+        switch drop {
+        case .cut, .place, .otherColumns:
+            notBefore = max(notBefore, now + Self.settles)
+            // Everything that core keeps was more than it could send: the usual history instead.
+            if drop == .cut, searched { (scrolled, searched) = (true, false) }
+        case .late, .notMore, nil:
+            notBefore = max(notBefore, now + Self.retry)
+        }
+        if failures >= Self.tries { (scrolled, searched) = (false, false) }
+    }
+
+    mutating func resized(now: TimeInterval) { notBefore = max(notBefore, now + Self.settles) }
+
+    func isDue(now: TimeInterval) -> Bool { now >= notBefore && (isAsked || failures < Self.tries) }
+}
+
+/// Whose turn it is to be given its history.
+enum CoreHistoryTurn {
+    /// The lines that an attach to a local core brings with the screen, and a history beyond what the pane has.
+    static let lines = 2000
+    /// How long no key was typed, and what the shown panes may bring in that time.
+    static let quiet: TimeInterval = 0.5, quietBytes = 64 * 1024
+
+    struct Pane {
+        let id: String
+        let hasPicture: Bool
+        let isOnAlternateScreen: Bool
+        /// Its history is on its way.
+        let isLoading: Bool
+        /// It is all here, and waits only to take the pane's place, such as for a full-screen program to end: it does not hold up
+        /// the other panes.
+        var isReceived = false
+        /// The rows that the pane has above its screen.
+        var held = 0
+        /// Nil when it has its history.
+        let debt: CoreHistoryDebt?
+    }
+
+    /// The histories to ask for now, of the panes that are shown, the focused one first. What someone asked for waits for nothing
+    /// but the pane's own picture. Otherwise it is one at a time, once every pane has its picture, nobody types and little comes; on
+    /// a slow line, never. Nobody can scroll on the alternate screen: that waits until the program leaves it.
+    static func next(_ panes: [Pane], lastKey: TimeInterval, received: Int, lineIsSlow: Bool, now: TimeInterval) -> [(id: String, lines: Int)] {
+        let due = panes.compactMap { pane -> (id: String, lines: Int, isAsked: Bool)? in
+            guard let debt = pane.debt, pane.hasPicture, !pane.isLoading, !pane.isOnAlternateScreen, debt.isDue(now: now) else { return nil }
+            return (pane.id, debt.lines(held: pane.held), debt.isAsked)
+        }
+        let asked = due.filter(\.isAsked)
+        guard asked.isEmpty else { return asked.map { ($0.id, $0.lines) } }
+        guard !lineIsSlow, now >= lastKey + quiet, received < quietBytes,
+              panes.allSatisfy({ $0.hasPicture && (!$0.isLoading || $0.isReceived) }) else { return [] }
+        return due.prefix(1).map { ($0.id, $0.lines) }
+    }
+}
+
+/// Whether the line to a core is so slow that a history holds up typing for over a second: then it comes only when someone
+/// asks (decided by the user, #561). The first window of a history says it, which core sends without waiting for credit.
+///
+/// What counts is how long the history held the line, from its first bytes to its last: over a second is slow, and over half a
+/// second is if the next one says so too. A fast line to a distant machine can take as long, because TCP starts slowly and waits
+/// for answers in between. But ssh hands over what comes in reads of 32 KiB, and there one follows another at the line's speed:
+/// once is enough within a second, and twice is needed over it. The numbers come from histories recorded over real ssh, with limited lines of 60 KB/s to 5 MB/s and round trips of 20 to
+/// 300 ms (`Fixtures/CoreHistory/ssh-arrivals`).
+struct CoreLineSpeed {
+    /// What ssh hands over at once, and how close its pieces come: core's frames are smaller.
+    static let read = 32 * 1024, together: TimeInterval = 0.002
+    static let slow: TimeInterval = 1, suspected: TimeInterval = 0.5
+
+    private(set) var isSlow = false
+    /// The last history said otherwise.
+    private var isDoubted = false
+    /// The history that is being measured. What another one brings meanwhile is on the same line, so it counts.
+    private var measured: UInt64?
+    private var total = 0
+    private var start: TimeInterval?
+    /// The read before the one that is coming.
+    private var previous: TimeInterval?
+    private var current: (at: TimeInterval, bytes: Int) = (0, 0)
+    /// How many full reads followed another at a fast line's speed.
+    private var quick = 0
+
+    /// The picture of the history `id` comes now.
+    mutating func began(_ id: UInt64) {
+        (measured, total, start, previous, current, quick) = (id, 0, nil, nil, (0, 0), 0)
+    }
+
+    /// `count` bytes of a history's picture came.
+    mutating func received(_ count: Int, now: TimeInterval) {
+        guard let measured, count > 0 else { return }
+        if start == nil {
+            start = now
+        } else if now - current.at >= Self.together {
+            // Only now: the last read says nothing, since it isn't full, and part of it can have come with the one before.
+            if let previous, current.bytes >= Self.read, !Self.isSlow(current.bytes, in: current.at - previous) { quick += 1 }
+            previous = current.at
+            current.bytes = 0
+        }
+        current = (now, current.bytes + count)
+        // Two reads at once, or more: they count once.
+        if current.bytes >= 2 * Self.read, current.bytes - count < 2 * Self.read { quick += 1 }
+        total += count
+        if total >= CoreConnection.streamWindow { ended(measured) }
+    }
+
+    private static func isSlow(_ bytes: Int, in time: TimeInterval) -> Bool {
+        Double(CoreConnection.streamWindow) * time > Double(bytes)
+    }
+
+    /// The picture of the history `id` is complete, or it was dropped at `droppedAt`: it held the line until then.
+    mutating func ended(_ id: UInt64, droppedAt: TimeInterval? = nil) {
+        guard measured == id else { return }
+        measured = nil
+        guard let start else { return }
+        let held = (droppedAt ?? current.at) - start
+        // Too short to tell, and to matter. A silence before a drop raises a doubt; only what came says "slow" at once.
+        guard quick > 0 || held > Self.suspected else { return }
+        // A stall on a slow line makes two reads come together, once: over a second takes more than that to excuse.
+        let says = quick < (held > Self.slow ? 2 : 1)
+        if says == isSlow {
+            isDoubted = false
+        } else if isDoubted || says && current.at - start > Self.slow {
+            (isSlow, isDoubted) = (says, false)
+        } else {
+            isDoubted = true
+        }
+    }
+}
+
+/// What the shown panes brought in the last half second.
+struct CoreRecentBytes {
+    private var pieces: [(at: TimeInterval, bytes: Int)] = []
+
+    mutating func add(_ bytes: Int, now: TimeInterval) {
+        pieces.removeAll { now >= $0.at + CoreHistoryTurn.quiet }
+        // Heavy output comes in thousands of pieces.
+        if let last = pieces.last, now - last.at < 0.02 { pieces[pieces.count - 1].bytes += bytes } else { pieces.append((now, bytes)) }
+    }
+
+    func total(now: TimeInterval) -> Int {
+        pieces.reduce(0) { now >= $1.at + CoreHistoryTurn.quiet ? $0 : $0 + $1.bytes }
     }
 }
 
@@ -93,7 +282,8 @@ struct CoreOutputTail {
     enum Relation: Equatable {
         /// One stream has brought output that the other has not.
         case apart
-        /// The same output, but it may repeat, or there is none: only once both are quiet.
+        /// The same output, but it may repeat, or there is none: only once both are quiet. Until then one can be ahead by whole
+        /// repeats, and a query in them would be answered twice, or by nobody.
         case whenQuiet
         /// The second stream has brought nothing after its picture, which may or may not hold what the first one brought.
         case unknown
@@ -135,7 +325,20 @@ struct CoreOutputTail {
         let end = second.bytes.suffix(count)
         guard shown.bytes.suffix(count) == end else { return .apart }
         let isAlone = [shown, second].allSatisfy { $0.bytes.range(of: end)?.upperBound == $0.bytes.endIndex }
-        return count >= telling && isAlone ? .same : .whenQuiet
+        return count >= telling && isAlone && overlap(of: end) < min(telling, count / 2) ? .same : .whenQuiet
+    }
+
+    /// How many bytes `data` ends with that it also starts with: in output that repeats, all but one repeat.
+    private static func overlap(of data: Data) -> Int {
+        let bytes = [UInt8](data)
+        guard bytes.count > 1 else { return 0 }
+        var borders = [Int](repeating: 0, count: bytes.count), length = 0
+        for index in 1..<bytes.count {
+            while length > 0, bytes[index] != bytes[length] { length = borders[length - 1] }
+            if bytes[index] == bytes[length] { length += 1 }
+            borders[index] = length
+        }
+        return length
     }
 }
 
@@ -156,6 +359,11 @@ struct HerdrHistoryMove: Equatable, Sendable {
     func covers(_ rows: ClosedRange<Int>) -> Bool { self.rows.contains(integersIn: rows) }
 
     func row(_ row: Int) -> Int { point(row: row, column: 0).row }
+
+    /// What Select All selected up to `end`, in the `new` rows: from their first one, and to their last where the end was not found.
+    func everything(to end: (row: Int, column: Int), in new: HerdrPaneScrollback) -> (start: (row: Int, column: Int), end: (row: Int, column: Int)) {
+        ((new.minRow, 0), rows.contains(end.row) ? point(row: end.row, column: end.column) : (new.minRow + new.totalRows - 1, end.column))
+    }
 
     func point(row: Int, column: Int) -> (row: Int, column: Int) {
         // As if neither had a blank row above this one.

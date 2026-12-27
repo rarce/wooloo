@@ -117,6 +117,12 @@ final class CoreConnection: @unchecked Sendable {
     /// Longer than the pauses inside a burst, in which the reader catches up with Core after nearly every frame (#471).
     static let quietWait: TimeInterval = 0.005
 
+    /// What a stream that nobody sees yet is owed and not given (#561): Core then never has more than the rest of the window,
+    /// 64 KiB, to send ahead, and what is typed waits behind that at most. Half of the rest is the threshold, so it never stalls.
+    static let heldBack = streamWindow * 3 / 4
+    /// The streams held back, by channel, with what each is owed so far of that.
+    private var withheld: [UInt32: (generation: UUID, bytes: Int)] = [:]
+
     private var presentationRequests: Set<Int> = []
     private var measuredBytes = 0
     private var drainedBytes = 0
@@ -522,9 +528,38 @@ final class CoreConnection: @unchecked Sendable {
     private func credit(_ bytes: Int, channel: UInt32, generation: UUID) {
         let due = lock.withLock { () -> Bool in
             guard channelGenerations[channel] == generation else { return false }
+            var bytes = bytes
+            if let kept = withheld[channel], kept.generation == generation, kept.bytes < Self.heldBack {
+                let more = min(bytes, Self.heldBack - kept.bytes)
+                withheld[channel]?.bytes += more
+                bytes -= more
+                if bytes == 0 { return false }
+            }
             let before = owed[channel].map { $0.generation == generation ? $0.bytes : 0 } ?? 0
             owed[channel] = (generation, before + bytes)
             return before + bytes >= Self.creditThreshold
+        }
+        if due { sendOwedCredit(channel: channel) }
+    }
+
+    /// Keeps the first `heldBack` bytes that the stream is owed, until `payHeldBack`. Call it before `route`.
+    func holdBack(channel: UInt32, generation: UUID?) {
+        lock.withLock {
+            guard let generation, channelGenerations[channel] == generation, withheld[channel]?.generation != generation else { return }
+            withheld = withheld.filter { channelGenerations[$0.key] == $0.value.generation }
+            withheld[channel] = (generation, 0)
+        }
+    }
+
+    /// The stream is shown now: it gets what was kept, at once, and is credited as any other from here on.
+    func payHeldBack(channel: UInt32, generation: UUID?) {
+        let due = lock.withLock { () -> Bool in
+            guard let kept = withheld[channel], kept.generation == generation else { return false }
+            withheld[channel] = nil
+            guard kept.bytes > 0, channelGenerations[channel] == kept.generation else { return false }
+            let before = owed[channel].map { $0.generation == kept.generation ? $0.bytes : 0 } ?? 0
+            owed[channel] = (kept.generation, before + kept.bytes)
+            return true
         }
         if due { sendOwedCredit(channel: channel) }
     }

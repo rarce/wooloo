@@ -248,6 +248,8 @@ struct TerminalPaneView: NSViewRepresentable {
     var readSelectedText: ((String, UInt64, Int, Int, Int, Int) -> String?)? = nil
     /// Told the rows of a pane's scrollback with text selected, or nil, when they change.
     var onSelectionChanged: ((TerminalSelectedRows?) -> Void)? = nil
+    /// Asks for the older lines of a pane that may not have them yet.
+    var loadHistory: ((String) -> Void)? = nil
     /// Copy without a selection sends ⌘C to the program. herdr-core terminals tell programs
     /// they run in Ghostty, which does this, so Codex leaves the copying to ⌘C there.
     var forwardsCopyShortcut = false
@@ -283,6 +285,7 @@ struct TerminalPaneView: NSViewRepresentable {
         view.openFileLink = openFileLink
         view.readSelectedText = readSelectedText
         view.onSelectionChanged = onSelectionChanged
+        view.loadHistory = loadHistory
         view.forwardsCopyShortcut = forwardsCopyShortcut
         view.onPresentSurface = onPresentSurface
         view.sendPopupInput = sendPopupInput
@@ -339,6 +342,7 @@ struct TerminalPaneView: NSViewRepresentable {
         view.openFileLink = openFileLink
         view.readSelectedText = readSelectedText
         view.onSelectionChanged = onSelectionChanged
+        view.loadHistory = loadHistory
         view.forwardsCopyShortcut = forwardsCopyShortcut
         view.onPresentSurface = onPresentSurface
         view.sendPopupInput = sendPopupInput
@@ -1326,6 +1330,7 @@ final class HerdrTerminalTextView: NSTextView {
     var openFileLink: ((TerminalFileReference, String, WorkspaceTerminalPath) -> Void)?
     var readSelectedText: ((String, UInt64, Int, Int, Int, Int) -> String?)?
     var onSelectionChanged: ((TerminalSelectedRows?) -> Void)?
+    var loadHistory: ((String) -> Void)?
     weak var dropOverlay: TerminalDropOverlayView?
     private var heldMouse: (paneID: String, button: UInt64)?
     private var scroll = TerminalScrollAccumulator()
@@ -1346,6 +1351,10 @@ final class HerdrTerminalTextView: NSTextView {
     /// Ghostty or iTerm2. Nil without panes, or while a popup holds the selection.
     private var selectionPaneID: String?
     private var isSelectingCells = false
+    /// The selection is what Select All made: older lines that come belong to it.
+    private var isEverythingSelected = false { didSet { reportSelection() } }
+    /// The drag that selects has asked for the lines above the first row.
+    private var dragAskedForHistory = false
     private nonisolated(unsafe) var dragAutoscrollTimer: Timer?
     private var lastDragLocationInWindow: NSPoint?
     /// The link under the pointer while Command is held, underlined until either changes.
@@ -1577,6 +1586,7 @@ final class HerdrTerminalTextView: NSTextView {
         }
         drawGraphics(in: dirtyRect, behindText: false)
         drawScrollbackIndicators(in: context, dirtyRect: dirtyRect)
+        drawHistoryNotices(in: context, dirtyRect: dirtyRect)
         if let surface, let popup = surface.popup, let geometry = popup.geometry(cols: surface.width, rows: surface.height) {
             context.saveGState()
             context.addRect(bounds)
@@ -1659,6 +1669,36 @@ final class HerdrTerminalTextView: NSTextView {
                       height: thumbHeight)
     }
 
+    private static let historyNotice = NSAttributedString(string: "Loading earlier output…", attributes: [
+        .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)])
+
+    /// Where a pane says that its older lines are on their way: over the middle of its first rows. Nil without room for it.
+    static func historyNoticeRect(in paneRect: NSRect) -> NSRect? {
+        let text = historyNotice.size()
+        let size = NSSize(width: ceil(text.width) + 16, height: ceil(text.height) + 4)
+        guard paneRect.width >= size.width + 8, paneRect.height >= size.height * 2 else { return nil }
+        return NSRect(x: (paneRect.midX - size.width / 2).rounded(), y: paneRect.minY + 3, width: size.width, height: size.height)
+    }
+
+    private func historyNoticeRects(for surface: HerdrSurface?) -> [String: NSRect] {
+        guard let surface else { return [:] }
+        return surface.paneScrollback.reduce(into: [:]) { rects, pane in
+            guard pane.value.isLoadingHistory, let cells = surface.paneInnerRects[pane.key], cells.width > 0, cells.height > 0 else { return }
+            rects[pane.key] = Self.historyNoticeRect(in: pixelRect(cells))
+        }
+    }
+
+    private func drawHistoryNotices(in context: CGContext, dirtyRect: NSRect) {
+        for rect in historyNoticeRects(for: surface).values where rect.intersects(dirtyRect) {
+            context.addPath(CGPath(roundedRect: rect, cornerWidth: 5, cornerHeight: 5, transform: nil))
+            context.setFillColor((theme.terminalBackground.blended(withFraction: 0.2, of: theme.terminalForeground) ?? theme.terminalBackground).cgColor)
+            context.fillPath()
+            let text = NSMutableAttributedString(attributedString: Self.historyNotice)
+            text.addAttribute(.foregroundColor, value: theme.terminalForeground, range: NSRange(location: 0, length: text.length))
+            text.draw(at: NSPoint(x: rect.minX + 8, y: rect.minY + 2))
+        }
+    }
+
     private func scrollbackIndicatorRects(for surface: HerdrSurface?) -> [String: NSRect] {
         guard let surface, !surface.paneScrollback.isEmpty else { return [:] }
         var rects: [String: NSRect] = [:]
@@ -1689,7 +1729,8 @@ final class HerdrTerminalTextView: NSTextView {
         if let pane = selectionPaneID, let generation = selectionScrollGeneration, let selectionAnchor, let selectionHead,
            selectionAnchor != selectionHead {
             selection = TerminalSelectedRows(paneID: pane, generation: generation,
-                                             rows: min(selectionAnchor, selectionHead).row...max(selectionAnchor, selectionHead).row)
+                                             rows: min(selectionAnchor, selectionHead).row...max(selectionAnchor, selectionHead).row,
+                                             isAll: isEverythingSelected)
         }
         guard selection != reportedSelection else { return }
         reportedSelection = selection
@@ -1726,7 +1767,7 @@ final class HerdrTerminalTextView: NSTextView {
         let splitsChanged = self.surface?.splits != surface.splits
         let popupChanged = self.surface?.popup?.terminalID != surface.popup?.terminalID
         let previousScrollback = self.surface?.paneScrollback
-        let previousIndicators = scrollbackIndicatorRects(for: self.surface)
+        let previousIndicators = scrollbackIndicatorRects(for: self.surface), previousNotices = historyNoticeRects(for: self.surface)
         if let selectionPaneID, surface.paneInnerRects[selectionPaneID] != self.surface?.paneInnerRects[selectionPaneID] {
             // The pane closed or moved, so the selection no longer covers the text it was made on.
             clearTerminalSelection()
@@ -1744,14 +1785,24 @@ final class HerdrTerminalTextView: NSTextView {
         if let selectionPaneID, let generation = selectionScrollGeneration {
             let newScroll = surface.paneScrollback[selectionPaneID]
             if let newScroll, newScroll.generation != generation, let move = newScroll.move, move.from == generation,
-               let anchor = selectionAnchor, let head = selectionHead, move.covers(min(anchor, head).row...max(anchor, head).row) {
+               let anchor = selectionAnchor, let head = selectionHead,
+               isEverythingSelected || move.covers(min(anchor, head).row...max(anchor, head).row) {
                 // Another attachment took the pane's place: the selection stays on its text. Where that was not found, it goes.
+                // Everything stays everything.
                 func moved(_ point: GridPoint) -> GridPoint {
                     let place = move.point(row: point.row, column: point.column)
                     return GridPoint(row: place.row, column: place.column)
                 }
-                selectionAnchor = moved(anchor)
-                selectionHead = moved(head)
+                if isEverythingSelected {
+                    let all = move.everything(to: (head.row, head.column), in: newScroll)
+                    selectionAnchor = GridPoint(row: all.start.row, column: all.start.column)
+                    selectionHead = GridPoint(row: all.end.row, column: all.end.column)
+                    // What was copied before had fewer lines.
+                    selectedSnapshot = nil
+                } else {
+                    selectionAnchor = moved(anchor)
+                    selectionHead = moved(head)
+                }
                 selectionScrollGeneration = newScroll.generation
                 selectionViewportMoved = true
             }
@@ -1798,6 +1849,10 @@ final class HerdrTerminalTextView: NSTextView {
                     setNeedsDisplay(newRect.insetBy(dx: -2, dy: -2))
                 }
             }
+        }
+        let currentNotices = historyNoticeRects(for: surface)
+        if previousNotices != currentNotices {
+            for rect in Array(previousNotices.values) + Array(currentNotices.values) { setNeedsDisplay(rect.insetBy(dx: -2, dy: -2)) }
         }
         if selectionViewportMoved {
             if isSelectingCells, let location = lastDragLocationInWindow {
@@ -2010,6 +2065,8 @@ final class HerdrTerminalTextView: NSTextView {
             && !reportsMouse(at: event)
         selectionPaneID = pane
         selectionScrollGeneration = scrollback?.generation
+        isEverythingSelected = false
+        dragAskedForHistory = false
         selectedSnapshot = nil
         let bounds = selectionBounds
         if pane != nil && bounds == nil {
@@ -2115,6 +2172,7 @@ final class HerdrTerminalTextView: NSTextView {
             stopDragAutoscroll()
             lastDragLocationInWindow = nil
             isSelectingCells = false
+            isEverythingSelected = false
             // The popup's content, or the focused pane's when the tab is split.
             selectionPaneID = surface?.popup == nil && surface?.paneInnerRects[paneID] != nil ? paneID : nil
             if let inner = selectionBounds,
@@ -2122,10 +2180,12 @@ final class HerdrTerminalTextView: NSTextView {
                let pane = selectionPaneID,
                let scrollback = surface?.paneScrollback[pane],
                scrollback.totalRows > 0 {
+                if !scrollback.isAlternateScreen { loadHistory?(pane) }
                 selectionScrollGeneration = scrollback.generation
                 selectionAnchor = GridPoint(row: scrollback.minRow, column: 0)
                 selectionHead = GridPoint(row: scrollback.minRow + scrollback.totalRows - 1,
                                           column: max(inner.width, scrollback.cols))
+                isEverythingSelected = true
                 selectedSnapshot = nil
                 needsDisplay = true
                 return
@@ -2457,7 +2517,11 @@ final class HerdrTerminalTextView: NSTextView {
         let kind: HerdrMouseEvent.Kind
         let overshoot: CGFloat
         if point.y < paneTop {
-            guard scrollback.topRow > scrollback.minRow else { return }
+            guard scrollback.topRow > scrollback.minRow else {
+                // Older lines may still be on the server, as for a scroll past the top. The drag goes on when they come.
+                if !dragAskedForHistory { dragAskedForHistory = true; loadHistory?(pane) }
+                return
+            }
             kind = .scrollUp
             overshoot = paneTop - point.y
         } else if point.y > paneBottom {
