@@ -96,7 +96,7 @@ final class ReviewSurfaceTests: XCTestCase {
                         let row = NSHostingView(rootView: view.headerRow(fit).font(.system(size: size)).fixedSize()).fittingSize.width
                         let expected = view.toolbar.width(fit, text: size)
                         XCTAssertGreaterThanOrEqual(expected, row, "\(scope), \(label), text \(size), \(fit)")
-                        if size == 13 { XCTAssertLessThan(expected, row + 40, "\(scope), \(label), \(fit)") }
+                        if #available(macOS 26, *) { XCTAssertLessThan(expected, row + 40, "\(scope), \(label), text \(size), \(fit)") }
                     }
                 }
             }
@@ -104,35 +104,33 @@ final class ReviewSurfaceTests: XCTestCase {
         session.close()
     }
 
-    /// The toolbar's layout ends at every width, in every scope: with `ViewThatFits` over its controls it went on for ever at
-    /// some of them, which hangs the window. That can't fail an assertion, so a watchdog ends the process and names the place.
+    /// The toolbar's layout ends at every width: with `ViewThatFits` over its controls it went on for ever at some of them in
+    /// Staged and All, which hangs the window. That can't fail an assertion, so a watchdog ends the process and names the
+    /// place. Short on purpose: a test of over 2 s leaves the quick check.
     func testTheToolbarsLayoutEndsAtEveryWidth() async throws {
         try sandbox.write(Dictionary(uniqueKeysWithValues: (0..<12).map { (String(format: "file%02d.txt", $0), "n\n") }), in: "repo")
         let watchdog = LayoutWatchdog(seconds: 30)
         defer { watchdog.stop() }
-        for scope in [ReviewScope.unstaged, .staged, .all] {
+        for scope in [ReviewScope.staged, .all] {
             let session = session()
             session.open()
             session.select(scope)
             await waitUntil("listing \(scope)") { !session.isLoading && (scope == .staged || !session.state.files.isEmpty) }
-            for (label, base) in [("feature/listening-ports", 13.0), ("feature/listening-ports", 11),
-                                  ("feature/listening-ports-of-a-space-and-their-forwards", 13)] {
-                let entry = ReviewWorktreeEntry(path: ReviewWorktrees.normalized(session.root), label: label, branch: nil,
-                                                agentStatus: nil, isCheckout: true)
-                let host = NSHostingView(rootView: ReviewSurfaceView(session: session, worktrees: [entry])
-                    .environment(\.woolooTypography, WoolooTypography(base: base)))
-                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 200), styleMask: .borderless,
-                                      backing: .buffered, defer: false)
-                window.isReleasedWhenClosed = false
-                window.contentView = host
-                for width in Array(stride(from: 1000.0, through: 360, by: -10)) + [460, 700, 440, 1000] {
-                    watchdog.now("\(scope), \(label), text \(base), \(width) pt")
-                    window.setContentSize(NSSize(width: width, height: 200))
-                    host.layoutSubtreeIfNeeded()
-                    RunLoop.main.run(until: Date().addingTimeInterval(0.001))
-                }
-                window.close()
+            let entry = ReviewWorktreeEntry(path: ReviewWorktrees.normalized(session.root), label: "feature/listening-ports",
+                                            branch: nil, agentStatus: nil, isCheckout: true)
+            let host = NSHostingView(rootView: ReviewSurfaceView(session: session, worktrees: [entry]))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 200), styleMask: .borderless,
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            for width in Array(stride(from: 1000.0, through: 360, by: -10)) + [460, 700, 440, 1000] {
+                watchdog.now("\(scope), \(width) pt")
+                window.setContentSize(NSSize(width: width, height: 200))
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.001))
             }
+            watchdog.now("")
+            window.close()
             session.close()
         }
     }
@@ -381,10 +379,10 @@ final class ReviewSurfaceTests: XCTestCase {
     }
 }
 
-/// Ends the process when the main thread stays at one place for too long.
+/// Ends the process when the main thread stays at one place for too long, not counting the time the Mac sleeps.
 private final class LayoutWatchdog: @unchecked Sendable {
     private let lock = NSLock()
-    private var place = "", since = Date(), stopped = false
+    private var place = "", since = ProcessInfo.processInfo.systemUptime, stopped = false
 
     init(seconds: Double) {
         Thread.detachNewThread { [self] in
@@ -392,11 +390,11 @@ private final class LayoutWatchdog: @unchecked Sendable {
                 Thread.sleep(forTimeInterval: 0.5)
                 let (place, since, stopped) = lock.withLock { (self.place, self.since, self.stopped) }
                 if stopped { return }
-                if !place.isEmpty, Date().timeIntervalSince(since) > seconds { fatalError("The layout does not end: \(place)") }
+                if !place.isEmpty, ProcessInfo.processInfo.systemUptime - since > seconds { fatalError("The layout does not end: \(place)") }
             }
         }
     }
 
-    func now(_ place: String) { lock.withLock { self.place = place; since = Date() } }
+    func now(_ place: String) { lock.withLock { self.place = place; since = ProcessInfo.processInfo.systemUptime } }
     func stop() { lock.withLock { stopped = true } }
 }

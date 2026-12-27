@@ -1380,9 +1380,11 @@ struct ReviewToolbar {
         return parts.reduce(0, +) + CGFloat(parts.count - 1) * Self.spacing(fit)
     }
 
-    /// Menus and segmented controls keep the system's text size on macOS 26, whatever the font around them.
+    /// Menus and segmented controls keep the system's text size on macOS 26, whatever the font around them. Before it they are
+    /// given the larger of the two, as nobody has measured them there: the row gives up a part early rather than being cut.
     private static func controlText(_ text: String, _ size: CGFloat) -> CGFloat {
-        self.text(text, max(size, NSFont.systemFontSize))
+        if #available(macOS 26, *) { return self.text(text, NSFont.systemFontSize) }
+        return self.text(text, max(size, NSFont.systemFontSize))
     }
 
     /// With digits of one width, which are the wider ones.
