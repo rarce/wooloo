@@ -1178,18 +1178,142 @@ final class CoreFindHistoryTests: XCTestCase {
         await h.stop()
     }
 
-    /// A pane that has printed more than the usual history needs none, and a find still reaches further.
-    func testAFindReachesFurtherInAPaneThatPrintedMoreThanTheUsualHistory() async throws {
+    /// What the pane printed since it was attached is not the history it is owed: that is what came before.
+    func testAPaneThatPrintedMoreThanTheUsualHistoryGetsWhatCameBeforeIt() async throws {
         let h = Harness(remote: true).typing()
         try await h.hasScreen()
-        h.prints((0..<2500).map { "printed \($0)\r\n" }.joined(), to: [h.channels[0]])
-        try await h.eventually("it is asked for") { h.histories == ["t1:2000"] }
-        try await h.eventually("it is not more") { h.isClosed(h.channels[1]) }
-        let lines = try XCTUnwrap(h.lines)
-        XCTAssertGreaterThan(lines, 2500)
+        let printed = (0..<2500).map { "printed \($0)" }
+        h.core.update { $0.initialPaintForAttach = {
+            FakeCore.paint(lines: (0..<3000).map { "line \($0)" } + printed, history: $0["history"] as? Int ?? 0)
+        } }
+        h.prints(printed.map { $0 + "\r\n" }.joined())
+        try await h.eventually("the history") { (h.lines ?? 0) > 4400 }
+        XCTAssertEqual(h.histories, ["t1:4500"], "2,000 lines above the 2,500 that it had")
+        for _ in 0..<60 { h.scrollUp(100) }
+        XCTAssertTrue(h.view.first?.hasPrefix("line ") == true, h.view.first ?? "")
+        // A new find reaches further, as in any pane.
         h.presentation.widenHistory(in: "t1")
-        try await h.eventually("all that core keeps") { (h.lines ?? 0) > lines }
-        XCTAssertEqual(h.histories, ["t1:2000", "t1:50000"])
+        try await h.eventually("all that core keeps") { (h.lines ?? 0) > 5490 }
+        XCTAssertEqual(h.histories, ["t1:4500", "t1:50000"])
+        await h.stop()
+    }
+
+    /// The notice goes when the answer is in, though the terminal prints nothing after it.
+    func testTheNoticeGoesWhenThereIsNothingAbove() async throws {
+        let h = Harness(remote: true).typing()
+        h.core.update { $0.initialPaintForAttach = { FakeCore.paint(lines: (0..<10).map { "line \($0)" }, history: $0["history"] as? Int ?? 0) } }
+        h.holdHistories()
+        try await h.hasScreen()
+        h.scrollUp(10)
+        try await h.eventually("the notice") { h.isLoading == true }
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the notice goes", timeout: 2) { h.isLoading == false }
+        XCTAssertEqual(h.histories.count, 1)
+        await h.stop()
+    }
+
+    func testTheNoticeGoesWithTheLastTry() async throws {
+        let h = Harness(remote: true).typing()
+        // Core starts every history again, as it does for a viewer that is too far behind.
+        let cut = FakeCore.paint(lines: (0..<3000).map { "line \($0)" }, history: 2000, finished: false) + Self.screen
+        h.core.update { $0.initialPaintForAttach = { $0["history"] as? Int == 0 ? Self.screen : cut } }
+        try await h.hasScreen()
+        h.scrollUp(10)
+        try await h.eventually("the notice") { h.isLoading == true }
+        try await h.eventually("three tries") { h.histories.count == 3 }
+        try await h.eventually("the notice goes", timeout: 2) { h.isLoading == false }
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertEqual(h.histories.count, 3)
+        XCTAssertLessThan(h.lines ?? 0, 100)
+        await h.stop()
+    }
+
+    /// Long lines that wrapped before the pane was made narrower are elsewhere in the picture of the second stream.
+    private func narrower() async throws -> Harness {
+        let h = Harness(remote: true).typing()
+        let lines = (0..<3000).map { "line \($0) " + String(repeating: "abcdefghij", count: 9) }
+        h.core.update { $0.initialPaintForAttach = { params in
+            let cols = params["cols"] as? Int ?? 80
+            let rows = lines.flatMap { line in stride(from: 0, to: line.count, by: cols).map { String(line.dropFirst($0).prefix(cols)) } }
+            return FakeCore.paint(lines: rows, history: params["history"] as? Int ?? 0)
+        } }
+        h.holdHistories()
+        try await h.hasScreen()
+        h.presentation.resize(cols: 60, rows: 24, cellWidth: 8, cellHeight: 16)
+        try await h.eventually("resized") { h.scrollback?.cols == 60 }
+        return h
+    }
+
+    /// Who scrolled to the top to get the history gets it, at the same distance from the end.
+    func testAScrollInANarrowerPaneBringsTheHistory() async throws {
+        let h = try await narrower()
+        h.scrollUp(50)
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        try await h.eventually("the view is above the end") { h.scrollback.map { $0.topRow + $0.viewportRows < $0.minRow + $0.totalRows } == true }
+        func above() -> Int? { h.scrollback.map { $0.minRow + $0.totalRows - $0.topRow } }
+        let distance = above()
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        try await h.eventually("it is drawn") { (h.scrollback?.totalRows ?? 0) > 2000 }
+        XCTAssertEqual(above(), distance)
+        XCTAssertEqual(h.histories.count, 1, "At the first try")
+        await h.stop()
+    }
+
+    func testSelectedTextInANarrowerPaneIsNotGivenUpForTheHistory() async throws {
+        let h = try await narrower()
+        h.scrollUp(50)
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        try await h.eventually("a surface at the top") { h.scrollback.map { $0.topRow == $0.minRow } == true }
+        let first = h.scrollback!, rows = first.minRow...first.minRow + 3, text = h.copy(rows, of: first)
+        h.select(rows)
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertLessThan(h.lines ?? 0, 100)
+        XCTAssertEqual(h.copy(rows, of: first), text)
+        // Everything is selected instead: that takes in the older lines, and no text is lost by them.
+        h.presentation.setSelection(TerminalSelectedRows(paneID: "t1", generation: first.generation,
+                                                         rows: first.minRow...first.minRow + first.totalRows - 1, isAll: true))
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        try await h.eventually("the window is told where it came from") { h.scrollback?.move?.from == first.generation }
+        // Copied before the window has a surface with them, the rows are still those of the first stream.
+        let all = first.minRow...first.minRow + first.totalRows - 1
+        XCTAssertGreaterThan(h.copy(all, of: first)?.components(separatedBy: "line ").count ?? 0, 900)
+        await h.stop()
+    }
+
+    /// A history that is in, and waits for a full-screen program to end, does not hold up the other panes.
+    func testAFullScreenProgramDoesNotHoldUpTheOtherPanesHistory() async throws {
+        let h = Harness(terminals: 2, remote: true, split: true)
+        h.presentation.focus(paneID: "t1")
+        h.holdHistories()
+        try await h.eventually("one is asked for") { h.histories == ["t1:2000"] }
+        h.prints("\u{1b}[?1049h\u{1b}[Heditor", to: [h.channels[0]])
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the other") { h.histories == ["t1:2000", "t2:2000"] }
+        try await h.eventually("the other has it") { (h.presentation.searchedLines(in: "t2") ?? 0) > 2000 }
+        XCTAssertEqual(h.presentation.wideningPanes, ["t1"])
+        h.prints("\u{1b}[?1049l", to: [h.channels[0]])
+        try await h.eventually("the first, when the program ends") { (h.lines ?? 0) > 2000 }
+        await h.stop()
+    }
+
+    /// A selection being dragged past the top asks for the history, and stays on its text when it comes.
+    func testASelectionDraggedPastTheTopStaysOnItsText() async throws {
+        let h = Harness(remote: true).typing()
+        try await h.hasScreen()
+        try await h.eventually("a surface") { h.scrollback != nil }
+        let old = h.scrollback!, rows = try h.row("line 2980"), text = h.copy(rows, of: old)
+        h.select(rows)
+        h.presentation.loadHistory(in: "t1")
+        try await h.eventually("the history") { (h.scrollback?.totalRows ?? 0) > 2000 }
+        let new = h.scrollback!, move = try XCTUnwrap(new.move)
+        XCTAssertTrue(move.covers(rows))
+        XCTAssertEqual(h.copy(move.row(rows.lowerBound)...move.row(rows.upperBound), of: new), text)
         await h.stop()
     }
 

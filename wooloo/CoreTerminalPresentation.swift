@@ -1373,8 +1373,14 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             if attachment.id != generation >> 32 {
                 // Selected before the switch, and read before the window has a surface of the new attachment.
                 let scrollback = attachment.scrollback()
-                guard let move = scrollback.move, move.from == generation, startRow <= endRow, move.covers(startRow...endRow) else { return nil }
-                (start, end) = (move.point(row: start.row, column: start.column), move.point(row: end.row, column: end.column))
+                guard let move = scrollback.move, move.from == generation, startRow <= endRow else { return nil }
+                let isAll = selection.map { $0.isAll && $0.paneID == paneID && $0.generation == generation } ?? false
+                guard isAll || move.covers(startRow...endRow) else { return nil }
+                if isAll {
+                    (start, end) = move.everything(to: end, in: scrollback)
+                } else {
+                    (start, end) = (move.point(row: start.row, column: start.column), move.point(row: end.row, column: end.column))
+                }
                 generation = scrollback.generation
             }
             func text(_ start: (row: Int, column: Int), _ end: (row: Int, column: Int)) -> String? {
@@ -1771,6 +1777,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// Called with `lock` held: ends the candidate of `terminal`, whose stream is closed outside the lock.
     private func dropCandidate(_ terminal: String) {
         guard let candidate = widening.removeValue(forKey: terminal) else { return }
+        lineSpeed.ended(candidate.id)
         wideningDiscards.append((candidate.channel, candidate.channelGeneration, false))
         stopFollowing(terminal, id: candidate.replacesID)
     }
@@ -1779,7 +1786,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// came while the usual history did wants all of it, and asks again now.
     private func isDeepest(_ terminal: String, having lines: Int, owed debt: CoreHistoryDebt?) -> Bool {
         if lines >= CoreFindWidening.history { return true }
-        guard debt?.lines == CoreFindWidening.history else { return false }
+        guard debt?.isDeep == true else { return false }
         wideningRequests.append(terminal)
         return true
     }
@@ -1836,7 +1843,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             guard var candidate = widening[terminal], let live = attachments[terminal] else { continue }
             let data = candidate.inbox
             candidate.inbox = Data()
+            let wasComplete = candidate.initialModesReady
             if !data.isEmpty { candidate.ingest(data, now: now) }
+            if !wasComplete, candidate.initialModesReady { lineSpeed.ended(candidate.id) }
             widening[terminal] = candidate
             let verdict = CoreFindWidening.verdict(
                 paintCut: candidate.paint.wasCut,
@@ -1868,7 +1877,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 // The images go in between sequences: with one half received, the switch waits for the rest while bytes may come.
                 guard candidate.emulator.isAtGround || now >= candidate.candidateQuietUntil else { continue }
                 let shown = live.scrollback(), view = shown.topRow..<shown.topRow + shown.viewportRows
-                let selected = selection.flatMap { $0.paneID == terminal && $0.generation == shown.generation ? $0.rows : nil }
+                let selection = selection.flatMap { $0.paneID == terminal && $0.generation == shown.generation ? $0 : nil }
+                // Select All takes in the older lines, wherever its text went: only its end is looked for.
+                let selected = selection.flatMap { $0.isAll ? nil : $0.rows }
+                let end = selection.flatMap { $0.isAll ? $0.rows.upperBound..<$0.rows.upperBound + 1 : nil }
                 let match = live.emulator.selectedMatchRow
                 // A new search selects the newest match, and shows it: a view that shows it already is not lost.
                 let isOnNewestMatch = live.emulator.searchStatus()?.selected == 1 && match.map(view.contains) == true
@@ -1877,14 +1889,15 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     same: live.isLevel(with: candidate, now: now),
                     keeps: {
                         guard now >= candidate.candidateNextLook else { return false }
-                        let found = live.move(to: candidate, finding: [view] + [selected.map { Range($0) }, match.map { $0..<$0 + 1 }].compactMap { $0 })
+                        let found = live.move(to: candidate, finding: [view] + [selected.map { Range($0) }, end, match.map { $0..<$0 + 1 }].compactMap { $0 })
                         move = found
                         let keeps = (live.emulator.isAtBottom || found.rows.contains(integersIn: view))
                             && selected.map(found.covers) != false && match.map(found.rows.contains) != false
                         if !keeps { widening[terminal]?.candidateNextLook = now + 0.25 }
                         return keeps
                     },
-                    holds: selected != nil || !live.emulator.isAtBottom && !isOnNewestMatch, now: now, since: since)
+                    holds: selected != nil || !live.emulator.isAtBottom && !isOnNewestMatch && live.debt?.isScrolledFor != true,
+                    now: now, since: since)
                 switch step {
                 case .wait: break
                 case .drop(let drop):
@@ -1908,11 +1921,18 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// selection and the selected match stay on their text.
     private func switchToCandidate(_ terminal: String, move: HerdrHistoryMove?, now: TimeInterval) {
         guard var candidate = widening.removeValue(forKey: terminal), let live = attachments[terminal] else { return }
+        // Without rows it still says whose place this one takes, for what Select All selected.
+        let place = move ?? live.move(to: candidate, finding: [])
+        candidate.move = place
+        candidate.moveGeneration = candidate.scrollback().generation
+        let top = live.scrollback().topRow
+        if !live.emulator.isAtBottom, place.rows.contains(top) {
+            candidate.emulator.scroll(toRow: place.row(top))
+        } else if !live.emulator.isAtBottom, live.debt?.isScrolledFor == true {
+            // As far from the end as it was.
+            candidate.emulator.scroll(toRow: top + place.shift)
+        }
         if let move {
-            candidate.move = move
-            candidate.moveGeneration = candidate.scrollback().generation
-            let top = live.scrollback().topRow
-            if !live.emulator.isAtBottom, move.rows.contains(top) { candidate.emulator.scroll(toRow: move.row(top)) }
             candidate.emulator.continueSearch(of: live.emulator) { move.rows.contains($0) ? move.row($0) : nil }
         }
         let carried = retire(live, handingOff: true)
@@ -1964,9 +1984,12 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let shown = CoreLayout.visible(tab.root, zoomed: shownZoom).terminals
         let panes = (shown.filter { $0 == focusedPane } + shown.filter { $0 != focusedPane }).map { terminal in
             let attachment = attachments[terminal]
+            let position = attachment.flatMap { $0.debt == nil ? nil : $0.emulator.scrollPosition }
             return CoreHistoryTurn.Pane(id: terminal, hasPicture: attachment.map { $0.initialModesReady || $0.remotelyClosed } ?? false,
                                         isOnAlternateScreen: attachment?.emulator.isAlternateScreen ?? false,
                                         isLoading: widening[terminal] != nil || wideningAttaches[terminal] != nil,
+                                        isReceived: widening[terminal]?.initialModesReady == true,
+                                        held: position.map { $0.total - $0.length } ?? 0,
                                         debt: attachment?.remotelyClosed == true ? nil : attachment?.debt)
         }
         let now = ProcessInfo.processInfo.systemUptime
@@ -1980,7 +2003,6 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             guard widening[terminal] == nil, let live = replaceable(terminal), live.initialModesReady else { return nil }
             nextAttachmentID &+= 1
             wideningAttaches[terminal] = (nextAttachmentID, lines)
-            lineSpeed.began()
             // From here on: what came before is in the picture the second stream starts with.
             attachments[terminal]?.output = CoreOutputTail()
             attachments[terminal]?.repliesBefore = live.emulator.replyCount
@@ -2068,6 +2090,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             candidate.candidateSettling = min(max(2 * (now - asked), CoreFindWidening.settling.lowerBound), CoreFindWidening.settling.upperBound)
             candidate.output = CoreOutputTail()
             widening[terminal] = candidate
+            lineSpeed.began(attach, roundTrip: now - asked)
             return true
         }
         report(accepted ? "ok" : "discarded", channel: channel)
@@ -2551,6 +2574,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 feed(terminal)
                 changed = true
             }
+            // A history that brought nothing changes what the pane says of it, though no output does.
+            changed = changed || dirty
             if needsFollowTimer, !followTimerScheduled {
                 // Nothing else wakes the drain for the rows a search still has to read: a step of under a millisecond in
                 // every 16, so input and output have the lock the rest of the time.

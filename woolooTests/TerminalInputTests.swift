@@ -723,6 +723,83 @@ final class TerminalMouseTests: XCTestCase {
         XCTAssertEqual(asked, ["w1:p1"])
     }
 
+    /// The older lines come after Select All: they are selected too, and copied, wherever the old rows went.
+    func testSelectAllTakesInTheOlderLinesThatComeAfterIt() {
+        var reads: [[Int]] = [], selected: [TerminalSelectedRows?] = []
+        func begin(_ surface: HerdrSurface) {
+            show(surface)
+            view.readSelectedText = { _, generation, r0, c0, r1, c1 in
+                reads.append([Int(generation), r0, c0, r1, c1])
+                return "text"
+            }
+            view.onSelectionChanged = { selected.append($0) }
+        }
+        /// The pane's 4 rows, then the same after 1000 older ones.
+        func surfaces(found: Bool) -> (HerdrSurface, HerdrSurface) {
+            var after = historySurface(revision: 2, leftTop: 1000, generation: 9, totalRows: 1004)
+            after.paneScrollback["w1:p1"]!.move = HerdrHistoryMove(from: 1, shift: 1000, oldBlankRow: nil, newBlankRow: nil,
+                                                                   rows: found ? IndexSet(0...3) : IndexSet())
+            return (historySurface(revision: 1, leftTop: 0, totalRows: 4), after)
+        }
+        for found in [true, false] {
+            let (before, after) = surfaces(found: found)
+            begin(before)
+            view.selectAll(nil)
+            XCTAssertEqual(selected.last, TerminalSelectedRows(paneID: "w1:p1", generation: 1, rows: 0...3, isAll: true))
+            TerminalRenderHarness.show(after, in: view)
+            XCTAssertEqual(copied(), "text")
+            XCTAssertEqual(reads.last, [9, 0, 0, 1003, 10], "found \(found)")
+            XCTAssertEqual(selected.last, TerminalSelectedRows(paneID: "w1:p1", generation: 9, rows: 0...1003, isAll: true))
+            // And again, for what a find brings after that.
+            var deeper = historySurface(revision: 3, leftTop: 1500, generation: 11, totalRows: 1504)
+            deeper.paneScrollback["w1:p1"]!.move = HerdrHistoryMove(from: 9, shift: 500, oldBlankRow: nil, newBlankRow: nil)
+            TerminalRenderHarness.show(deeper, in: view)
+            XCTAssertEqual(copied(), "text")
+            XCTAssertEqual(reads.last, [11, 0, 0, 1503, 10])
+            view.clearTerminalSelection()
+        }
+        // A selection made since is not everything.
+        var (before, after) = surfaces(found: true)
+        before.revision = 11
+        after.revision = 12
+        begin(before)
+        view.selectAll(nil)
+        drag(from: (2, 1), to: (6, 2))
+        XCTAssertEqual(selected.last??.isAll, false)
+        TerminalRenderHarness.show(after, in: view)
+        XCTAssertEqual(selected.last, TerminalSelectedRows(paneID: "w1:p1", generation: 9, rows: 1001...1002))
+        // What the program cleared is not selected any more, as before.
+        TerminalRenderHarness.show(historySurface(revision: 13, leftTop: 0, generation: 20, totalRows: 4), in: view)
+        view.selectAll(nil)
+        TerminalRenderHarness.show(historySurface(revision: 14, leftTop: 0, generation: 21, totalRows: 4), in: view)
+        XCTAssertTrue(view.visibleSelectedRanges().isEmpty)
+        XCTAssertEqual(selected.last, .some(nil))
+    }
+
+    /// #561: a selection dragged above the first row asks for the older lines, and goes on when they are there.
+    func testDraggingASelectionPastTheTopAsksForTheHistory() {
+        var asked: [String] = []
+        show(historySurface(revision: 1, leftTop: 0, totalRows: 4))
+        view.loadHistory = { asked.append($0) }
+        view.mouseDown(with: event(.leftMouseDown, 2, 1))
+        view.mouseDragged(with: event(.leftMouseDragged, 2, 0))
+        view.performDragAutoscroll()
+        XCTAssertEqual(asked, [], "Not above the top")
+        view.mouseDown(with: event(.leftMouseDown, 2, 1))
+        view.mouseDragged(with: event(.leftMouseDragged, 2, -2))
+        view.performDragAutoscroll()
+        XCTAssertEqual(asked, ["w1:p1"])
+        XCTAssertTrue(mouse.isEmpty)
+        XCTAssertFalse(view.visibleSelectedRanges().isEmpty, "The selection stays")
+        var after = historySurface(revision: 2, leftTop: 1000, generation: 9, totalRows: 1004)
+        after.paneScrollback["w1:p1"]!.move = HerdrHistoryMove(from: 1, shift: 1000, oldBlankRow: nil, newBlankRow: nil, rows: IndexSet(0...3))
+        TerminalRenderHarness.show(after, in: view)
+        XCTAssertFalse(view.visibleSelectedRanges().isEmpty)
+        view.performDragAutoscroll()
+        XCTAssertTrue(mouse.count == 1 && mouse[0].hasPrefix("w1:p1 scrollUp"), "It goes on upwards: \(mouse)")
+        view.mouseUp(with: event(.leftMouseUp, 2, -2))
+    }
+
     /// Where the same text was not found, nothing is selected rather than something else.
     func testHistorySelectionGoesWhenItsTextIsNotInTheNewAttachment() {
         show(historySurface(revision: 1, leftTop: 10))

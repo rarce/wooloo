@@ -158,11 +158,13 @@ final class CoreFindWideningTests: XCTestCase {
     private typealias Pane = CoreHistoryTurn.Pane
 
     /// A pane whose picture is in and that is owed its history, last of the tab's by default.
-    private func pane(_ id: String, picture: Bool = true, alternate: Bool = false, loading: Bool = false, owed: Bool = true,
+    private func pane(_ id: String, picture: Bool = true, alternate: Bool = false, loading: Bool = false, received: Bool = false, owed: Bool = true,
+                      held: Int = 0,
                       _ change: (inout CoreHistoryDebt) -> Void = { _ in }) -> Pane {
         var debt = CoreHistoryDebt()
         change(&debt)
-        return Pane(id: id, hasPicture: picture, isOnAlternateScreen: alternate, isLoading: loading, debt: owed ? debt : nil)
+        return Pane(id: id, hasPicture: picture, isOnAlternateScreen: alternate, isLoading: loading, isReceived: received, held: held,
+                    debt: owed ? debt : nil)
     }
 
     private func next(_ panes: [Pane], lastKey: TimeInterval = 0, received: Int = 0, slow: Bool = false, now: TimeInterval = 100) -> [String] {
@@ -175,6 +177,13 @@ final class CoreFindWideningTests: XCTestCase {
         XCTAssertEqual(next([pane("a", owed: false), pane("b", owed: false)]), [], "Nothing is owed")
         XCTAssertEqual(next([pane("a", loading: true), pane("b")]), [], "One at a time")
         XCTAssertEqual(next([pane("a", owed: false), pane("b"), pane("c", picture: false, owed: false)]), [], "c has no picture yet")
+        // One that came and waits for a full-screen program to end is not on the line any more.
+        XCTAssertEqual(next([pane("a", alternate: true, loading: true, received: true), pane("b")]), ["b:2000"])
+        // The usual lines are those above what the pane has: core counts from the end.
+        XCTAssertEqual(next([pane("a", held: 2500)]), ["a:4500"])
+        XCTAssertEqual(next([pane("a", held: 2500) { $0.ask(deep: false) }]), ["a:4500"])
+        XCTAssertEqual(next([pane("a", held: 2500) { $0.ask(deep: true) }]), ["a:50000"])
+        XCTAssertEqual(next([pane("a", held: 60_000)]), ["a:49999"], "It is never taken for a find's")
         // A key, whatever pane it went to.
         XCTAssertEqual(next([pane("a")], lastKey: 99.51), [])
         XCTAssertEqual(next([pane("a")], lastKey: 99.5), ["a:2000"])
@@ -247,30 +256,93 @@ final class CoreFindWideningTests: XCTestCase {
         XCTAssertEqual(next([pane("a") { $0.failed(.late, now: 99); $0.resized(now: 99.2) }]), [], "Nor does it bring one forward")
     }
 
-    func testTheSpeedOfTheLineIsThatOfAHistorysFirstWindow() {
-        /// A history of `bytes` that comes in pieces of 4 KiB at `speed`, from `start` on.
-        func line(_ speed: Double, bytes: Int, then rest: Double? = nil) -> CoreLineSpeed {
-            var line = CoreLineSpeed(), now = 10.0, came = 0
-            line.began()
-            while came < bytes {
-                let piece = min(4096, bytes - came)
-                now += Double(piece) / (came >= CoreConnection.streamWindow ? rest ?? speed : speed)
-                came += piece
-                line.received(piece, now: now)
+    /// When the frames of a history of `total` bytes come over TCP, from a connection that was idle: ten segments, and then `growth`
+    /// more for each one answered, on a line of `rate` bytes a second. One `pause` comes after a third of it.
+    private func arrivals(rate: Double, roundTrip: Double, total: Int, growth: Double, frame: Int, pause: Double = 0) -> [(at: Double, bytes: Int)] {
+        var window = 14_600.0, flying = 0, sent = 0, now = 0.0, free = 0.0, came = 0, held = pause > 0
+        var answers: [(at: Double, bytes: Int)] = [], next = 0, frames: [(at: Double, bytes: Int)] = []
+        while sent < total || next < answers.count {
+            while sent < total, Double(flying + 1448) <= window + 1 {
+                let bytes = min(1448, total - sent)
+                var start = max(free, now + roundTrip / 2)
+                if held, sent >= total / 3 { start += pause; held = false }
+                free = start + Double(bytes) / rate
+                sent += bytes
+                flying += bytes
+                answers.append((free + roundTrip / 2, bytes))
+                came += bytes
+                if came >= frame || sent == total { frames.append((free, came)); came = 0 }
             }
-            return line
+            now = answers[next].at
+            flying -= answers[next].bytes
+            window += growth * Double(answers[next].bytes)
+            next += 1
         }
+        return frames
+    }
+
+    /// Core sends a history in frames of 16 KiB. The first round trips of TCP, and a pause, are not the line's speed.
+    func testTheSpeedOfTheLineIsNotTakenForItsDistance() {
         XCTAssertFalse(CoreLineSpeed().isSlow, "Not known: the first history comes by itself")
-        XCTAssertTrue(line(250_000, bytes: 1 << 20).isSlow)
-        XCTAssertFalse(line(275_000, bytes: 1 << 20).isSlow, "256 KiB in under a second")
-        XCTAssertTrue(line(60_000, bytes: 100_000).isSlow, "Less than a window says it too")
-        XCTAssertFalse(line(60_000, bytes: 20_000).isSlow, "but not a few bytes")
-        XCTAssertFalse(line(1_000_000, bytes: 1 << 20, then: 100_000).isSlow, "After the first window it is held back, and says nothing of the line")
-        // The next one tells anew.
-        var changed = line(60_000, bytes: 1 << 20)
-        changed.began()
-        XCTAssertTrue(changed.isSlow, "until it has said something")
-        for index in 0..<64 { changed.received(4096, now: 100 + Double(index) / 1000) }
+        func add(_ history: [(at: Double, bytes: Int)], roundTrip: Double, to line: inout CoreLineSpeed) {
+            line.began(1, roundTrip: roundTrip + 0.005)
+            for frame in history { line.received(frame.bytes, now: frame.at) }
+            line.ended(1)
+        }
+        var wrong: [String] = [], known = 0
+        for roundTrip in [0.02, 0.05, 0.08, 0.1, 0.12, 0.15, 0.2, 0.25, 0.3] {
+            for size in [40, 50, 65, 80, 100, 130, 160, 200, 260, 400, 1000] {
+                for (growth, frame) in [(1.0, 16_384), (0.5, 16_384), (1, 4096), (0.5, 4096)] {
+                    let name = "\(Int(roundTrip * 1000)) ms, \(size) KiB, growth \(growth), frames of \(frame)"
+                    for rate in [350_000.0, 500_000, 1_000_000, 2_000_000, 5_000_000] {
+                        for pause in [0, 0.6] {
+                            var line = CoreLineSpeed()
+                            for pause in [pause, 0, 0] {
+                                add(arrivals(rate: rate, roundTrip: roundTrip, total: size * 1024, growth: growth, frame: frame, pause: pause),
+                                    roundTrip: roundTrip, to: &line)
+                                if line.isSlow { wrong.append("\(Int(rate / 1000)) KB/s called slow: \(name), pause \(pause)") }
+                            }
+                        }
+                    }
+                    for rate in [60_000.0, 100_000, 150_000, 200_000] {
+                        var line = CoreLineSpeed()
+                        let history = arrivals(rate: rate, roundTrip: roundTrip, total: size * 1024, growth: growth, frame: frame)
+                        add(history, roundTrip: roundTrip, to: &line)
+                        if line.isSlow { known += 1 }
+                        add(history, roundTrip: roundTrip, to: &line)
+                        if !line.isSlow { wrong.append("\(Int(rate / 1000)) KB/s not known after two: \(name)") }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(wrong.count, 0, wrong.prefix(10).joined(separator: "; "))
+        XCTAssertGreaterThan(known, 1584 * 3 / 4, "Most of them by the first history")
+    }
+
+    func testALineIsMeasuredAgainAndAFewBytesSayNothing() {
+        func line(_ line: inout CoreLineSpeed, _ speed: Double, bytes: Int) {
+            line.began(1, roundTrip: 0.1)
+            for index in 0..<bytes / 4096 { line.received(4096, now: Double(index) * 4096 / speed) }
+            line.ended(1)
+        }
+        var changed = CoreLineSpeed()
+        for _ in 0..<4 { line(&changed, 60_000, bytes: 16_384) }
+        XCTAssertFalse(changed.isSlow, "A few bytes")
+        line(&changed, 60_000, bytes: 1 << 20)
+        XCTAssertTrue(changed.isSlow)
+        changed.began(1, roundTrip: 0.1)
+        for index in 0..<40 { changed.received(4096, now: Double(index) / 100) }
+        changed.ended(2)
+        XCTAssertTrue(changed.isSlow, "Until this one has said something, whatever ends meanwhile")
+        changed.began(1, roundTrip: 0.1)
+        changed.ended(1)
+        XCTAssertTrue(changed.isSlow)
+        line(&changed, 2_000_000, bytes: 1 << 20)
+        XCTAssertFalse(changed.isSlow)
+        // After the first window it is held back, and says nothing of the line.
+        changed.began(1, roundTrip: 0.1)
+        for index in 0..<256 { changed.received(4096, now: index < 70 ? Double(index) / 1000 : Double(index) / 10) }
+        changed.ended(1)
         XCTAssertFalse(changed.isSlow)
     }
 

@@ -231,6 +231,8 @@ struct TerminalSelectedRows: Equatable, Sendable {
     let paneID: String
     let generation: UInt64
     let rows: ClosedRange<Int>
+    /// It comes from Select All, so it takes in whatever comes above, and loses nothing by a change of attachment.
+    var isAll = false
 }
 
 /// Scrollback coordinates of a client-emulated pane (herdr-core), in absolute rows within
