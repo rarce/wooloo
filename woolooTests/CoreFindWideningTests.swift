@@ -271,7 +271,10 @@ final class CoreFindWideningTests: XCTestCase {
                 flying += bytes
                 answers.append((free + roundTrip / 2, bytes))
                 came += bytes
-                if came >= frame || sent == total { frames.append((free, came)); came = 0 }
+                while came >= frame || came > 0 && sent == total {
+                    frames.append((free, min(came, frame)))
+                    came -= min(came, frame)
+                }
             }
             now = answers[next].at
             flying -= answers[next].bytes
@@ -284,39 +287,42 @@ final class CoreFindWideningTests: XCTestCase {
     /// Core sends a history in frames of 16 KiB. The first round trips of TCP, and a pause, are not the line's speed.
     func testTheSpeedOfTheLineIsNotTakenForItsDistance() {
         XCTAssertFalse(CoreLineSpeed().isSlow, "Not known: the first history comes by itself")
-        func add(_ history: [(at: Double, bytes: Int)], roundTrip: Double, to line: inout CoreLineSpeed) {
-            line.began(1, roundTrip: roundTrip + 0.005)
+        /// Core may take longer to answer than the line does: then the round trip seems longer.
+        func add(_ history: [(at: Double, bytes: Int)], roundTrip: Double, late: Double, to line: inout CoreLineSpeed) {
+            line.began(1, roundTrip: roundTrip * late + 0.005)
             for frame in history { line.received(frame.bytes, now: frame.at) }
             line.ended(1)
         }
         var wrong: [String] = [], known = 0
-        for roundTrip in [0.02, 0.05, 0.08, 0.1, 0.12, 0.15, 0.2, 0.25, 0.3] {
-            for size in [40, 50, 65, 80, 100, 130, 160, 200, 260, 400, 1000] {
-                for (growth, frame) in [(1.0, 16_384), (0.5, 16_384), (1, 4096), (0.5, 4096)] {
-                    let name = "\(Int(roundTrip * 1000)) ms, \(size) KiB, growth \(growth), frames of \(frame)"
-                    for rate in [350_000.0, 500_000, 1_000_000, 2_000_000, 5_000_000] {
-                        for pause in [0, 0.6] {
-                            var line = CoreLineSpeed()
-                            for pause in [pause, 0, 0] {
-                                add(arrivals(rate: rate, roundTrip: roundTrip, total: size * 1024, growth: growth, frame: frame, pause: pause),
-                                    roundTrip: roundTrip, to: &line)
-                                if line.isSlow { wrong.append("\(Int(rate / 1000)) KB/s called slow: \(name), pause \(pause)") }
+        for late in [1.0, 4] {
+            for roundTrip in [0.02, 0.05, 0.08, 0.1, 0.12, 0.15, 0.2, 0.25, 0.3] {
+                for size in [40, 50, 65, 80, 100, 130, 160, 200, 260, 400, 1000] {
+                    for (growth, frame) in [(1.0, 16_384), (0.5, 16_384), (1, 4096), (0.5, 4096)] {
+                        let name = "\(Int(roundTrip * 1000)) ms, answered in \(late) times that, \(size) KiB, growth \(growth), frames of \(frame)"
+                        for rate in [350_000.0, 500_000, 1_000_000, 2_000_000, 5_000_000] {
+                            for pause in [0, 0.6] {
+                                var line = CoreLineSpeed()
+                                for pause in [pause, 0, 0] {
+                                    add(arrivals(rate: rate, roundTrip: roundTrip, total: size * 1024, growth: growth, frame: frame, pause: pause),
+                                        roundTrip: roundTrip, late: late, to: &line)
+                                    if line.isSlow { wrong.append("\(Int(rate / 1000)) KB/s called slow: \(name), pause \(pause)") }
+                                }
                             }
                         }
-                    }
-                    for rate in [60_000.0, 100_000, 150_000, 200_000] {
-                        var line = CoreLineSpeed()
-                        let history = arrivals(rate: rate, roundTrip: roundTrip, total: size * 1024, growth: growth, frame: frame)
-                        add(history, roundTrip: roundTrip, to: &line)
-                        if line.isSlow { known += 1 }
-                        add(history, roundTrip: roundTrip, to: &line)
-                        if !line.isSlow { wrong.append("\(Int(rate / 1000)) KB/s not known after two: \(name)") }
+                        for rate in [60_000.0, 100_000, 150_000, 200_000] {
+                            var line = CoreLineSpeed()
+                            let history = arrivals(rate: rate, roundTrip: roundTrip, total: size * 1024, growth: growth, frame: frame)
+                            add(history, roundTrip: roundTrip, late: late, to: &line)
+                            if line.isSlow { known += 1 }
+                            add(history, roundTrip: roundTrip, late: late, to: &line)
+                            if !line.isSlow { wrong.append("\(Int(rate / 1000)) KB/s not known after two: \(name)") }
+                        }
                     }
                 }
             }
         }
         XCTAssertEqual(wrong.count, 0, wrong.prefix(10).joined(separator: "; "))
-        XCTAssertGreaterThan(known, 1584 * 3 / 4, "Most of them by the first history")
+        XCTAssertGreaterThan(known, 2 * 1584 * 2 / 3, "Most of them by the first history")
     }
 
     func testALineIsMeasuredAgainAndAFewBytesSayNothing() {
@@ -339,6 +345,12 @@ final class CoreFindWideningTests: XCTestCase {
         XCTAssertTrue(changed.isSlow)
         line(&changed, 2_000_000, bytes: 1 << 20)
         XCTAssertFalse(changed.isSlow)
+        line(&changed, 60_000, bytes: 1 << 20)
+        XCTAssertTrue(changed.isSlow)
+        changed.began(1, roundTrip: 0.1)
+        for index in 0..<30 { changed.received(4096, now: Double(index) / 10_000) }
+        changed.ended(1)
+        XCTAssertFalse(changed.isSlow, "It came at once")
         // After the first window it is held back, and says nothing of the line.
         changed.began(1, roundTrip: 0.1)
         for index in 0..<256 { changed.received(4096, now: index < 70 ? Double(index) / 1000 : Double(index) / 10) }

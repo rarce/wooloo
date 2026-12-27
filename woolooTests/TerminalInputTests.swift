@@ -789,6 +789,8 @@ final class TerminalMouseTests: XCTestCase {
         view.mouseDragged(with: event(.leftMouseDragged, 2, -2))
         view.performDragAutoscroll()
         XCTAssertEqual(asked, ["w1:p1"])
+        view.performDragAutoscroll()
+        XCTAssertEqual(asked, ["w1:p1"], "Once in a drag, not at every step of it")
         XCTAssertTrue(mouse.isEmpty)
         XCTAssertFalse(view.visibleSelectedRanges().isEmpty, "The selection stays")
         var after = historySurface(revision: 2, leftTop: 1000, generation: 9, totalRows: 1004)

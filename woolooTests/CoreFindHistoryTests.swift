@@ -1285,6 +1285,25 @@ final class CoreFindHistoryTests: XCTestCase {
         await h.stop()
     }
 
+    /// Two streams that are never at the same output: the history is shown after 2 s, and what Select All selected goes along.
+    func testEverythingStaysSelectedWhereNoRowWasCompared() async throws {
+        let h = Harness(remote: true).typing()
+        h.holdHistories()
+        try await h.hasScreen()
+        h.presentation.loadHistory(in: "t1")
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        h.prints("only here\r\n", to: [h.channels[0]])
+        try await h.eventually("it is drawn") { h.view.contains("only here") }
+        let first = h.scrollback!, all = first.minRow...first.minRow + first.totalRows - 1
+        h.presentation.setSelection(TerminalSelectedRows(paneID: "t1", generation: first.generation, rows: all, isAll: true))
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        try await h.eventually("the window is told where it came from") { h.scrollback?.move?.from == first.generation }
+        XCTAssertGreaterThan(h.copy(all, of: first)?.components(separatedBy: "line ").count ?? 0, 2000)
+        await h.stop()
+    }
+
     /// A history that is in, and waits for a full-screen program to end, does not hold up the other panes.
     func testAFullScreenProgramDoesNotHoldUpTheOtherPanesHistory() async throws {
         let h = Harness(terminals: 2, remote: true, split: true)
@@ -1376,6 +1395,47 @@ final class CoreFindHistoryTests: XCTestCase {
         await h.stop()
     }
 
+    /// A line can stop for a while: what came was paid for, and is not asked for again.
+    func testAHistoryThatStopsForAWhileIsNotGivenUp() async throws {
+        let h = Harness(remote: true)
+        let history = FakeCore.paint(lines: (0..<3000).map { "line \($0)" }, history: 2000)
+        h.core.update { $0.initialPaintForAttach = { $0["history"] as? Int == 0 ? Self.screen : Data(history.prefix(1000)) } }
+        try await h.hasScreen()
+        try await h.eventually("it begins") { h.presentation.wideningPanes == ["t1"] }
+        try await Task.sleep(for: .milliseconds(2500))
+        h.server.send(Data(history.dropFirst(1000)), on: h.channels[1])
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        XCTAssertEqual(h.histories.count, 1)
+        await h.stop()
+    }
+
+    /// The first round trips of a history bring little each: that is the distance to the machine, not a slow line.
+    func testOnALineToADistantMachineTheNextHistoryComesByItself() async throws {
+        let h = Harness(terminals: 2, remote: true)
+        let history = FakeCore.paint(lines: (0..<3000).map { "line \($0) " + String(repeating: "x", count: 30) }, history: 2000)
+        h.core.update {
+            let paint = $0.initialPaintForAttach!
+            $0.initialPaintForAttach = { $0["history"] as? Int == 2000 && $0["terminal"] as? String == "t1" ? Data(history.prefix(100)) : paint($0) }
+        }
+        h.holdHistories()
+        try await h.hasScreen()
+        try await h.eventually("the first one is asked for") { h.histories.count == 1 }
+        try await Task.sleep(for: .milliseconds(250))
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the first one begins") { h.presentation.wideningPanes == ["t1"] }
+        let part = history.count / 5
+        XCTAssertGreaterThan(part * 3, CoreLineSpeed.telling)
+        for start in stride(from: 100, to: history.count, by: part) {
+            try await Task.sleep(for: .milliseconds(250))
+            h.server.send(Data(history.dropFirst(start).prefix(part)), on: h.channels[1])
+        }
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        h.presentation.focus(tabID: "tab-t2")
+        try await h.eventually("the second by itself") { h.histories == ["t1:2000", "t2:2000"] }
+        await h.stop()
+    }
+
     /// The pane stays as it is, and core is not asked again at once, however often someone scrolls.
     func testAHistoryThatFailsLeavesThePaneAndIsNotRepeatedAtOnce() async throws {
         for refused in [true, false] {
@@ -1398,6 +1458,24 @@ final class CoreFindHistoryTests: XCTestCase {
             XCTAssertEqual(h.core.callsTo("terminal.attach").filter { $0.params["history"] as? Int == 0 }.count, 1)
             await h.stop()
         }
+    }
+
+    /// Core ends the second stream halfway: the next try waits, whoever asks.
+    func testAHistoryWhoseStreamEndsIsNotAskedForAgainAtOnce() async throws {
+        let h = Harness(remote: true)
+        let begun = Data(FakeCore.paint(lines: (0..<3000).map { "line \($0)" }, history: 2000).prefix(1000))
+        h.core.update { $0.initialPaintForAttach = { $0["history"] as? Int == 0 ? Self.screen : begun } }
+        try await h.hasScreen()
+        try await h.eventually("it begins") { h.presentation.wideningPanes == ["t1"] }
+        h.server.closeChannel(h.channels[1])
+        try await h.eventually("it ends") { h.presentation.wideningPanes.isEmpty }
+        for _ in 0..<10 {
+            h.scrollUp(10)
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        XCTAssertEqual(h.histories.count, 1)
+        XCTAssertEqual(h.isLoading, true, "It will be tried again")
+        await h.stop()
     }
 
     func testAHistoryWaitsUntilThePanesSizeIsStillAndAResizeEndsOneOnItsWay() async throws {

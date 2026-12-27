@@ -515,17 +515,35 @@ final class TerminalRenderingTests: XCTestCase {
     func testTheTopOfAPaneSaysThatItsOlderLinesAreComing() throws {
         var model = SurfaceModel(width: 60, height: 12)
         model.cursor = nil
-        func pixels(loading: Bool, alternate: Bool = false) throws -> (bytes: [UInt8], width: Int, height: Int) {
+        func surface(loading: Bool, alternate: Bool = false) -> HerdrSurface {
             var surface = model.surface
             surface.paneScrollback = [model.paneID: HerdrPaneScrollback(
                 generation: 1, topRow: 0, minRow: 0, totalRows: 12, cols: 60, viewportRows: 12, isAlternateScreen: alternate, isLoadingHistory: loading)]
-            let pixels = try XCTUnwrap(TerminalRenderHarness.pixels(of: TerminalRenderHarness.render(surface)))
+            return surface
+        }
+        func pixels(loading: Bool, alternate: Bool = false) throws -> (bytes: [UInt8], width: Int, height: Int) {
+            let pixels = try XCTUnwrap(TerminalRenderHarness.pixels(of: TerminalRenderHarness.render(surface(loading: loading, alternate: alternate))))
             return (Array(pixels.bytes), pixels.width, pixels.height)
         }
         let (without, with) = (try pixels(loading: false), try pixels(loading: true))
         let rows = Set((0..<with.bytes.count).filter { with.bytes[$0] != without.bytes[$0] }.map { $0 / 4 / with.width })
         XCTAssertFalse(rows.isEmpty)
         XCTAssertLessThan(rows.max() ?? 0, with.height / 4, "At the top")
+
+        // It is drawn when it comes and when it goes, though no row changed.
+        let view = TerminalRenderHarness.makeView(width: 60, height: 12)
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        view.wantsLayer = true
+        window.contentView = view
+        let layer = try XCTUnwrap(view.layer)
+        for (index, loading) in [false, false, true, true, false].enumerated() {
+            var surface = surface(loading: loading)
+            surface.revision = UInt64(index + 1)
+            if index == 0 { TerminalRenderHarness.show(surface, in: view) } else { view.show(surface) }
+            XCTAssertEqual(layer.needsDisplay(), [0, 2, 4].contains(index), "\(index)")
+            layer.displayIfNeeded()
+        }
 
         let pane = NSRect(x: 100, y: 50, width: 400, height: 200)
         let notice = try XCTUnwrap(HerdrTerminalTextView.historyNoticeRect(in: pane))

@@ -196,8 +196,9 @@ struct CoreLineSpeed {
     static let telling = 16 * 1024
     /// Pieces closer than this came together.
     static let together: TimeInterval = 0.002
-    /// How many waits for an answer TCP's start may take, and how long one is, in round trips.
-    static let waits = 5, wait = 0.5...1.5
+    /// How many waits for an answer TCP's start may take, and how long one is at most, in round trips. The round trip is what core
+    /// took to answer the attach, which can be far more than the line's: so a shorter gap can be one too.
+    static let waits = 5, wait = 1.5
 
     private enum Verdict { case fast, suspected, slow }
 
@@ -270,7 +271,7 @@ struct CoreLineSpeed {
         // Without the longest gap, which may be a pause, and without the waits.
         var waits = 0, left = (bytes: 0, time: 0.0)
         for group in groups.sorted(by: { $0.after > $1.after }).dropFirst() {
-            if waits < Self.waits, group.after >= Self.wait.lowerBound * roundTrip, group.after <= Self.wait.upperBound * roundTrip {
+            if waits < Self.waits, group.after <= Self.wait * roundTrip, Self.isSlow(group.bytes, in: group.after) {
                 waits += 1
                 continue
             }
