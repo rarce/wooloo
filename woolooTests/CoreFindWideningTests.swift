@@ -256,106 +256,126 @@ final class CoreFindWideningTests: XCTestCase {
         XCTAssertEqual(next([pane("a") { $0.failed(.late, now: 99); $0.resized(now: 99.2) }]), [], "Nor does it bring one forward")
     }
 
-    /// When the frames of a history of `total` bytes come over TCP, from a connection that was idle: ten segments, and then `growth`
-    /// more for each one answered, on a line of `rate` bytes a second. One `pause` comes after a third of it.
-    private func arrivals(rate: Double, roundTrip: Double, total: Int, growth: Double, frame: Int, pause: Double = 0) -> [(at: Double, bytes: Int)] {
-        var window = 14_600.0, flying = 0, sent = 0, now = 0.0, free = 0.0, came = 0, held = pause > 0
-        var answers: [(at: Double, bytes: Int)] = [], next = 0, frames: [(at: Double, bytes: Int)] = []
-        while sent < total || next < answers.count {
-            while sent < total, Double(flying + 1448) <= window + 1 {
-                let bytes = min(1448, total - sent)
-                var start = max(free, now + roundTrip / 2)
-                if held, sent >= total / 3 { start += pause; held = false }
-                free = start + Double(bytes) / rate
-                sent += bytes
-                flying += bytes
-                answers.append((free + roundTrip / 2, bytes))
-                came += bytes
-                while came >= frame || came > 0 && sent == total {
-                    frames.append((free, min(came, frame)))
-                    came -= min(came, frame)
-                }
-            }
-            now = answers[next].at
-            flying -= answers[next].bytes
-            window += growth * Double(answers[next].bytes)
-            next += 1
-        }
-        return frames
+    /// Histories recorded over ssh, as the presentation got them: herdr-core 0.1.23 in a container whose network was limited with
+    /// netem, terminals of 71×34, four tabs of one connection after another. `idle` is the pause between two of them in seconds.
+    /// `random` is base64, which ssh makes a quarter smaller; it shrinks the other texts to a tenth and less.
+    private struct Recording: Decodable {
+        let idle: Int, rate: Int, roundTrip: Int, text: String
+        /// Milliseconds since the history was asked for, and bytes.
+        let histories: [[[Double]]]
+
+        var isSlow: Bool { text.hasPrefix("random") && rate <= 150 }
+        var name: String { "\(text) at \(rate) KB/s and \(roundTrip) ms, \(idle) s apart" }
     }
 
-    /// Core sends a history in frames of 16 KiB. The first round trips of TCP, and a pause, are not the line's speed.
-    func testTheSpeedOfTheLineIsNotTakenForItsDistance() {
-        XCTAssertFalse(CoreLineSpeed().isSlow, "Not known: the first history comes by itself")
-        /// Core may take longer to answer than the line does: then the round trip seems longer.
-        func add(_ history: [(at: Double, bytes: Int)], roundTrip: Double, late: Double, to line: inout CoreLineSpeed) {
-            line.began(1, roundTrip: roundTrip * late + 0.005)
-            for frame in history { line.received(frame.bytes, now: frame.at) }
-            line.ended(1)
-        }
-        var wrong: [String] = [], known = 0
-        for late in [1.0, 4] {
-            for roundTrip in [0.02, 0.05, 0.08, 0.1, 0.12, 0.15, 0.2, 0.25, 0.3] {
-                for size in [40, 50, 65, 80, 100, 130, 160, 200, 260, 400, 1000] {
-                    for (growth, frame) in [(1.0, 16_384), (0.5, 16_384), (1, 4096), (0.5, 4096)] {
-                        let name = "\(Int(roundTrip * 1000)) ms, answered in \(late) times that, \(size) KiB, growth \(growth), frames of \(frame)"
-                        for rate in [350_000.0, 500_000, 1_000_000, 2_000_000, 5_000_000] {
-                            for pause in [0, 0.6] {
-                                var line = CoreLineSpeed()
-                                for pause in [pause, 0, 0] {
-                                    add(arrivals(rate: rate, roundTrip: roundTrip, total: size * 1024, growth: growth, frame: frame, pause: pause),
-                                        roundTrip: roundTrip, late: late, to: &line)
-                                    if line.isSlow { wrong.append("\(Int(rate / 1000)) KB/s called slow: \(name), pause \(pause)") }
-                                }
-                            }
-                        }
-                        for rate in [60_000.0, 100_000, 150_000, 200_000] {
-                            var line = CoreLineSpeed()
-                            let history = arrivals(rate: rate, roundTrip: roundTrip, total: size * 1024, growth: growth, frame: frame)
-                            add(history, roundTrip: roundTrip, late: late, to: &line)
-                            if line.isSlow { known += 1 }
-                            add(history, roundTrip: roundTrip, late: late, to: &line)
-                            if !line.isSlow { wrong.append("\(Int(rate / 1000)) KB/s not known after two: \(name)") }
-                        }
-                    }
-                }
-            }
-        }
-        XCTAssertEqual(wrong.count, 0, wrong.prefix(10).joined(separator: "; "))
-        XCTAssertGreaterThan(known, 2 * 1584 * 2 / 3, "Most of them by the first history")
+    private func recordings() throws -> [Recording] {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/CoreHistory/ssh-arrivals.json.xz")
+        return try JSONDecoder().decode([Recording].self, from: (Data(contentsOf: file) as NSData).decompressed(using: .lzma) as Data)
     }
 
-    func testALineIsMeasuredAgainAndAFewBytesSayNothing() {
-        func line(_ line: inout CoreLineSpeed, _ speed: Double, bytes: Int) {
-            line.began(1, roundTrip: 0.1)
-            for index in 0..<bytes / 4096 { line.received(4096, now: Double(index) * 4096 / speed) }
+    private func add(_ history: [[Double]], to line: inout CoreLineSpeed) {
+        line.began(1)
+        for piece in history { line.received(Int(piece[1]), now: piece[0] / 1000) }
+        line.ended(1)
+    }
+
+    /// How many of a connection's histories came by themselves, had each tab waited for its turn.
+    private func byThemselves(_ histories: [[[Double]]]) -> Int {
+        var line = CoreLineSpeed()
+        return histories.reduce(0) { count, history in
+            let isSlow = line.isSlow
+            add(history, to: &line)
+            return count + (isSlow ? 0 : 1)
+        }
+    }
+
+    func testARecordedSlowLineIsKnownByItsSecondHistoryAndNoFastOneIsCalledSlow() throws {
+        let recordings = try recordings()
+        XCTAssertEqual(recordings.count, 110)
+        XCTAssertEqual(Set(recordings.map(\.rate)), [60, 100, 150, 400, 1000, 5000])
+        XCTAssertEqual(Set(recordings.map(\.roundTrip)), [20, 100, 200, 300])
+        for recording in recordings {
+            if !recording.isSlow {
+                XCTAssertEqual(byThemselves(recording.histories), 4, recording.name)
+                // Not even the slowest of them, one after another.
+                for history in recording.histories { XCTAssertEqual(byThemselves([history, history, history]), 3, recording.name) }
+            } else if recording.text == "random" {
+                XCTAssertEqual(byThemselves(recording.histories), recording.rate == 60 ? 1 : 2, recording.name)
+            } else if recording.rate == 60 {
+                // The first of these are 34 and 54 KiB, and hold the line for half a second at most.
+                XCTAssertLessThanOrEqual(byThemselves(Array(recording.histories.dropFirst(2)) + recording.histories.suffix(1)), 2, recording.name)
+            }
+        }
+    }
+
+    func testAPauseALineThatChangesAndADroppedHistory() {
+        func add(_ line: inout CoreLineSpeed, _ speed: Double, reads: Int = 5, pause: Double = 0) {
+            line.began(1)
+            for index in 0..<reads { line.received(32_768, now: Double(index) * 32_768 / speed + (index > 1 ? pause : 0)) }
             line.ended(1)
         }
-        var changed = CoreLineSpeed()
-        for _ in 0..<4 { line(&changed, 60_000, bytes: 16_384) }
-        XCTAssertFalse(changed.isSlow, "A few bytes")
-        line(&changed, 60_000, bytes: 1 << 20)
-        XCTAssertTrue(changed.isSlow)
-        changed.began(1, roundTrip: 0.1)
-        for index in 0..<40 { changed.received(4096, now: Double(index) / 100) }
-        changed.ended(2)
-        XCTAssertTrue(changed.isSlow, "Until this one has said something, whatever ends meanwhile")
-        changed.began(1, roundTrip: 0.1)
-        changed.ended(1)
-        XCTAssertTrue(changed.isSlow)
-        line(&changed, 2_000_000, bytes: 1 << 20)
-        XCTAssertFalse(changed.isSlow)
-        line(&changed, 60_000, bytes: 1 << 20)
-        XCTAssertTrue(changed.isSlow)
-        changed.began(1, roundTrip: 0.1)
-        for index in 0..<30 { changed.received(4096, now: Double(index) / 10_000) }
-        changed.ended(1)
-        XCTAssertFalse(changed.isSlow, "It came at once")
+        var line = CoreLineSpeed()
+        XCTAssertFalse(line.isSlow, "Not known: the first history comes by itself")
+        add(&line, 5_000_000, pause: 2)
+        XCTAssertFalse(line.isSlow)
+        // With too few reads to show the line's speed, a pause counts once.
+        add(&line, 5_000_000, reads: 3, pause: 0.6)
+        add(&line, 5_000_000)
+        add(&line, 5_000_000, reads: 3, pause: 0.6)
+        XCTAssertFalse(line.isSlow)
+        for _ in 0..<4 { add(&line, 60_000, reads: 1) }
+        XCTAssertFalse(line.isSlow, "Too little to tell")
+        add(&line, 60_000)
+        XCTAssertTrue(line.isSlow, "Over a second: at once")
+        add(&line, 5_000_000)
+        add(&line, 60_000)
+        add(&line, 5_000_000)
+        XCTAssertTrue(line.isSlow, "One text that compresses well is not a faster line")
+        add(&line, 5_000_000)
+        XCTAssertFalse(line.isSlow)
+        // The end of a read can come a little after the rest of it: that is no fast line.
+        line.began(1)
+        for index in 0..<5 {
+            line.received(32_768, now: Double(index) / 2)
+            line.received(1000, now: Double(index) / 2 + 0.003)
+        }
+        line.ended(1)
+        XCTAssertTrue(line.isSlow)
+        add(&line, 5_000_000)
+        add(&line, 5_000_000)
+        XCTAssertFalse(line.isSlow)
+        // The whole of it at once.
+        add(&line, 60_000)
+        for _ in 0..<2 {
+            line.began(1)
+            for _ in 0..<7 { line.received(16_384, now: 5) }
+            line.ended(1)
+        }
+        XCTAssertFalse(line.isSlow)
+
+        // Dropped before a second read came, twice: it held the line all the same.
+        for time in [0.0, 10] {
+            XCTAssertFalse(line.isSlow)
+            line.began(3)
+            line.received(16_384, now: time)
+            line.ended(4, droppedAt: time + 5)
+            line.ended(3, droppedAt: time + 0.7)
+        }
+        XCTAssertTrue(line.isSlow)
+        line = CoreLineSpeed()
+        for time in [0.0, 10, 20] {
+            line.began(3)
+            line.received(16_384, now: time)
+            line.ended(3, droppedAt: time + 0.3)
+            line.began(3)
+            line.ended(3, droppedAt: time + 5)
+        }
+        XCTAssertFalse(line.isSlow)
         // After the first window it is held back, and says nothing of the line.
-        changed.began(1, roundTrip: 0.1)
-        for index in 0..<256 { changed.received(4096, now: index < 70 ? Double(index) / 1000 : Double(index) / 10) }
-        changed.ended(1)
-        XCTAssertFalse(changed.isSlow)
+        line.began(1)
+        for index in 0..<256 { line.received(4096, now: index < 70 ? Double(index) / 200 : Double(index)) }
+        line.ended(1)
+        XCTAssertFalse(line.isSlow)
     }
 
     func testTheOutputOfTheLastHalfSecond() {

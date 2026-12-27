@@ -1741,7 +1741,6 @@ final class HerdrTerminalTextView: NSTextView {
         stopDragAutoscroll()
         lastDragLocationInWindow = nil
         isSelectingCells = false
-        isEverythingSelected = false
         selectedSnapshot = nil
         selectionAtSnapshot = nil
         selectionAnchor = nil

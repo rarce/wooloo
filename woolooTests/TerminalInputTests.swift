@@ -793,6 +793,12 @@ final class TerminalMouseTests: XCTestCase {
         XCTAssertEqual(asked, ["w1:p1"], "Once in a drag, not at every step of it")
         XCTAssertTrue(mouse.isEmpty)
         XCTAssertFalse(view.visibleSelectedRanges().isEmpty, "The selection stays")
+        // Another drag may ask again: the first one may have been refused.
+        view.mouseUp(with: event(.leftMouseUp, 2, -2))
+        view.mouseDown(with: event(.leftMouseDown, 2, 1))
+        view.mouseDragged(with: event(.leftMouseDragged, 2, -2))
+        view.performDragAutoscroll()
+        XCTAssertEqual(asked, ["w1:p1", "w1:p1"])
         var after = historySurface(revision: 2, leftTop: 1000, generation: 9, totalRows: 1004)
         after.paneScrollback["w1:p1"]!.move = HerdrHistoryMove(from: 1, shift: 1000, oldBlankRow: nil, newBlankRow: nil, rows: IndexSet(0...3))
         TerminalRenderHarness.show(after, in: view)

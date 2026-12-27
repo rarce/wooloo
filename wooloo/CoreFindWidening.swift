@@ -187,98 +187,71 @@ enum CoreHistoryTurn {
 /// Whether the line to a core is so slow that a history holds up typing for over a second: then it comes only when someone
 /// asks (decided by the user, #561). The first window of a history says it, which core sends without waiting for credit.
 ///
-/// Its average does not: TCP starts slowly, so on a fast line to a distant machine most of a history's time goes in waiting for
-/// answers. Those waits last a round trip, there are few of them, and what comes in between comes at the line's speed. Where
-/// taking them out leaves too little to tell, the history is only suspected, and the second in a row decides. The rules and
-/// numbers were chosen with a model of TCP, whose cases are in `CoreFindWideningTests`.
+/// What counts is how long the history held the line, from its first bytes to its last: over a second is slow, and over half a
+/// second is if the next one says so too. A fast line to a distant machine can take as long, because TCP starts slowly and waits
+/// for answers in between. But ssh hands over what comes in reads of 32 KiB, and there one follows another at the line's speed.
+/// The numbers come from histories recorded over real ssh, with limited lines of 60 KB/s to 5 MB/s and round trips of 20 to
+/// 300 ms (`Fixtures/CoreHistory/ssh-arrivals`).
 struct CoreLineSpeed {
-    /// Fewer bytes say nothing: they may have come at once. Core sends a history in frames of this size.
-    static let telling = 16 * 1024
-    /// Pieces closer than this came together.
-    static let together: TimeInterval = 0.002
-    /// How many waits for an answer TCP's start may take, and how long one is at most, in round trips. The round trip is what core
-    /// took to answer the attach, which can be far more than the line's: so a shorter gap can be one too.
-    static let waits = 5, wait = 1.5
-
-    private enum Verdict { case fast, suspected, slow }
+    /// What ssh hands over at once, and how close its pieces come: core's frames are smaller.
+    static let read = 32 * 1024, together: TimeInterval = 0.002
+    static let slow: TimeInterval = 1, suspected: TimeInterval = 0.5
 
     private(set) var isSlow = false
-    private var isSuspected = false
+    /// The last history said otherwise.
+    private var isDoubted = false
     /// The history that is being measured. What another one brings meanwhile is on the same line, so it counts.
     private var measured: UInt64?
-    private var roundTrip: TimeInterval = 0
-    private var pieces: [(at: TimeInterval, bytes: Int)] = []
     private var total = 0
+    private var start: TimeInterval?
+    /// The read before the one that is coming.
+    private var previous: TimeInterval?
+    private var current: (at: TimeInterval, bytes: Int) = (0, 0)
+    private var wasQuick = false
 
-    /// Core answered the attach of the history `id` after `roundTrip`; its picture comes now.
-    mutating func began(_ id: UInt64, roundTrip: TimeInterval) {
-        (measured, self.roundTrip, pieces, total) = (id, roundTrip, [], 0)
+    /// The picture of the history `id` comes now.
+    mutating func began(_ id: UInt64) {
+        (measured, total, start, previous, current, wasQuick) = (id, 0, nil, nil, (0, 0), false)
     }
 
     /// `count` bytes of a history's picture came.
     mutating func received(_ count: Int, now: TimeInterval) {
         guard let measured, count > 0 else { return }
-        pieces.append((now, count))
+        if start == nil {
+            start = now
+        } else if now - current.at >= Self.together {
+            // Only now: the last read says nothing, since it isn't full, and part of it can have come with the one before.
+            if let previous, current.bytes >= Self.read, !Self.isSlow(current.bytes, in: current.at - previous) { wasQuick = true }
+            previous = current.at
+            current.bytes = 0
+        }
+        current = (now, current.bytes + count)
+        // Two reads at once.
+        if current.bytes >= 2 * Self.read { wasQuick = true }
         total += count
         if total >= CoreConnection.streamWindow { ended(measured) }
-    }
-
-    /// The picture of the history `id` is complete, or no more of it comes.
-    mutating func ended(_ id: UInt64) {
-        guard measured == id else { return }
-        measured = nil
-        switch verdict() {
-        case .fast: (isSlow, isSuspected) = (false, false)
-        case .slow: isSlow = true
-        case .suspected: (isSlow, isSuspected) = (isSlow || isSuspected, true)
-        case nil: break
-        }
-        pieces = []
     }
 
     private static func isSlow(_ bytes: Int, in time: TimeInterval) -> Bool {
         Double(CoreConnection.streamWindow) * time > Double(bytes)
     }
 
-    private func verdict() -> Verdict? {
-        // What came first took the way there too: it only says when the rest began.
-        guard !pieces.isEmpty else { return nil }
-        let first = pieces.indices.dropFirst().first { pieces[$0].at - pieces[$0 - 1].at >= Self.together } ?? pieces.endIndex
-        let bytes = pieces[first...].reduce(0) { $0 + $1.bytes }
-        guard bytes >= Self.telling else { return total - bytes >= 4 * Self.telling ? .fast : nil }
-        // A slow line has no fast stretch.
-        let stretch = max(Self.telling, bytes / 4)
-        var start = first - 1, sum = 0
-        for end in first..<pieces.endIndex {
-            sum += pieces[end].bytes
-            while sum - pieces[start + 1].bytes >= stretch {
-                start += 1
-                sum -= pieces[start].bytes
-            }
-            if sum >= stretch, !Self.isSlow(sum, in: pieces[end].at - pieces[start].at) { return .fast }
+    /// The picture of the history `id` is complete, or it was dropped at `droppedAt`: it held the line until then.
+    mutating func ended(_ id: UInt64, droppedAt: TimeInterval? = nil) {
+        guard measured == id else { return }
+        measured = nil
+        guard let start else { return }
+        let held = (droppedAt ?? current.at) - start
+        // Too short to tell, and to matter.
+        guard wasQuick || held > Self.suspected else { return }
+        let says = !wasQuick
+        if says == isSlow {
+            isDoubted = false
+        } else if isDoubted || says && held > Self.slow {
+            (isSlow, isDoubted) = (says, false)
+        } else {
+            isDoubted = true
         }
-        // What came together, and how long after the rest.
-        var groups: [(after: TimeInterval, bytes: Int)] = []
-        for index in first..<pieces.endIndex {
-            let after = pieces[index].at - pieces[index - 1].at
-            if after >= Self.together {
-                groups.append((after, pieces[index].bytes))
-            } else {
-                groups[groups.count - 1].after += after
-                groups[groups.count - 1].bytes += pieces[index].bytes
-            }
-        }
-        // Without the longest gap, which may be a pause, and without the waits.
-        var waits = 0, left = (bytes: 0, time: 0.0)
-        for group in groups.sorted(by: { $0.after > $1.after }).dropFirst() {
-            if waits < Self.waits, group.after <= Self.wait * roundTrip, Self.isSlow(group.bytes, in: group.after) {
-                waits += 1
-                continue
-            }
-            left = (left.bytes + group.bytes, left.time + group.after)
-        }
-        guard left.bytes >= Self.telling else { return .suspected }
-        return Self.isSlow(left.bytes, in: left.time) ? .slow : .fast
     }
 }
 

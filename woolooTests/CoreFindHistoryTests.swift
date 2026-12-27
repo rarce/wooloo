@@ -1262,6 +1262,27 @@ final class CoreFindHistoryTests: XCTestCase {
         await h.stop()
     }
 
+    /// Someone who went on to an older match looks at that, whatever they scrolled for before.
+    func testAnOlderMatchInANarrowerPaneIsNotGivenUpForTheHistory() async throws {
+        let h = try await narrower()
+        let restarts = Locked(0)
+        h.presentation.onFindRestart = { _, _ in restarts.value += 1 }
+        h.scrollUp(50)
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        try await h.find("line", times: 9)
+        try await h.eventually("the match is shown") { h.presentation.findStatus(in: "t1")?.index == 9 }
+        try await Task.sleep(for: .milliseconds(200))
+        let view = h.view
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await Task.sleep(for: .seconds(3.5))
+        XCTAssertLessThan(h.lines ?? 0, 100)
+        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 9)
+        XCTAssertEqual(h.view, view)
+        XCTAssertEqual(restarts.value, 0)
+        await h.stop()
+    }
+
     func testSelectedTextInANarrowerPaneIsNotGivenUpForTheHistory() async throws {
         let h = try await narrower()
         h.scrollUp(50)
@@ -1380,10 +1401,10 @@ final class CoreFindHistoryTests: XCTestCase {
         try await h.hasScreen()
         try await h.eventually("the first one comes by itself") { h.presentation.wideningPanes == ["t1"] }
         for start in stride(from: 100, to: history.count, by: 4000) {
-            try await Task.sleep(for: .milliseconds(50))
+            try await Task.sleep(for: .milliseconds(65))
             h.server.send(Data(history.dropFirst(start).prefix(4000)), on: h.channels[1])
         }
-        XCTAssertGreaterThan(history.count, CoreLineSpeed.telling + 100)
+        XCTAssertGreaterThan(Double(history.count / 4000) * 0.065, CoreLineSpeed.slow)
         try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
         h.presentation.focus(tabID: "tab-t2")
         try await h.hasScreen("t2")
@@ -1392,6 +1413,71 @@ final class CoreFindHistoryTests: XCTestCase {
         _ = h.presentation.sendInput(.mouse(.init(kind: .scrollUp, column: 0, row: 0, modifiers: 0, lines: 1)), to: "t2")
         try await h.eventually("the history of the second") { (h.presentation.searchedLines(in: "t2") ?? 0) > 2000 }
         XCTAssertEqual(h.histories, ["t1:2000", "t2:2000"])
+        await h.stop()
+    }
+
+    /// Someone who goes from tab to tab on a slow line sees no history whole, and each one dropped still held the line.
+    func testHistoriesDroppedHalfwayTellASlowLine() async throws {
+        let h = Harness(terminals: 3, remote: true)
+        h.core.update {
+            let paint = $0.initialPaintForAttach!
+            $0.initialPaintForAttach = { $0["history"] as? Int == 0 ? paint($0) : paint($0).map { Data($0.prefix(2000)) } }
+        }
+        try await h.hasScreen()
+        for pane in ["t1", "t2"] {
+            try await h.eventually("the history of \(pane) begins") { h.presentation.wideningPanes == [pane] }
+            try await Task.sleep(for: .milliseconds(700))
+            h.presentation.focus(tabID: pane == "t1" ? "tab-t2" : "tab-t3")
+        }
+        try await h.hasScreen("t3")
+        try await Task.sleep(for: .milliseconds(1200))
+        XCTAssertEqual(h.histories, ["t1:2000", "t2:2000"], "The third does not come by itself")
+        await h.stop()
+    }
+
+    /// Reading a little further up is no wish for the older lines; the top is.
+    func testScrollingAsksOnlyAtTheTop() async throws {
+        let h = Harness(remote: true).typing()
+        h.holdHistories()
+        try await h.hasScreen()
+        h.prints((0..<200).map { "printed \($0)\r\n" }.joined())
+        try await h.eventually("printed") { (h.lines ?? 0) > 200 }
+        h.scrollUp(20)
+        try await h.eventually("scrolled") { h.scrollback.map { $0.topRow > $0.minRow && $0.topRow + $0.viewportRows < $0.minRow + $0.totalRows } == true }
+        XCTAssertEqual(h.isLoading, false)
+        XCTAssertEqual(h.histories, [])
+        h.scrollUp(300)
+        try await h.eventually("the notice") { h.isLoading == true }
+        await h.stop()
+    }
+
+    func testAPastePutsOffTheHistory() async throws {
+        let h = Harness(remote: true).typing()
+        try await h.hasScreen()
+        var last = Date()
+        for _ in 0..<8 {
+            XCTAssertEqual(h.presentation.pasteNow("a note", to: "t1", bracketedOnly: false), .sent)
+            last = Date()
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(h.histories, [])
+        try await h.eventually("it is asked for") { !h.histories.isEmpty }
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(last), CoreHistoryTurn.quiet - 0.02)
+        await h.stop()
+    }
+
+    /// What was typed before the screen came goes out when it does, and its echo must not wait behind a history.
+    func testHeldKeysPutOffTheHistoryWhenTheyAreSent() async throws {
+        let h = Harness(remote: true)
+        h.core.update { $0.holdReplyIf = { $0.method == "terminal.attach" } }
+        try await h.eventually("the screen is asked for") { h.core.callsTo("terminal.attach").count == 1 }
+        h.type("held")
+        try await Task.sleep(for: .milliseconds(700))
+        h.core.update { $0.holdReplyIf = nil }
+        let released = Date()
+        h.server.releaseReplies()
+        try await h.eventually("it is asked for") { !h.histories.isEmpty }
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(released), CoreHistoryTurn.quiet)
         await h.stop()
     }
 
@@ -1424,11 +1510,13 @@ final class CoreFindHistoryTests: XCTestCase {
         h.core.update { $0.holdReplyIf = nil }
         h.server.releaseReplies()
         try await h.eventually("the first one begins") { h.presentation.wideningPanes == ["t1"] }
-        let part = history.count / 5
-        XCTAssertGreaterThan(part * 3, CoreLineSpeed.telling)
-        for start in stride(from: 100, to: history.count, by: part) {
-            try await Task.sleep(for: .milliseconds(250))
-            h.server.send(Data(history.dropFirst(start).prefix(part)), on: h.channels[1])
+        // As recorded at 5 MB/s and 300 ms: a round trip for each of the first reads, and then two reads together.
+        XCTAssertGreaterThan(history.count, 100 + 16_384 + 2 * CoreLineSpeed.read)
+        var sent = 100
+        for (wait, size) in [(300, 16_384), (300, CoreLineSpeed.read), (4, CoreLineSpeed.read), (300, history.count)] {
+            try await Task.sleep(for: .milliseconds(wait))
+            h.server.send(Data(history.dropFirst(sent).prefix(size)), on: h.channels[1])
+            sent += size
         }
         try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
         h.presentation.focus(tabID: "tab-t2")

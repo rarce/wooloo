@@ -1777,7 +1777,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// Called with `lock` held: ends the candidate of `terminal`, whose stream is closed outside the lock.
     private func dropCandidate(_ terminal: String) {
         guard let candidate = widening.removeValue(forKey: terminal) else { return }
-        lineSpeed.ended(candidate.id)
+        // On a slow line someone who changes tabs may see no history whole.
+        lineSpeed.ended(candidate.id, droppedAt: ProcessInfo.processInfo.systemUptime)
         wideningDiscards.append((candidate.channel, candidate.channelGeneration, false))
         stopFollowing(terminal, id: candidate.replacesID)
     }
@@ -1883,7 +1884,10 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 let end = selection.flatMap { $0.isAll ? $0.rows.upperBound..<$0.rows.upperBound + 1 : nil }
                 let match = live.emulator.selectedMatchRow
                 // A new search selects the newest match, and shows it: a view that shows it already is not lost.
-                let isOnNewestMatch = live.emulator.searchStatus()?.selected == 1 && match.map(view.contains) == true
+                let isNewestMatch = live.emulator.searchStatus()?.selected == 1
+                let isOnNewestMatch = isNewestMatch && match.map(view.contains) == true
+                // Who scrolled to the top for this history wants it more than the place, unless they went on to an older match.
+                let isScrolledForIt = live.debt?.isScrolledFor == true && (match == nil || isNewestMatch)
                 var move: HerdrHistoryMove?
                 let step = CoreFindWidening.step(
                     same: live.isLevel(with: candidate, now: now),
@@ -1896,7 +1900,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                         if !keeps { widening[terminal]?.candidateNextLook = now + 0.25 }
                         return keeps
                     },
-                    holds: selected != nil || !live.emulator.isAtBottom && !isOnNewestMatch && live.debt?.isScrolledFor != true,
+                    holds: selected != nil || !live.emulator.isAtBottom && !isOnNewestMatch && !isScrolledForIt,
                     now: now, since: since)
                 switch step {
                 case .wait: break
@@ -2090,7 +2094,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             candidate.candidateSettling = min(max(2 * (now - asked), CoreFindWidening.settling.lowerBound), CoreFindWidening.settling.upperBound)
             candidate.output = CoreOutputTail()
             widening[terminal] = candidate
-            lineSpeed.began(attach, roundTrip: now - asked)
+            lineSpeed.began(attach)
             return true
         }
         report(accepted ? "ok" : "discarded", channel: channel)
@@ -2368,7 +2372,11 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     case .mouse(let mouse): bytes = Self.mouseInput(mouse, to: emulator).bytes
                     }
                 }
-                if let bytes, !bytes.isEmpty { expectInputReply(from: terminal) }
+                if let bytes, !bytes.isEmpty {
+                    expectInputReply(from: terminal)
+                    // Typed before, but its echo comes now.
+                    lastKeyAt = ProcessInfo.processInfo.systemUptime
+                }
                 return (bytes, generation, id)
             }
             guard let (bytes, generation, id) = next else { return }
