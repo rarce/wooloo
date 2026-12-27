@@ -376,7 +376,14 @@ struct HerdrMenuShortcuts {
 
     @MainActor
     init(menu: NSMenu?) {
-        if let menu { add(menu) }
+        guard let menu else { return }
+        add(menu)
+        // No item declares ⌘F while there is nothing to find in, as under the Settings sheet (#573): it is the menu's all the same.
+        if let find = WoolooCommandItem.named(EditorCommand.find.rawValue),
+           let chord = find.shortcut.flatMap({ HerdrKeyChord(menuKey: String($0.key.character), mask: .command) }),
+           titles[chord] == nil {
+            titles[chord] = find.title
+        }
     }
 
     /// Items without ⌘, ⌃ or ⌥ are skipped, except function keys: wooloo binds other such keys
