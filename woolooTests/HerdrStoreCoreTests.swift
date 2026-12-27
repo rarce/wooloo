@@ -1796,10 +1796,12 @@ final class HerdrStoreCoreTests: XCTestCase {
         store.sendPaste("safe", to: "t1")
         await waitUntil("history zero replacement") { core.callsTo("terminal.attach").contains { $0.params["history"] as? Int == 0 } }
         await waitUntil("paste on replacement") { server.recordedFrames().contains { $0.kind == .data } }
-        let calls = core.callsTo("terminal.attach")
         XCTAssertGreaterThan(core.lock.withLock { core.droppedPaintBytes }, 4 * 1024 * 1024)
-        XCTAssertEqual(calls.map { $0.params["cols"] as? Int }, [450, 450])
-        XCTAssertEqual(calls.map { $0.params["rows"] as? Int }, [360, 360])
+        // The pane was left without its history, which is tried again beside the replacement (#561).
+        await waitUntil("history tried again") { self.core.callsTo("terminal.attach").count >= 3 }
+        let calls = core.callsTo("terminal.attach")
+        XCTAssertEqual(calls.prefix(3).map { $0.params["history"] as? Int }, [2000, 0, 2000])
+        XCTAssertTrue(calls.allSatisfy { $0.params["cols"] as? Int == 450 && $0.params["rows"] as? Int == 360 })
         XCTAssertFalse(server.recordedFrames().contains { $0.channel == original && $0.kind == .data })
         XCTAssertTrue(server.recordedFrames().contains { $0.channel == original && $0.kind == .close })
         let trace = core.lock.withLock { core.trace }
@@ -1832,6 +1834,11 @@ final class HerdrStoreCoreTests: XCTestCase {
         return try XCTUnwrap(attachedServer())
     }
 
+    /// The attaches without history. On a busy machine the pane may ask for the history it was left without by now (#561).
+    private func attachesForTheScreen() -> Int {
+        core.callsTo("terminal.attach").filter { $0.params["history"] as? Int == 0 }.count
+    }
+
     /// Being late is not failing (#559): however late the picture is, within the limit, what was typed goes once, in order and with its modes.
     func testWhatIsTypedArrivesOnceAndInOrderWhenBothPicturesAreLate() async throws {
         for delay in [0.25, 0.5, 2] {
@@ -1853,7 +1860,7 @@ final class HerdrStoreCoreTests: XCTestCase {
             await waitUntil("typing works") { typed(server).count == 4 }
             XCTAssertEqual(typed(server).map(\.text), ["\u{1b}[200~one\u{1b}[201~", "two", "\r", "three"])
             XCTAssertEqual(Set(typed(server).map(\.channel)), [second])
-            XCTAssertEqual(core.callsTo("terminal.attach").count, 2)
+            XCTAssertEqual(attachesForTheScreen(), 1)
         }
     }
 
@@ -1877,7 +1884,7 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertNil(store.inputError, "The next key ends the notice")
         await waitUntil("typing works") { !typed(server).isEmpty }
         XCTAssertEqual(typed(server).map(\.text), ["after"])
-        XCTAssertEqual(core.callsTo("terminal.attach").count, 2)
+        XCTAssertEqual(attachesForTheScreen(), 1)
     }
 
     /// The person comes back to an old "y" and types a command, key by key, before and after the new picture: it arrives whole, without the "y".
