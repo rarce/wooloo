@@ -237,7 +237,7 @@ What the implementation adds to the design, or does otherwise:
   | 200, 250 and 300 KB/s | – | 4 | – | 4 |
   | 400, 1,000 and 5,000 KB/s | 4 | 4 | 4 | 4 |
 
-  At 200 KB/s this text comes at 260 KB/s once ssh has expanded it, which is the limit. Going from tab to tab 0.6 s into each history, eight times, asks for one or two at 60 to 150 KB/s and for all eight at 1 MB/s and more. Text that compresses to a tenth came by itself in all four tabs at 60 KB/s too: it holds the line for 0.1 s.
+  At 200 KB/s this text comes at 260 KB/s once ssh has expanded it, which is the limit. Going from tab to tab 0.6 s into each history, eight times, asks for one or two at 60 to 150 KB/s and for all eight at 1 MB/s and more. Text that compresses to a tenth came by itself in all four tabs at 60 KB/s and 100 ms too: it holds the line for 0.1 to 0.3 s.
 - **What the rule leaves alone:** a history that holds the line for half a second or less. On a line of 60 KB/s that is one of up to about 50 KiB, so tabs with short histories bring them by themselves.
 - **A find during the usual history doesn't start over.** The usual one is shown when it is in, and the rest follows on another stream.
 - **Closing the find bar** ends the find's own replay, as before. The pane is still owed its 2,000 lines, and a usual history on its way goes on.
