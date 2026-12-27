@@ -205,7 +205,7 @@ One limit remains, and it is Core's: it writes the history row by row, so **a li
 
 The rule and the mapping were also checked with streams captured from core 0.1.23: with output cut and mixed at random, and after resizes to more rows, fewer rows and other widths. Three of them are test fixtures (`woolooTests/Fixtures/CoreHistory`).
 
-What is left: with output that repeats without a pause, the streams never count as level, and the swap is made after 2 s if nothing is lost by it. A query in just those moments can then be answered twice or not at all.
+What is left: output that repeats without a pause. The streams usually count as level only once it changes or stops, and the swap is made after 2 s if nothing is lost by it. They can also count as level while the second is ahead by whole repeats, since what is compared looks the same. Nothing moves to other text, because the text is compared too, but a query in just those moments can be answered twice or not at all.
 
 **2. Pacing**
 - `CoreConnection.swift`: hold back a channel's credit, and pay it when the channel is shown.

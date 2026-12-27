@@ -103,6 +103,7 @@ final class CoreFindWideningTests: XCTestCase {
         }
         let lines = (0..<9000).map { "output line \($0)\r\n" }, all = lines.joined()
         XCTAssertEqual(relation("", ""), .whenQuiet)
+        XCTAssertEqual(relation("", "", restarted: true), .unknown, "The new picture of the first may hold more")
         XCTAssertEqual(relation("abc", ""), .unknown, "It may be in the picture")
         XCTAssertEqual(relation("", "abc"), .apart, "The second stream is ahead")
         XCTAssertEqual(relation("abc", "xabc"), .apart, "as it is when it has more")
