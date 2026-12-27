@@ -226,6 +226,13 @@ private struct HerdrGraphicPlacement {
     }
 }
 
+/// The rows of a pane's scrollback in which text is selected, counted as in `HerdrPaneScrollback`.
+struct TerminalSelectedRows: Equatable, Sendable {
+    let paneID: String
+    let generation: UInt64
+    let rows: ClosedRange<Int>
+}
+
 /// Scrollback coordinates of a client-emulated pane (herdr-core), in absolute rows within
 /// `generation`. Empty on server-rendered TUI surfaces.
 struct HerdrPaneScrollback: Equatable, Sendable {

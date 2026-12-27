@@ -1636,6 +1636,16 @@ extension CoreTerminalInputTests {
         // What the program itself sends later is not a picture of Core's.
         whole.append(Data("\u{1b}[!p".utf8))
         XCTAssertFalse(whole.wasCut)
+        XCTAssertFalse(whole.isPainting)
+        // Core's starts with a CAN, whatever frame it comes in, and its end is where the output goes on.
+        whole.append(Data("text\u{18}".utf8))
+        whole.append(Data("\u{1b}[!p\u{1b}[?2004lscr".utf8))
+        XCTAssertTrue(whole.wasCut)
+        XCTAssertTrue(whole.isPainting)
+        XCTAssertNil(whole.pictureEnd)
+        whole.append(Data("een\u{1b}[?9001lon".utf8))
+        XCTAssertFalse(whole.isPainting)
+        XCTAssertEqual(whole.pictureEnd, 11)
     }
 
     /// Where the blank row is looked for: the main screen is drawn, and nothing after it is.

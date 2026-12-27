@@ -212,6 +212,8 @@ public final class VTTerminal {
     /// Bytes the terminal answers the program with, such as replies to queries herdr-core
     /// forwards to the viewer. Send them as `AUTOMATIC_INPUT` when the attach allows it.
     public var onReply: ((Data) -> Void)?
+    /// How many replies it made, whether or not anyone took them.
+    public private(set) var replyCount = 0
     /// Replies are dropped while this is above zero (see `withoutReplies`).
     private var repliesSuppressed = 0
     /// The title the program set.
@@ -255,6 +257,7 @@ public final class VTTerminal {
             guard let userdata, let data, length > 0 else { return }
             let owner = Unmanaged<VTTerminal>.fromOpaque(userdata).takeUnretainedValue()
             guard owner.repliesSuppressed == 0 else { return }
+            owner.replyCount += 1
             owner.onReply?(Data(bytes: data, count: length))
         }
         _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, unsafeBitCast(writePty, to: UnsafeRawPointer.self))
@@ -549,19 +552,8 @@ public final class VTTerminal {
         }
     }
 
-    /// Whether both show the same live screen, wherever their viewports are: the same text and the cursor in the same place.
-    /// Never on the alternate screen.
-    public func hasSameScreen(as other: VTTerminal) -> Bool {
-        guard !isAlternateScreen, !other.isAlternateScreen, cols == other.cols, rows == other.rows,
-              cursorPosition == other.cursorPosition else { return false }
-        func screen(_ terminal: VTTerminal) -> [String] {
-            let end = terminal.prunedRows + terminal.scrollPosition.total
-            return terminal.rowTexts(max(terminal.prunedRows, end - rows)..<end)
-        }
-        return screen(self) == screen(other)
-    }
-
-    private var cursorPosition: [UInt16] {
+    /// Column and row of the cursor on the live screen.
+    public var cursorPosition: [UInt16] {
         var x: UInt16 = 0, y: UInt16 = 0
         _ = ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X, &x)
         _ = ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &y)
@@ -728,14 +720,14 @@ public final class VTTerminal {
     }
 
     /// Goes on here with the search of `other`, whose rows `row` finds here: the matches in view and the selected one are
-    /// there at once, and the rest is searched in steps as always. Nothing if it has none selected: there is no place to keep,
-    /// and a new search selects one here.
-    public func continueSearch(of other: VTTerminal, row: (Int) -> Int) {
-        guard let theirs = other.search, let place = theirs.selected else { return }
+    /// there at once, and the rest is searched in steps as always. Nothing if it has none selected, or one whose row is not
+    /// here (nil): there is no place to keep, and a new search selects one here.
+    public func continueSearch(of other: VTTerminal, row: (Int) -> Int?) {
+        guard let theirs = other.search, let place = theirs.selected, let row = row(place.row) else { return }
         endSearch()
         search = VTSearchIndex(like: theirs)
         stepSearch()
-        search?.expectSelection(at: VTSearchPlace(row: row(place.row), offset: place.offset))
+        search?.expectSelection(at: VTSearchPlace(row: row, offset: place.offset))
         pinSelection()
         readShownMatches()
     }
@@ -983,6 +975,9 @@ public final class VTTerminal {
         return TerminalSearchStatus(total: search.total, selected: search.selected.flatMap(search.ordinal(of:)),
                                     complete: search.isComplete)
     }
+
+    /// The row where the selected match starts, counted as in `scrollbackState`.
+    public var selectedMatchRow: Int? { search?.selected?.row }
 
     /// Whether a search is open: it is kept up to date as output arrives, until `endSearch()`.
     public var isSearching: Bool { search != nil }

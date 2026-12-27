@@ -86,7 +86,8 @@ final class CoreConnection: @unchecked Sendable {
             }
         }
     }
-    private var replies: [Int: Data] = [:]
+    /// The replies nobody has taken yet, each with the generation of the stream it opened, if any.
+    private var replies: [Int: (payload: Data, opened: UUID?)] = [:]
     private var waiting: [Int: DispatchSemaphore] = [:]
     private var streams: [UInt32: (Data) -> Void] = [:]
     private var closers: [UInt32: () -> Void] = [:]
@@ -222,15 +223,19 @@ final class CoreConnection: @unchecked Sendable {
             guard let object = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
                   let id = object["id"] as? Int else { return }
             let semaphore = lock.withLock { () -> DispatchSemaphore? in
+                var opened: UUID?
                 if let channel = Self.channel(in: frame.payload) {
-                    channelGenerations[channel] = UUID()
+                    opened = UUID()
+                    channelGenerations[channel] = opened
                     discarded.remove(channel)
+                    // What a closed stream with this number left was not taken by anyone.
+                    early[channel] = nil
                 }
                 guard let semaphore = waiting.removeValue(forKey: id) else { return nil }
                 if presentationRequests.remove(id) != nil, let channel = Self.channel(in: frame.payload) {
                     measurePresentation(channel: channel)
                 }
-                replies[id] = frame.payload
+                replies[id] = (frame.payload, opened)
                 return semaphore
             }
             guard let semaphore else {
@@ -415,11 +420,18 @@ final class CoreConnection: @unchecked Sendable {
     /// opened a stream (`terminal.attach`, `events.subscribe`); nothing would read it, so it is closed.
     func call<Result: Decodable>(_ method: String, _ params: [String: Any] = [:], as type: Result.Type = Result.self,
                                  timeout: TimeInterval = 10, presentation: Bool = false) throws -> Result {
-        let reply = try callRaw(method, params, timeout: timeout, presentation: presentation)
+        try open(method, params, as: type, timeout: timeout, presentation: presentation).result
+    }
+
+    /// As `call`, with the generation of the stream the reply opened. Core may end that stream and give its number to another
+    /// one before the caller looks, so whoever sends to it or closes it goes by this generation, never by the number alone.
+    func open<Result: Decodable>(_ method: String, _ params: [String: Any], as type: Result.Type = Result.self,
+                                 timeout: TimeInterval = 10, presentation: Bool = false) throws -> (result: Result, generation: UUID?) {
+        let reply = try answer(method, params, timeout: timeout, cancelling: nil, presentation: presentation)
         do {
-            return try Self.result(type, from: reply)
+            return (try Self.result(type, from: reply.payload), reply.opened)
         } catch {
-            if let channel = Self.channel(in: reply) { discard(channel: channel) }
+            if let channel = Self.channel(in: reply.payload) { discard(channel: channel, ifActiveGeneration: reply.opened) }
             throw error
         }
     }
@@ -430,6 +442,11 @@ final class CoreConnection: @unchecked Sendable {
     /// have, or with the error `cancelled` when it had not typed anything.
     func callRaw(_ method: String, _ params: [String: Any] = [:], timeout: TimeInterval = 10, cancelling grace: TimeInterval? = nil,
                  presentation: Bool = false) throws -> Data {
+        try answer(method, params, timeout: timeout, cancelling: grace, presentation: presentation).payload
+    }
+
+    private func answer(_ method: String, _ params: [String: Any], timeout: TimeInterval, cancelling grace: TimeInterval?,
+                        presentation: Bool) throws -> (payload: Data, opened: UUID?) {
         let semaphore = DispatchSemaphore(value: 0)
         let id = try lock.withLock { () throws -> Int in
             guard !ended else { throw CoreProtocolError.closed }
@@ -453,7 +470,7 @@ final class CoreConnection: @unchecked Sendable {
             }
             answered = semaphore.wait(timeout: .now() + grace) == .success
         }
-        let reply = lock.withLock { () -> Data? in
+        let reply = lock.withLock { () -> (payload: Data, opened: UUID?)? in
             waiting[id] = nil
             presentationRequests.remove(id)
             return replies.removeValue(forKey: id)
@@ -470,7 +487,7 @@ final class CoreConnection: @unchecked Sendable {
     /// discarded meanwhile is not routed, and only `onClose` is called: its number may be another stream's by then.
     func route(channel: UInt32, ifActiveGeneration active: UUID? = nil, onData: @escaping (Data) -> Void, onClose: @escaping () -> Void,
                onResize: ((Int, Int) -> Void)? = nil) {
-        let generation = channelGeneration(channel)
+        let generation = active ?? channelGeneration(channel)
         // The handler goes in only once nothing is waiting, so the reader never hands
         // `onData` newer bytes before older ones.
         while true {

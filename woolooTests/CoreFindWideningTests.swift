@@ -63,22 +63,60 @@ final class CoreFindWideningTests: XCTestCase {
         XCTAssertEqual(verdict(cut: true, complete: false), .drop(.cut))
     }
 
-    func testTheSwitchWaitsForTheSameOutputAndOnlyAMomentWithNothingToLose() {
-        func switches(_ level: Bool, _ losesPlace: Bool, _ now: Double) -> Bool {
-            CoreFindWidening.switches(level: level, losesPlace: losesPlace, now: now, paintedAt: 5)
+    func testWhatBecomesOfACandidateThatHoldsMore() {
+        func step(_ same: Bool, keeps: Bool = false, holds: Bool = false, _ now: Double) -> CoreFindWidening.Step {
+            CoreFindWidening.step(same: same, keeps: { keeps }, holds: holds, now: now, since: 5)
         }
-        XCTAssertTrue(switches(true, true, 5))
-        XCTAssertFalse(switches(false, false, 6.9))
-        XCTAssertTrue(switches(false, false, 7))
-        XCTAssertFalse(switches(false, true, 1000))
+        XCTAssertEqual(step(true, keeps: true, holds: true, 5), .change(keeping: true), "Nothing is lost")
+        XCTAssertEqual(step(true, 6.9), .wait, "A search waits for its match")
+        XCTAssertEqual(step(true, 7), .change(keeping: true), "and then starts again")
+        XCTAssertEqual(step(false, keeps: true, 6.9), .wait)
+        XCTAssertEqual(step(false, keeps: true, 7), .change(keeping: false))
+        XCTAssertEqual(step(true, holds: true, 14.9), .wait, "Text the person chose is not given up")
+        XCTAssertEqual(step(true, holds: true, 15), .drop(.place), "nor waited for without end")
+        var asked = 0
+        _ = CoreFindWidening.step(same: false, keeps: { asked += 1; return true }, holds: false, now: 5, since: 5)
+        XCTAssertEqual(asked, 0, "Rows are compared only at the same output")
     }
 
     /// A time that has passed would have the layout loop go round without a pause.
     func testNothingThatHasPassedIsWaitedFor() {
-        func next(_ now: Double) -> Double? { CoreFindWidening.nextCheck(quietUntil: 6, started: 0, paintedAt: 5, now: now) }
+        func next(_ now: Double) -> Double? {
+            CoreFindWidening.nextCheck(quietUntil: 6, started: 0, painted: true, times: [7, 5.2], now: now)
+        }
+        XCTAssertEqual(next(5.1), 5.2)
         XCTAssertEqual(next(5.5), 6)
         XCTAssertEqual(next(6), 7)
         XCTAssertNil(next(7))
+    }
+
+    func testTheEndOfTheOutputSaysWhetherTwoStreamsAreLevel() {
+        func tail(_ text: String, restarted: Bool = false) -> CoreOutputTail {
+            var tail = CoreOutputTail()
+            if restarted { tail.restart(now: 0) }
+            // In pieces, as it comes.
+            for start in stride(from: 0, to: text.utf8.count, by: 1000) { tail.append(Data(text.utf8.dropFirst(start).prefix(1000)), now: 1) }
+            return tail
+        }
+        func relation(_ shown: String, _ second: String, restarted: Bool = false) -> CoreOutputTail.Relation {
+            CoreOutputTail.relation(shown: tail(shown, restarted: restarted), second: tail(second, restarted: true))
+        }
+        let lines = (0..<9000).map { "output line \($0)\r\n" }, all = lines.joined()
+        XCTAssertEqual(relation("", ""), .whenQuiet)
+        XCTAssertEqual(relation("abc", ""), .unknown, "It may be in the picture")
+        XCTAssertEqual(relation("", "abc"), .apart, "The second stream is ahead")
+        XCTAssertEqual(relation("abc", "xabc"), .apart, "as it is when it has more")
+        XCTAssertEqual(relation("abc", "bc"), .whenQuiet, "Too little to say")
+        XCTAssertEqual(relation(all, lines.suffix(100).joined()), .same)
+        XCTAssertEqual(relation(all, lines.suffix(8000).joined()), .same, "More than is kept")
+        XCTAssertEqual(relation(all, lines.dropLast().suffix(100).joined()), .apart, "One line behind")
+        XCTAssertEqual(relation(lines.dropLast().joined(), lines.suffix(100).joined()), .apart, "One line ahead")
+        XCTAssertEqual(relation(String(repeating: "y\r\n", count: 500), String(repeating: "y\r\n", count: 400)), .whenQuiet, "It repeats")
+        XCTAssertEqual(relation(all + "\u{1b}[6n", lines.suffix(100).joined()), .apart, "A query that one has not brought")
+        // Core painted the shown stream again: only what came after that is the same.
+        XCTAssertEqual(relation(lines.suffix(50).joined(), lines.suffix(100).joined(), restarted: true), .same)
+        XCTAssertEqual(relation("", lines.suffix(100).joined(), restarted: true), .unknown)
+        XCTAssertLessThanOrEqual(tail(all).bytes.count, 2 * CoreOutputTail.kept)
     }
 
     /// Rows are named by their text here: `nil` is the blank row that Core leaves.
