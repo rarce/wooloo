@@ -395,6 +395,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     private var selection: TerminalSelectedRows?
     /// Streams of dropped candidates and of displayed attachments a switch replaced, closed outside the lock.
     private var wideningDiscards: [(channel: UInt32, generation: UUID?, retiresInput: Bool)] = []
+    /// Streams that took a pane's place, paid outside the lock what was held back of their credit (#561).
+    private var shownCandidates: [(channel: UInt32, generation: UUID?)] = []
     /// Asked, outside the lock, to run the search again on a pane whose attachment was replaced.
     var onFindRestart: (@Sendable (String, String) -> Void)? {
         get { lock.withLock { findRestartHandler } }
@@ -741,6 +743,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 wideningRequests = []
                 wideningAttaches = [:]
                 wideningDiscards = []
+                shownCandidates = []
                 for entry in pendingDrainClosed where !entry.attachment.inbox.isEmpty { entry.attachment.writePTY(entry.attachment.inbox) }
                 invalidateTree()
                 attachments = [:]
@@ -1756,12 +1759,14 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         }
     }
 
-    /// Closes, outside the lock, the streams of candidates dropped and of attachments a switch replaced.
+    /// Closes, outside the lock, the streams of candidates dropped and of attachments a switch replaced, and pays the ones that
+    /// took a place.
     private func flushWideningDiscards(on connection: CoreConnection) {
-        let discards = lock.withLock { () -> [(channel: UInt32, generation: UUID?, retiresInput: Bool)] in
-            defer { wideningDiscards = [] }
-            return wideningDiscards
+        let (discards, shown) = lock.withLock {
+            defer { wideningDiscards = []; shownCandidates = [] }
+            return (wideningDiscards, shownCandidates)
         }
+        for stream in shown { connection.payHeldBack(channel: stream.channel, generation: stream.generation) }
         for discard in discards {
             if discard.retiresInput { connection.retireInput(generation: discard.generation) }
             connection.discard(channel: discard.channel, ifActiveGeneration: discard.generation)
@@ -1850,6 +1855,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         // The search did not stop: there is nothing to start again.
         if candidate.emulator.isSearching, findRestartPane == terminal { findRestartPane = nil }
         wideningDiscards.append((live.channel, live.channelGeneration, true))
+        shownCandidates.append((candidate.channel, candidate.channelGeneration))
         candidate.pendingImages = carried
         candidate.paintDeadline = now
         candidate.awaitingInitialPaint = false
@@ -1955,6 +1961,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         }
         try? emulator.resize(cols: rect.width, rows: rect.height, cellWidth: cell.0, cellHeight: cell.1)
         if let colors { Self.apply(colors, to: emulator) }
+        // Before any of it is credited: what is typed must not wait behind a whole window of a stream that nobody sees.
+        connection.holdBack(channel: channel, generation: channelGeneration)
         // No `onReply` and no clipboard hook: the displayed attachment answers Core's queries, never the candidate.
         let accepted = lock.withLock { () -> Bool in
             guard wideningAttaches[terminal] == attach else { return false }

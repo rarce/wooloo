@@ -114,6 +114,14 @@ final class CoreFindWideningTests: XCTestCase {
         XCTAssertEqual(relation(lines.dropLast().joined(), lines.suffix(100).joined()), .apart, "One line ahead")
         XCTAssertEqual(relation(String(repeating: "y\r\n", count: 500), String(repeating: "y\r\n", count: 400)), .whenQuiet, "It repeats")
         XCTAssertEqual(relation(all + "\u{1b}[6n", lines.suffix(100).joined()), .apart, "A query that one has not brought")
+        // The end looks the same one or more repeats further on, however few of them each stream has brought.
+        let repeated = "the same line, again\r\n"
+        for (shown, second) in [(4, 4), (2, 2), (6, 5), (300, 300)] {
+            XCTAssertEqual(relation(String(repeating: repeated, count: shown), String(repeating: repeated, count: second)), .whenQuiet,
+                           "\(shown) and \(second) repeats")
+        }
+        let step = repeated + "and something else in between\r\n" + repeated
+        XCTAssertEqual(relation("start\r\n" + step, step), .same, "Too little of it repeats")
         // Core painted the shown stream again: only what came after that is the same.
         XCTAssertEqual(relation(lines.suffix(50).joined(), lines.suffix(100).joined(), restarted: true), .same)
         XCTAssertEqual(relation("", lines.suffix(100).joined(), restarted: true), .unknown)

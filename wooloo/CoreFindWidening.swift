@@ -93,7 +93,8 @@ struct CoreOutputTail {
     enum Relation: Equatable {
         /// One stream has brought output that the other has not.
         case apart
-        /// The same output, but it may repeat, or there is none: only once both are quiet.
+        /// The same output, but it may repeat, or there is none: only once both are quiet. Until then one can be ahead by whole
+        /// repeats, and a query in them would be answered twice, or by nobody.
         case whenQuiet
         /// The second stream has brought nothing after its picture, which may or may not hold what the first one brought.
         case unknown
@@ -135,7 +136,20 @@ struct CoreOutputTail {
         let end = second.bytes.suffix(count)
         guard shown.bytes.suffix(count) == end else { return .apart }
         let isAlone = [shown, second].allSatisfy { $0.bytes.range(of: end)?.upperBound == $0.bytes.endIndex }
-        return count >= telling && isAlone ? .same : .whenQuiet
+        return count >= telling && isAlone && overlap(of: end) < min(telling, count / 2) ? .same : .whenQuiet
+    }
+
+    /// How many bytes `data` ends with that it also starts with: in output that repeats, all but one repeat.
+    private static func overlap(of data: Data) -> Int {
+        let bytes = [UInt8](data)
+        guard bytes.count > 1 else { return 0 }
+        var borders = [Int](repeating: 0, count: bytes.count), length = 0
+        for index in 1..<bytes.count {
+            while length > 0, bytes[index] != bytes[length] { length = borders[length - 1] }
+            if bytes[index] == bytes[length] { length += 1 }
+            borders[index] = length
+        }
+        return length
     }
 }
 

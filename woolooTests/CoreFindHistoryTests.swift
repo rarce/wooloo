@@ -314,6 +314,27 @@ final class CoreFindHistoryTests: XCTestCase {
         await h.stop()
     }
 
+    /// #561, pacing: while nobody sees the second stream, most of what it brings is not credited, so that Core never has much of
+    /// it to send. Once it is the pane's it is owed nothing.
+    func testTheSecondStreamIsCreditedWhenItIsShown() async throws {
+        let h = Harness(deepFinished: false)
+        try await h.ready()
+        let server = h.server, total = 300 * 1024
+        func credited(_ channel: UInt32) -> Int { h.core.lock.withLock { server.credits[channel] ?? 0 } }
+        h.presentation.widenHistory(in: "t1")
+        try await h.eventually("it is there") { h.presentation.wideningPanes == ["t1"] }
+        let second = h.channels[1], painted = Self.paint(lines: 3000, finished: false).count
+        h.prints(String(repeating: "\u{1b}[0m", count: (total - painted) / 4), to: [second])
+        let sent = painted + (total - painted) / 4 * 4
+        try await h.eventually("all but what is held back") { credited(second) == sent - CoreConnection.heldBack }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(credited(second), sent - CoreConnection.heldBack)
+        h.prints("\u{1b}[?9001l", to: [second])
+        try await h.eventually("the switch") { (h.lines ?? 0) > 2000 }
+        try await h.eventually("the rest") { credited(second) == sent + 8 }
+        await h.stop()
+    }
+
     /// After a switch a key's echo is paced as for any shown stream: it consumes the wait for it.
     func testAfterASwitchAKeysEchoIsPacedAsForAnyShownStream() async throws {
         let h = Harness()
