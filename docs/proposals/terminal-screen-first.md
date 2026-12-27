@@ -1,6 +1,6 @@
 # A terminal's screen first, its history beside it
 
-Status: accepted, 2026-12-26, for #561 (part 3 of #559). **Phases 1 to 3 are implemented; phase 4 is not.** "Today" is wooloo before phase 1. Code references are to `32d2c95a`; the core is herdr-core 0.1.23.
+Status: accepted, 2026-12-26, for #561 (part 3 of #559). **All four phases are implemented.** "Today" is wooloo before phase 1. Code references are to `32d2c95a`; the core is herdr-core 0.1.23.
 
 **Measured** marks what a run showed. **Read** marks what the code says. Everything else is reasoning.
 
@@ -262,6 +262,14 @@ What the implementation adds to the design, or does otherwise:
 **4. Panes that don't wait for each other**
 - `arrange` sends the attaches of a tab together and installs each as its reply comes. This gives 228 ms instead of 496 for four panes at 250 KB/s, and helps without a history too. It touches the order of installs, so it goes last and alone.
 
+What the implementation adds:
+- **The loop waits for no attach.** `CoreConnection.begin` sends the call and `take` has its reply later. Each pane has at most one on its way, also when the window comes back or a late picture is asked for again, and is checked when it arrives as before: a stream for another size, tab or focus is closed.
+- **Panes that come together show together.** The first pane of a tab waits up to 25 ms for the others. On a slow line the tab then shows with the places of the others empty, each filled as its picture comes.
+- **The question how far core's events are,** which text that waits for a pane needs, holds up no pane either.
+- **What waits for core in the loop comes after the panes:** a watcher for the images of the tab that was left starts once no attach is on its way.
+- **A refused pane is asked for again after 0.25 s,** the pace it had before, since its answer now wakes the loop at once.
+- **A late picture that comes while it is asked for again is kept,** and the second stream is closed.
+
 **Size:** about 500 lines of code and 700 of tests, most of both in phase 1 (an estimate). **Risk:** medium. A swap happens today only after a ⌘F on a local core, and would happen after every attach over SSH. Phase 1 is where a mistake would show, as a view that jumps or a wrong copy. Phases 2 and 3 can be reverted alone.
 
 ## Acceptance
@@ -271,7 +279,7 @@ With the line of 50 ms each way and 250 KB/s, and the terminals above:
 Checked on 2026-12-26 with wooloo's own code: `CoreTerminalPresentation` and `CoreConnection` in a test (Debug build) against a private core 0.1.23, with a transport that simulates the line. Times end when the surface with the picture is composed; drawing is not in them. A checked box was measured so, or is held by a test where that is said.
 
 - [x] First picture within 300 ms at 120×40 and 450 ms at 200×60, in 5 of 5 rounds. No pane is left without a way to its history. **Measured:** 124–129 ms (git log, 120×40), 216–231 ms (coloured, 120×40), 131–138 ms (git log, 200×60), 371–377 ms (coloured, 200×60).
-- [x] Four panes: the last picture within 600 ms after phase 3, and 300 ms after phase 4. **Measured:** 476–510 ms in five rounds. Phase 4 is open.
+- [x] Four panes: the last picture within 600 ms after phase 3, and 300 ms after phase 4. **Measured:** 476–510 ms in five rounds after phase 3. For phase 4 on 2026-12-27, medians in a Release build before and after, from the change of tab: 482 and 246 ms at 250 KB/s (five rounds, at most 252), 457 and 154 ms at 1 MB/s, 454 and 136 ms without a limit, 82 and 42 ms at 5 ms each way. The first of the four shows at 176 ms at 250 KB/s, and with the last on the faster lines.
 - [x] A key typed every 100 ms while a coloured history loads: median echo under 250 ms. No echo later than the first window takes (256 KiB at the line's speed) plus 150 ms. **Measured:** median 226 ms and at most 1,086 ms at 120×40, 221 and 1,085 ms at 200×60 (limits 250 and 1,199); 115 to 131 ms without a history. At 1 MB/s 125 and 292 ms. No key was lost.
 - [x] No history is asked for within 0.5 s of a key, or before every pane of the tab has its picture. **Tests,** and none came while a key was typed every 100 ms.
 - [x] Slow line (measured before the rule changed; see the table below for the new one): after a first history that shows under about 250 KB/s, no other is asked for by itself in that connection, whatever tabs are opened. Scrolling past the top, a new Find and Select All each bring it, with "Loading earlier output…" until it is in. On a faster line every pane gets its history by itself. **Measured:** at 250 KB/s none of three more tabs asked in 4 s; a scroll brought theirs in 0.8 s (git log), 1.3 s (plain) and 4.9 s (coloured, 200×60), with the notice. At 1 MB/s all three came by themselves. Find and Select All are held by tests.
@@ -279,7 +287,7 @@ Checked on 2026-12-26 with wooloo's own code: `CoreTerminalPresentation` and `Co
 - [x] The shown pane draws output within 50 ms while the reply of the second attach is held back. **Measured** with the fake core: 1–5 ms from the output's arrival to the surface, 20 times. A test holds that it draws and that keys go out meanwhile.
 - [x] A history cut by a repaint is never shown. **Test.**
 - [x] A size set by another viewer stays until the person types or focuses here. **Test,** with the fake core.
-- [ ] A local core makes the same attach calls as today when its picture is in time: **measured,** one attach with 2,000 lines for each tab. `scripts/core-terminal-e2e.sh tabs` does not get slower: not run, since it opens a window.
+- [ ] A local core makes the same attach calls as today when its picture is in time: **measured,** one attach with 2,000 lines for each tab. Four panes on a local core take the same with phase 4: 122 and 121 ms until the last (30 rounds, Release). `scripts/core-terminal-e2e.sh tabs` does not get slower: not run, since it opens a window.
 
 What only a real line or a person can say: SSH's own buffers, which can be larger than the 256 KiB assumed here; losses; a line whose speed changes; and whether the notice and the late history feel right.
 

@@ -119,6 +119,13 @@ The history SHALL be asked for without anybody asking only when every pane shown
 A view scrolled up for the history SHALL NOT keep it out: where its text has no place in the second stream, the switch is made after 2 s with the view as far from the end as it was, unless an older match of a find is selected: that keeps its own place, as above. Selected text SHALL, except what Select All selected, which SHALL take in the older lines when they come.
 While the second stream is not shown, 192 KiB of its credit SHALL be held back, so that after the first 256 KiB Core never has more than 64 KiB of it to send; they are paid when it takes the pane's place.
 A history that is refused or cut SHALL be asked for again after 5 s, and one that Core painted anew or whose text had no place after 0.5 s: three times for an attachment, and once more each time someone asks. A resize SHALL drop it, and it is asked for again when the size has been still for 0.5 s. Nothing SHALL be asked for on the alternate screen, until the program leaves it. Typing and closing the bar SHALL NOT drop it.
+The attaches of a tab's panes SHALL be sent together, one at a time for each pane, and each stream SHALL be shown and typed into when its own answer is there, whatever the others wait for. The first pane of a tab SHALL wait at most 25 ms for the others to be drawn with it. A pane that Core refuses SHALL be asked for again no sooner than 0.25 s later, and keeps no other waiting.
+#### Scenario: Four panes on a slow line
+- **WHEN** a tab with four panes is shown over a line of 250 KB/s
+- **THEN** each pane shows and takes typing as its own screen comes, and the places of the others are empty until then.
+#### Scenario: A pane changes while it is being attached
+- **WHEN** Core's answer comes for a size, a tab or a focus that the pane no longer has
+- **THEN** that stream is closed, no input goes to it, and the pane is attached again as it is now.
 #### Scenario: A tab over SSH
 - **WHEN** a tab is shown whose core is at the end of an SSH line
 - **THEN** its panes show their screens and take typing without waiting for any history, and then get their histories one by one with nothing moving on screen.
