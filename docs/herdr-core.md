@@ -98,11 +98,11 @@ What this adds depends on Core, not on wooloo. Core keeps up to `history_mb` of 
 
 ### Over SSH the screen comes first
 
-A pane of an SSH core shows its screen and takes typing at once. Its last 2,000 lines come a moment later on a second stream, without anything moving on screen: when every pane of the tab has its screen, nobody has typed for half a second, and little output is coming. They come one pane at a time, the focused one first.
+A pane of an SSH core shows its screen and takes typing at once. The last 2,000 lines before what it shows come a moment later on a second stream, without anything moving on screen: when every pane of the tab has its screen, nobody has typed for half a second, and little output is coming. They come one pane at a time, the focused one first.
 
-Scrolling up past the top, **Select All** and ⌘F bring them right away, and the pane says "Loading earlier output…" until they are in. A copy made before that has the lines that were there. Until they are in, the find bar searches what there is and does not say that it is done.
+Scrolling up past the top, dragging a selection there, **Select All** and ⌘F bring them right away, and the pane says "Loading earlier output…" until they are in. Select All takes them in when they come; a copy made before that has the lines that were there. Until they are in, the find bar searches what there is and does not say that it is done.
 
-**On a slow line** (under about 250 KB/s) a history can hold up what you type for more than a second. The first one of a connection shows how fast the line is; if it is slow, the others come only when you ask for them in one of those three ways. Each time the connection returns or a new window opens, this starts again.
+**On a slow line** (under about 250 KB/s) a history can hold up what you type for more than a second. The first one or two of a connection show how fast the line is, however far the machine; if it is slow, the others come only when you ask for them in one of those ways. Each time the connection returns or a new window opens, this starts again.
 
 If the lines can't be brought, for example because a phone holds the terminal at another size, wooloo tries three times and then waits until you ask again.
 

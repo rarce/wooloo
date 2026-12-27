@@ -114,16 +114,29 @@ The candidate SHALL have its own path: it touches none of the per-pane state of 
 - **THEN** the older lines come as on a local core, without a limit to the time they take in all: the candidate is dropped after 10 s without a byte. The bar does not say that the search is complete until a history that the pane was owed is in.
 
 ### Requirement: The screen comes first, and its history beside it (#561)
-An active attach to a core reached through SSH SHALL ask for the screen alone (`history: 0`), and so does the second attach of a pane on a local core whose first picture was late. Such a pane is owed its history: 2,000 lines, on a second stream, under the rules of a candidate above (the switch that nobody sees, `resumed`, never a history with a hole). A local core whose picture is in time, and a window that only watches, SHALL keep their single attach with 2,000 lines.
-The history SHALL be asked for without anybody asking only when every pane shown has its picture, no key was typed in the window for 0.5 s and the shown panes brought less than 64 KiB in that time; one pane at a time, the focused one first; and never on a line that a history of the same connection showed to be slow, where 256 KiB take more than a second. Scrolling up to the top of what there is, Select All and a new find SHALL ask for it at once on any line. The top of the pane SHALL then say "Loading earlier output…" until it is in or given up.
+An active attach to a core reached through SSH SHALL ask for the screen alone (`history: 0`), and so does the second attach of a pane on a local core whose first picture was late. Such a pane is owed its history: 2,000 lines beyond the rows that it has above its screen when it is asked for, on a second stream, under the rules of a candidate above (the switch that nobody sees, `resumed`, never a history with a hole). A local core whose picture is in time, and a window that only watches, SHALL keep their single attach with 2,000 lines.
+The history SHALL be asked for without anybody asking only when every pane shown has its picture, no key was typed in the window for 0.5 s and the shown panes brought less than 64 KiB in that time; one pane at a time, the focused one first; and never on a line that the histories of the same connection showed to be slow, where 256 KiB take more than a second. One that is all in and only waits to take the pane's place, such as for a full-screen program to end, SHALL NOT hold up the other panes. The round trips of a distant machine and a single pause SHALL NOT count as the line's speed, and a slow line SHALL be known by its second history at the latest. Scrolling up to the top of what there is, dragging a selection above it, Select All and a new find SHALL ask for it at once on any line. The top of the pane SHALL then say "Loading earlier output…" until it is in or given up, whether or not the terminal prints anything after that.
+A view scrolled up for the history SHALL NOT keep it out: where its text has no place in the second stream, the switch is made after 2 s with the view as far from the end as it was. Selected text SHALL, except what Select All selected, which SHALL take in the older lines when they come.
 While the second stream is not shown, 192 KiB of its credit SHALL be held back, so that after the first 256 KiB Core never has more than 64 KiB of it to send; they are paid when it takes the pane's place.
 A history that is refused or cut SHALL be asked for again after 5 s, and one that Core painted anew or whose text had no place after 0.5 s: three times for an attachment, and once more each time someone asks. A resize SHALL drop it, and it is asked for again when the size has been still for 0.5 s. Nothing SHALL be asked for on the alternate screen, until the program leaves it. Typing and closing the bar SHALL NOT drop it.
 #### Scenario: A tab over SSH
 - **WHEN** a tab is shown whose core is at the end of an SSH line
 - **THEN** its panes show their screens and take typing without waiting for any history, and then get their histories one by one with nothing moving on screen.
 #### Scenario: A slow line
-- **WHEN** the first history of a connection came at less than 256 KiB a second
+- **WHEN** the first history of a connection came at less than 256 KiB a second, or the first two where one was too short to tell
 - **THEN** no other is asked for in that connection until someone scrolls past the top, selects everything or opens the bar on the pane, and that pane says that it is loading.
+#### Scenario: A fast line to a distant machine
+- **WHEN** the machine is 20 to 300 ms away on a line of 350 KB/s or more
+- **THEN** every pane gets its history by itself.
+#### Scenario: A pane that has printed much
+- **WHEN** a pane printed 2,500 lines before its history could be asked for
+- **THEN** it gets the 2,000 lines before them.
+#### Scenario: A narrower pane
+- **WHEN** someone makes a pane with long lines narrower and scrolls to its top before its history is in
+- **THEN** the history is shown at the first try, with the view as far from the end as it was.
+#### Scenario: Select All before the history is in
+- **WHEN** someone selects everything, and copies once the older lines are in
+- **THEN** the copy has them too.
 #### Scenario: Typing while it loads
 - **WHEN** someone types while a history is on its way
 - **THEN** it is not dropped, and each echo waits behind its first 256 KiB at most, and later behind 64 KiB.
