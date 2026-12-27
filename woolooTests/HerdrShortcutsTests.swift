@@ -301,6 +301,8 @@ final class HerdrShortcutsTests: XCTestCase {
                 continue
             }
         }
+        // Nothing applies here, as with Settings open, so no item declares ⌘F (#573).
+        XCTAssertEqual(record(key("f", .command), menu: menu), .refused("⌘F is “Find…” in wooloo’s menu."))
     }
 
     @MainActor

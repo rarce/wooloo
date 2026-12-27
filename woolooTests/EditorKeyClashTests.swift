@@ -164,7 +164,10 @@ final class EditorKeyClashTests: XCTestCase {
 
 /// ⌘F in the menu bar the app really builds (#573). Editor Find, Find in Review and Find in Terminal never apply together,
 /// but that does not let them share a key: of two menu items that declare one, SwiftUI takes it from one as it refreshes
-/// them, enabled or not. So one item declares ⌘F at a time.
+/// them, enabled or not. So one item declares ⌘F at a time, and none does while there is nothing to find in.
+///
+/// SwiftUI changes a menu only when AppKit asks its delegate, which AppKit does as the menu opens and as a command key is
+/// pressed. These tests press the keys without asking first, as a person who has not opened a menu does.
 @MainActor
 final class FindMenuKeyTests: XCTestCase {
     private var performed: [String] = []
@@ -175,44 +178,117 @@ final class FindMenuKeyTests: XCTestCase {
         refresh()
     }
 
-    func testCommandFIsTheKeyOfTheFindThatApplies() async throws {
-        func editor(_ availability: inout WoolooCommandAvailability) {
-            availability.hasFileDocument = true
-            availability.editorActions = Set(EditorCommand.allCases.map(\.rawValue))
-        }
-        func review(_ availability: inout WoolooCommandAvailability) { availability.reviewActions = [ReviewCommand.find.rawValue] }
-        func terminal(_ availability: inout WoolooCommandAvailability) { availability.findsInTerminal = true }
-        let states: [(String, (inout WoolooCommandAvailability) -> Void, String, String?)] = [
-            ("a terminal at launch", terminal, "Find in Terminal…", "find_in_terminal"),
-            ("a file", editor, "Find…", EditorCommand.find.rawValue),
-            ("a terminal after a file", terminal, "Find in Terminal…", "find_in_terminal"),
-            ("a review", review, "Find in Review…", ReviewCommand.find.rawValue),
-            ("a terminal after a review", terminal, "Find in Terminal…", "find_in_terminal"),
-            ("a file after a terminal", editor, "Find…", EditorCommand.find.rawValue),
-            ("a review after a file", review, "Find in Review…", ReviewCommand.find.rawValue),
-            ("a file after a review", editor, "Find…", EditorCommand.find.rawValue),
-            // A terminal wooloo cannot search, say: the key stays on the disabled Find… and the menu does not take it.
-            ("nothing to find in", { _ in }, "Find…", nil),
-            ("a terminal again", terminal, "Find in Terminal…", "find_in_terminal")
-        ]
-        for (name, make, title, action) in states {
+    private typealias State = (name: String, make: ((inout WoolooCommandAvailability) -> Void)?, find: String?, action: String?)
+
+    private let states: [State] = [
+        // At launch, or with a window in front that is not wooloo's main one.
+        ("no window", nil, nil, nil),
+        // A terminal wooloo cannot search, say.
+        ("nothing to find in", { $0.hasSpace = true }, nil, nil),
+        ("a terminal", { FindMenuKeyTests.terminal(&$0) }, "Find in Terminal…", "find_in_terminal"),
+        ("a sheet over a terminal", { FindMenuKeyTests.terminal(&$0); $0.hasSheet = true }, nil, nil),
+        ("a file", { FindMenuKeyTests.file(&$0) }, "Find…", EditorCommand.find.rawValue),
+        ("a review", { $0.hasSpace = true; $0.reviewActions = Set(ReviewCommand.allCases.map(\.rawValue)) },
+         "Find in Review…", ReviewCommand.find.rawValue)
+    ]
+
+    private static func terminal(_ availability: inout WoolooCommandAvailability) {
+        availability.findsInTerminal = true
+        availability.hasSpace = true
+        availability.hasPane = true
+        availability.tabCount = 1
+    }
+
+    private static func file(_ availability: inout WoolooCommandAvailability) {
+        availability.hasSpace = true
+        availability.hasFileDocument = true
+        availability.hasFocusedDocument = true
+        availability.canSaveDocument = true
+        availability.editorActions = Set(EditorCommand.allCases.map(\.rawValue))
+    }
+
+    private func show(_ make: ((inout WoolooCommandAvailability) -> Void)?, wait: UInt64 = 100) async throws {
+        TestHostCommands.shared.context = make.map { make in
             var availability = WoolooCommandAvailability(isConnected: true)
             make(&availability)
-            performed = []
-            TestHostCommands.shared.context = WoolooCommandContext(
-                availability: availability, showsSidebar: true, showsFilesSidebar: true,
-                perform: { [weak self] in self?.performed.append($0) })
-            try await Task.sleep(nanoseconds: 300_000_000)
-            refresh()
+            return WoolooCommandContext(availability: availability, showsSidebar: true, showsFilesSidebar: true,
+                                        perform: { [weak self] in self?.performed.append($0) })
+        }
+        try await Task.sleep(nanoseconds: wait * 1_000_000)
+    }
 
-            XCTAssertEqual(try pressCommandF(), action != nil, name)
-            XCTAssertEqual(performed, action.map { [$0] } ?? [], name)
-            let holders = items(in: try XCTUnwrap(NSApp.mainMenu)).filter {
-                $0.keyEquivalent == "f" && $0.keyEquivalentModifierMask == .command
+    /// What one press of the key does in `now`, with a menu bar that is up to date with `before`. A busy machine takes longer
+    /// to tell the menu bar: then all of it is done again, and never only the press, which could work the second time.
+    private func pressed(_ key: Int, in now: ((inout WoolooCommandAvailability) -> Void)?, after before: ((inout WoolooCommandAvailability) -> Void)?,
+                         expecting expected: [String]) async throws -> [String] {
+        for wait: UInt64 in [20, 300, 1000] {
+            try await show(before, wait: wait)
+            refresh()
+            try await show(now, wait: wait)
+            performed = []
+            _ = try press(key)
+            if performed == expected { break }
+        }
+        return performed
+    }
+
+    /// Every change of what ⌘F applies to, from a menu bar that is up to date with the state before it. ⌘F worked only once
+    /// the Edit menu had been opened when nothing applied before: AppKit went on refusing the key for the disabled item that
+    /// had it, though another had it by then.
+    func testCommandFIsTheKeyOfTheFindThatApplies() async throws {
+        let menu = try XCTUnwrap(NSApp.mainMenu)
+        for before in states {
+            for now in states where now.name != before.name {
+                let name = "\(now.name) after \(before.name)", expected = now.action.map { [$0] } ?? []
+                let first = try await pressed(kVK_ANSI_F, in: now.make, after: before.make, expecting: expected)
+                XCTAssertEqual(first, expected, name)
+                performed = []
+                XCTAssertEqual(try press(kVK_ANSI_F), now.action != nil, "\(name), again")
+                XCTAssertEqual(performed, expected, "\(name), again")
+                let holders = items(in: menu).filter { $0.keyEquivalent == "f" && $0.keyEquivalentModifierMask == .command }
+                XCTAssertEqual(holders.map(\.title), now.find.map { [$0] } ?? [], name)
+                for findable in ["Find…", "Find in Review…", "Find in Terminal…"] {
+                    XCTAssertTrue(items(in: menu).contains { $0.title == findable }, "\(name): \(findable)")
+                }
             }
-            XCTAssertEqual(holders.map(\.title), [title], name)
-            for findable in ["Find…", "Find in Review…", "Find in Terminal…"] {
-                XCTAssertTrue(items(in: try XCTUnwrap(NSApp.mainMenu)).contains { $0.title == findable }, "\(name): \(findable)")
+        }
+    }
+
+    /// The same without the menu bar ever being asked in between: one state follows another.
+    func testCommandFFollowsTheKeyboardWithNoMenuOpened() async throws {
+        try await show(nil)
+        refresh()
+        for index in [2, 4, 2, 5, 2, 3, 2, 1, 5, 4, 5, 0, 2] {
+            let now = states[index]
+            try await show(now.make)
+            performed = []
+            _ = try press(kVK_ANSI_F)
+            XCTAssertEqual(performed, now.action.map { [$0] } ?? [], now.name)
+        }
+    }
+
+    /// The keys whose item stays the same while it comes to apply or stops: ⌘S, ⌘W and ⌘G.
+    func testTheOtherKeysOfWhatIsOpenFollowIt() async throws {
+        func untitled(_ availability: inout WoolooCommandAvailability) {
+            Self.file(&availability)
+            availability.hasUntitledDocument = true
+            availability.titles["editor_save"] = "Save…"
+        }
+        let save = EditorCommand.save.rawValue, next = EditorCommand.findNext.rawValue, close = "close_current_tab"
+        let open: [(name: String, make: ((inout WoolooCommandAvailability) -> Void)?, actions: [String])] = [
+            ("no window", nil, []),
+            ("a terminal", { FindMenuKeyTests.terminal(&$0) }, [close]),
+            ("a file", { FindMenuKeyTests.file(&$0) }, [save, next, close]),
+            ("an untitled file", untitled, [save, next, close]),
+            ("a sheet over a file", { FindMenuKeyTests.file(&$0); $0.hasSheet = true }, [])
+        ]
+        for before in open {
+            for now in open where now.name != before.name {
+                for (action, key) in [(save, kVK_ANSI_S), (next, kVK_ANSI_G), (close, kVK_ANSI_W)] {
+                    let expected = now.actions.contains(action) ? [action] : []
+                    let performed = try await pressed(key, in: now.make, after: before.make, expecting: expected)
+                    XCTAssertEqual(performed, expected, "\(action) for \(now.name) after \(before.name)")
+                }
             }
         }
     }
@@ -249,8 +325,8 @@ final class FindMenuKeyTests: XCTestCase {
         XCTAssertEqual(covered, ["Save…": false, "Save As…": false])
     }
 
-    private func pressCommandF() throws -> Bool {
-        let key = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(kVK_ANSI_F), keyDown: true))
+    private func press(_ code: Int) throws -> Bool {
+        let key = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: true))
         key.flags = .maskCommand
         return try XCTUnwrap(NSApp.mainMenu).performKeyEquivalent(with: try XCTUnwrap(NSEvent(cgEvent: key)))
     }
