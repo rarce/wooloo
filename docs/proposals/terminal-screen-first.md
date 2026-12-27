@@ -137,7 +137,24 @@ Rejected:
 
 **The row rule.** With both emulators at the same output, a row `n` rows above the end is `n` rows above the end of the other. Rows above the blank one are one further up.
 
-**When they are at the same output:** the picture is complete, both inboxes are fed, and the text of the screen rows and the cursor are equal in both. Text that repeats can match too early. The rows then show the same text, so nobody can tell. If it doesn't happen within 2 s, swap anyway when the view is at the bottom with no selection and no search. Otherwise go on waiting, since the shown pane works.
+**When they are at the same output:** their bytes say so. What the second stream brings after its picture is, byte for byte, the end of what the first one brings. So each keeps the end of its output since the second attach was asked for:
+
+- The second stream's output is the end of the first one's, over at least 32 bytes that occur nowhere else in what is kept: they are at the same output, and the swap can be made while output goes on.
+- It is the end, but short or repeated, or there is none on either: only once both have been quiet for twice the time core took to answer the attach (0.1 to 1 s).
+- The second has brought nothing after its picture, and the first has: that output may be in the picture or still on its way. The same wait, and the screens and cursors must be equal. If a query was answered meanwhile, the wait is 1 s, since a second answer would reach the program as typed text.
+- Anything else: one is ahead, so wait.
+
+The screens alone don't say it. Output that repeats looks the same ten lines further on, a query is not seen at all, and after a resize the same output can look different.
+
+**Which rows may move:** only those whose text is at its place in the other emulator. The rows in view, the selected rows and the row of the selected match are compared at the swap. After a resize they can differ, because core sends a wrapped line as separate rows and those wrap anew here. They also differ above a place where core once dropped the backlog of the shown stream.
+
+| At the same output | What happens |
+|---|---|
+| Everything is at its place | Swap at once |
+| Only the selected match is not, or the streams are not level | After 2 s, swap and start the search again |
+| Selected text or a view scrolled by hand is not | Keep the pane as it is. After 10 s, give the history up; a new ⌘F asks again |
+
+A selection never moves to other text. If the window selected something at the last moment and it is not at its place, the selection goes.
 
 ## 3. What it costs on a slow line
 
@@ -153,7 +170,7 @@ Rejected:
 | Case | Rule |
 |---|---|
 | The second stream is cut, or core refuses it | The shown pane stays. Try again after 5 s, three times at most for each attachment, or when the person asks |
-| Output faster than the line | A second start of a picture (`CAN`, `CSI ! p`) before the end of the first drops the stream. Try again at the next quiet moment. The shown pane has the hole that it has today |
+| Output faster than the line | A second start of a picture (`CAN`, `CSI ! p`) drops the stream, at any time until the swap. Try again at the next quiet moment. The shown pane has the hole that it has today |
 | The pane changes size | Drop it, and start again when the size has been still for 0.5 s |
 | Alternate screen | Don't start there, since nobody can scroll. Start when the program leaves it. If the program enters it meanwhile, keep the stream and judge it afterwards. Today it is dropped as "not more" (read: only the screen's rows count there) |
 | Several panes | All pictures first, then one history at a time |
@@ -181,12 +198,14 @@ Each phase is a pull request that is useful without the next.
 What the implementation adds to the design:
 - **The blank row is marked when it is drawn,** in each emulator, with a libghostty reference that follows it. Both attachments can have one, since the first also comes with a history. A copy across it leaves it out: the program never printed it, and otherwise the same selection would copy another text after the swap.
 - **A search without a selected match starts again** in the new attachment, as today, and selects its newest match. There is no place to keep.
-- **The window tells the presentation which pane has text selected.** The wait of the 2 s rule needs it.
-- **A scrolled view also compares its own rows** before the swap, not only the screen's.
+- **The window tells the presentation which rows are selected,** so that their text can be compared.
+- **A stream is known by the generation its reply brought,** not by its number: core may give the number to another stream before the caller looks.
 
 One limit remains, and it is Core's: it writes the history row by row, so **a line that had wrapped is several lines in the new attachment**. The rows and the view are the same, but a copy of such a line now has line breaks in it, as it already has after any attach. A selected match that goes over the end of a row is not found again, and the search selects another.
 
-The rule and the mapping were also checked with the streams captured from core 0.1.23 (quiet, 20 KB/s of output, a 250 KB/s line, wrapped lines; four runs of each, with the two streams cut and mixed at random): the same view in all, and the same copied text except for those line breaks.
+The rule and the mapping were also checked with streams captured from core 0.1.23: with output cut and mixed at random, and after resizes to more rows, fewer rows and other widths. Three of them are test fixtures (`woolooTests/Fixtures/CoreHistory`).
+
+What is left: with output that repeats without a pause, the streams never count as level, and the swap is made after 2 s if nothing is lost by it. A query in just those moments can then be answered twice or not at all.
 
 **2. Pacing**
 - `CoreConnection.swift`: hold back a channel's credit, and pay it when the channel is shown.
