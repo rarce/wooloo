@@ -19,8 +19,8 @@ TARGET = "woolooTests"
 # Compared locally only, since their rendering depends on the macOS version and fonts.
 SNAPSHOTS = ("ViewSnapshotTests", "TerminalRenderingTests/testSnapshotsMatch")
 RESULT = re.compile(r"Test [Cc]ase '(\w+)\.(\w+)\(\)' (?:passed|failed)(?: on '[^']*')? \(([\d.]+) seconds\)")
-CLASS = re.compile(r"\b(?:class|extension)\s+(\w+)")
-METHOD = re.compile(r"\bfunc\s+(test\w*)\s*\(")
+# A class or extension at the start of its line, not one inside another; or a test, which is of the one before it.
+DECLARATION = re.compile(r"^(?:@?\w+(?:\(\w+\))?\s+)*?(?:class|extension)\s+(\w+)|\bfunc\s+(test\w*)\s*\(", re.M)
 
 
 def parse(text):
@@ -54,13 +54,21 @@ def arguments(job, strict, slow):
     return skip + [f"-skip-testing:{TARGET}/{name}" for name in strict]
 
 
-def missing(strict, slow, sources):
-    """Listed names that no test source declares any more."""
+def declared(sources):
+    """The tests that each class of the sources declares."""
     methods = defaultdict(set)
     for text in sources:
-        found = set(METHOD.findall(text))
-        for name in CLASS.findall(text):
-            methods[name] |= found
+        owner = None
+        for name, method in DECLARATION.findall(text):
+            if name:
+                owner = name
+            methods[owner] |= {method} - {""}
+    return methods
+
+
+def missing(strict, slow, sources):
+    """Listed names that no test source declares any more."""
+    methods = declared(sources)
     return [name for name in strict if name not in methods] + [
         name for name in slow if name.split("/")[1] not in methods.get(name.split("/")[0], ())]
 
@@ -72,6 +80,18 @@ def times(logs):
         for name, method, seconds in RESULT.findall(text):
             seen[f"{name}/{method}"].append(float(seconds))
     return {name: sum(values) / len(values) for name, values in seen.items()}
+
+
+def current(mean, sources):
+    """The times under the names of now: a test that moved to another class keeps its time, and one that is gone has none."""
+    methods = declared(sources)
+    found = {}
+    for name, seconds in mean.items():
+        owner, method = name.split("/")
+        now = [owner] if method in methods.get(owner, ()) else [other for other in methods if method in methods[other]]
+        if len(now) == 1:
+            found[f"{now[0]}/{method}"] = seconds
+    return found
 
 
 def choose(mean, cut, share):
@@ -129,7 +149,7 @@ def main(argv=None):
     update = commands.add_parser("update", help="rewrite the list from the logs of full runs")
     update.add_argument("logs", type=Path, nargs="+")
     update.add_argument("--cut", type=float, required=True, help="seconds from which a test is slow")
-    update.add_argument("--share", type=float, default=0.15, help="part of the time given to the strict job")
+    update.add_argument("--share", type=float, default=0.5, help="part of the time given to the strict job, whose build takes about as long")
     args = parser.parse_args(argv)
     try:
         if args.command == "arguments":
@@ -142,7 +162,8 @@ def main(argv=None):
                 # One annotation each on the run's page; GitHub ends one at a newline.
                 print("::error::" + line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
             return 0
-        mean = times(path.read_text(encoding="utf-8", errors="replace") for path in args.logs)
+        mean = current(times(path.read_text(encoding="utf-8", errors="replace") for path in args.logs),
+                       [path.read_text(encoding="utf-8") for path in (ROOT / TARGET).glob("**/*.swift")])
         if not mean:
             raise ValueError("the logs have no test results")
         strict, slow = choose(mean, args.cut, args.share)

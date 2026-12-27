@@ -276,6 +276,19 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     var onWidth: (Double) -> Void = { _ in }
     private var lastReportedWidth: CGFloat = -1
     private(set) var selection = DiffSelection()
+    /// The row under the pointer, whose change shows its actions (#583).
+    private(set) var hoveredRow: Int?
+    /// Where the pointer is in the window, wherever it is on the screen; tests put it somewhere.
+    var pointerInWindow: (NSWindow) -> CGPoint = { $0.mouseLocationOutsideOfEventStream }
+    /// Whether the window is the one under the pointer, and not another over it.
+    var pointerIsOver: (NSWindow) -> Bool = {
+        $0.isVisible && NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == $0.windowNumber
+    }
+    /// The hunks and files with a selected line, whose actions show too.
+    private var selectedHunks: Set<DiffHunkID> = []
+    private var selectedFiles: Set<DiffFileKey> = []
+    /// The names of the files shown, which no two headers may make read alike.
+    private var fileNames: Set<String> = []
     private var selectedSet: Set<DiffLineID> = []
     private var lastWidth: CGFloat = 0
     private var lastVisibleFiles: Set<DiffFileKey> = []
@@ -335,6 +348,10 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     /// at the top, and the selection follows its lines into the new diff.
     func apply(_ content: DiffTableContent) {
         let previous = self.content
+        let names = Set(content.diff.files.map { ($0.path as NSString).lastPathComponent })
+        // The same set is kept, so the headers see at once that it did not change.
+        if names != fileNames { fileNames = names }
+        hoveredRow = nil
         if previous == nil || previous?.typography != content.typography {
             fonts = DiffFonts(content.typography.codeFont)
         }
@@ -350,6 +367,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             selectionBookkeeping()
             reloadVisibleRows()
             reportVisibleFiles()
+            hoverUnderPointer()
             boundController?.onContentChanged()
             return
         }
@@ -519,6 +537,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         for (offset, value) in zip(range, fresh) { heightList[offset] = value }
         notifyHeightsChanged()
         restoreAnchor()
+        hoverUnderPointer()
         guard metrics.wraps else {
             // Unwrapped rows are one line each: nothing is left to compute, and a pass started while wrapping
             // is stale.
@@ -548,6 +567,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         notifyHeightsChanged()
         restoreAnchor()
         finishAnchor()
+        hoverUnderPointer()
     }
 
     /// The rows in the viewport and a viewport's worth above and below.
@@ -638,6 +658,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         reflectScrolledClipView(contentView)
         isRestoring = false
         lastClipOrigin = contentView.bounds.origin
+        hoverUnderPointer()
     }
 
     /// The user scrolled: if a pass is pending, later applies keep this place, not the one before.
@@ -654,6 +675,8 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         let origin = contentView.bounds.origin
         defer { lastClipOrigin = origin }
         if !isChangingHeights, origin != lastClipOrigin { userDidScroll() }
+        // Another row is under the pointer now.
+        if origin != lastClipOrigin { hoverUnderPointer() }
         if origin.x != lastClipOrigin.x || contentView.bounds.width != lastClipWidth {
             lastClipWidth = contentView.bounds.width
             let split = content?.mode == .split && content?.wraps == false
@@ -788,14 +811,59 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
 
     private func selectionBookkeeping() {
         selectedSet = Set(selection.selectedLines(in: lineIndex))
+        selectedHunks = Set(selectedSet.compactMap(\.hunk))
+        selectedFiles = Set(selectedSet.map(\.file))
+        refreshActiveHeaders()
+    }
+
+    // MARK: The active change
+
+    /// The pointer is over `row`, or over none.
+    func hover(row: Int?) {
+        let row = row.flatMap { items.indices.contains($0) ? $0 : nil }
+        guard row != hoveredRow else { return }
+        hoveredRow = row
+        refreshActiveHeaders()
+    }
+
+    /// Asks the pointer where it is, as after a scroll or a change of heights moved the rows under it.
+    private func hoverUnderPointer() {
+        guard let window = table.window else { return }
+        let point = table.convert(pointerInWindow(window), from: nil)
+        // The window server is asked only for a pointer that is on the rows: this runs at each step of a scroll.
+        guard table.visibleRect.contains(point), pointerIsOver(window) else { return hover(row: nil) }
+        hover(row: table.row(at: point))
+    }
+
+    private func isActive(_ item: DiffRowItem) -> Bool {
+        let hovered = hoveredRow.flatMap { items.indices.contains($0) ? items[$0].id : nil }
+        switch item.id.kind {
+        case .fileHeader: return hovered == item.id || selectedFiles.contains(item.id.file)
+        case .hunkHeader:
+            guard let hunk = item.id.hunk else { return false }
+            return hovered?.hunk == hunk || selectedHunks.contains(hunk)
+        default: return false
+        }
+    }
+
+    private func refreshActiveHeaders() {
+        // The table keeps rows alive off screen too, and may scroll to them next.
+        table.enumerateAvailableRowViews { _, row in
+            guard self.items.indices.contains(row) else { return }
+            switch self.table.view(atColumn: 0, row: row, makeIfNecessary: false) {
+            case let view as DiffFileHeaderView: view.isActive = self.isActive(self.items[row])
+            case let view as DiffHunkHeaderView: view.isActive = self.isActive(self.items[row])
+            default: break
+            }
+        }
     }
 
     private func selectionChanged() {
         boundController?.onSelectionChanged(selectionOrigin)
         selectionBookkeeping()
-        let visible = table.rows(in: contentView.bounds)
-        if visible.length > 0 {
-            for row in visible.location..<min(items.count, visible.location + visible.length) { refreshSelection(ofRow: row) }
+        // Off-screen rows that are alive too: selecting a change scrolls to it after this.
+        table.enumerateAvailableRowViews { _, row in
+            if self.items.indices.contains(row) { self.refreshSelection(ofRow: row) }
         }
         NSAccessibility.post(element: table, notification: .selectedRowsChanged)
         onSelectionChange(selection)
@@ -1182,7 +1250,8 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             }
             view.configure(file: file, path: content.pathOverride ?? file.path, showsStatus: content.showsFileStatus,
                            collapsed: content.collapsedFiles.contains(key), typography: content.typography, palette: palette,
-                           decoration: decoration)
+                           decoration: decoration, names: fileNames)
+            view.isActive = isActive(item)
             let target = DiffTarget.file(key)
             view.configureActions(actionItems(for: target, subject: "file \(file.path)"), font: NSFont.systemFont(ofSize: content.typography.secondary),
                                   palette: palette) { [weak self] action in self?.onAction(action, target) }
@@ -1191,6 +1260,7 @@ final class DiffTableView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
             let view = reuse("hunk") { DiffHunkHeaderView(frame: .zero) }
             var staged = DiffStagedState.none
             if case .hunk(let value)? = item.decoration { staged = value.staged }
+            view.isActive = isActive(item)
             view.configure(title: title, raw: item.id.hunk.flatMap { rawHeader(of: $0) } ?? title, font: fonts.regular, palette: palette, staged: staged)
             if let hunk = item.id.hunk {
                 let target = DiffTarget.hunk(hunk)
@@ -1233,6 +1303,32 @@ final class DiffNSTable: NSTableView {
 
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
+
+    private var pointerArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let pointerArea { removeTrackingArea(pointerArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                                  owner: self)
+        addTrackingArea(area)
+        pointerArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        owner?.hover(row: row(at: convert(event.locationInWindow, from: nil)))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        owner?.hover(row: row(at: convert(event.locationInWindow, from: nil)))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        owner?.hover(row: nil)
+    }
 
     override func becomeFirstResponder() -> Bool {
         let became = super.becomeFirstResponder()

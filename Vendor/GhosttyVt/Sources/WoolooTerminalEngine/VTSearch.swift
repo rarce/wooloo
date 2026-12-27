@@ -186,7 +186,8 @@ struct VTSearchIndex {
                 let limit = max(row, first - Self.blankCells / max(now.cols, 1))
                 while first > limit, isWrapped(first - 1), read(first - 1..<first).goesOnWithText == nil { first -= 1 }
             }
-            return max(row, first - reach)
+            // A query that ends in a space can end in the blanks of the row above those too.
+            return max(row, first - reach - (needle.last == 0x20 ? 1 : 0))
         }
         if generation != now.generation || searched.upperBound < now.firstRow || searched.upperBound > now.activeRow {
             older = []

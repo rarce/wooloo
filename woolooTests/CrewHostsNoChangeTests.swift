@@ -66,8 +66,8 @@ final class CrewHostsNoChangeTests: XCTestCase {
     @discardableResult
     private static func git(_ directory: String, _ arguments: [String]) throws -> String {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["git", "-C", directory] + arguments
+        process.executableURL = URL(fileURLWithPath: WorkspaceGitSandbox.git)
+        process.arguments = ["-C", directory] + arguments
         var environment = ProcessInfo.processInfo.environment
         environment["GIT_CONFIG_GLOBAL"] = "/dev/null"
         environment["GIT_CONFIG_NOSYSTEM"] = "1"
@@ -78,10 +78,8 @@ final class CrewHostsNoChangeTests: XCTestCase {
         process.standardOutput = out
         process.standardError = err
         process.standardInput = FileHandle.nullDevice
-        try process.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
+        let data = try process.runAndWait()
         let problem = err.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             throw CrewBoardReader.Failure("git \(arguments.joined(separator: " ")) failed: \(String(decoding: problem, as: UTF8.self))")
         }

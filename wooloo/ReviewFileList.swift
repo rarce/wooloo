@@ -29,6 +29,7 @@ struct ReviewFileList: View {
             ForEach(session.listedFiles) { file in
                 row(file)
                     .background(ReviewListUndoProbe(manager: session.undoManager, isFocused: undoIsFocused))
+                    .listRowSelection(selection == file.path, theme)
                     .tag(file.path)
                     .id(file.path)
                     .contextMenu {
@@ -67,14 +68,7 @@ struct ReviewFileList: View {
             .accessibilityLabel(viewed ? "Viewed" : "Not viewed")
             Text(Self.statusLetter(file)).font(.system(size: typography.caption, design: .monospaced))
                 .foregroundStyle(theme.subtext).frame(width: 12)
-            Text((file.path as NSString).lastPathComponent).lineLimit(1).strikethrough(struck)
-            Text((file.path as NSString).deletingLastPathComponent).lineLimit(1).truncationMode(.head)
-                .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
-            Spacer(minLength: 4)
-            if let counts = file.counts {
-                Text("+\(counts.additions)").foregroundStyle(theme.diffAdded)
-                Text("−\(counts.deletions)").foregroundStyle(theme.diffRemoved)
-            }
+            fittingLabel(file, struck: struck)
         }
         .font(.system(size: typography.body))
         .opacity(struck ? 0.55 : 1)
@@ -89,6 +83,37 @@ struct ReviewFileList: View {
         .accessibilityActions {
             if file.viewedKey(root: session.root) != nil {
                 Button(ReviewFileRowLabel.viewedActionName(viewed: viewed)) { session.toggleViewed(file.path) }
+            }
+        }
+    }
+
+    /// The name with its folder and counts. The name comes first (#583): the folder gives way to its last part and then to
+    /// nothing, and the counts go where they would leave the name a stub of a few letters.
+    private func fittingLabel(_ file: ReviewFileEntry, struck: Bool) -> some View {
+        let folder = (file.path as NSString).deletingLastPathComponent
+        return ViewThatFits(in: .horizontal) {
+            label(file, struck: struck, folder: folder)
+            if folder.contains("/") { label(file, struck: struck, folder: "…/" + (folder as NSString).lastPathComponent) }
+            label(file, struck: struck)
+            label(file, struck: struck, nameWidth: typography.body * 8)
+            label(file, struck: struck, nameWidth: 0, showsCounts: false)
+        }
+    }
+
+    /// `nameWidth` is the least the name takes; nil for the whole of it.
+    private func label(_ file: ReviewFileEntry, struck: Bool, folder: String = "", nameWidth: CGFloat? = nil,
+                       showsCounts: Bool = true) -> some View {
+        HStack(spacing: 6) {
+            Text((file.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle).strikethrough(struck)
+                .foregroundStyle(theme.text)
+                .frame(idealWidth: nameWidth, maxWidth: nameWidth == nil ? nil : .infinity, alignment: .leading)
+            if !folder.isEmpty {
+                Text(folder).lineLimit(1).font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
+            }
+            if nameWidth == nil { Spacer(minLength: 0) }
+            if showsCounts, let counts = file.counts {
+                Text("+\(counts.additions)").foregroundStyle(theme.addedText).fixedSize()
+                Text("−\(counts.deletions)").foregroundStyle(theme.removedText).fixedSize()
             }
         }
     }
@@ -110,6 +135,23 @@ enum ReviewFileListLayout {
     static let maximumWidth = 520.0
 
     static func clamped(_ width: Double) -> Double { min(max(width, minimumWidth), maximumWidth) }
+
+    /// The diff is left at least this much while the list can still give way (#583).
+    static let diffWidth = 320.0
+
+    /// The width the list takes of `available`: the chosen one, less where the diff beside it would be too narrow to
+    /// name its files.
+    static func shown(_ chosen: Double, in available: Double) -> Double {
+        min(clamped(chosen), max(minimumWidth, available - diffWidth))
+    }
+
+    /// The width to save while the divider is dragged by `translation`, for the one chosen when the drag began. The
+    /// drag goes from the width shown, and keeps the chosen one while it changes nothing shown.
+    static func dragged(_ chosen: Double, by translation: Double, in available: Double) -> Double {
+        let start = shown(chosen, in: available)
+        let width = shown(start + translation, in: available)
+        return width == start ? chosen : width
+    }
 }
 
 /// "File 3 of 22 · Change 2 of 4": where the reader is in the review (#417 N5). The file counts among the listed

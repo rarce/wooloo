@@ -673,6 +673,39 @@ final class ContentCommandsTests: XCTestCase {
         XCTAssertEqual(documents.activeID.flatMap(documents.document)?.path, "hello.txt")
     }
 
+    /// Save and Save As… in the File menu (#585): each only while it has something to write, and Save As… only for a file
+    /// that has no path yet.
+    func testSaveAppliesToAFileWithEditsAndSaveAsToAnUntitledOne() async throws {
+        func applies() -> [String] {
+            let availability = commands.availability
+            return ["editor_save", "editor_save_as"].filter { WoolooCommandItem.named($0)?.isAvailable(availability) == true }
+        }
+        XCTAssertEqual(applies(), [], "no file")
+        let id = try await openDocument()
+        XCTAssertEqual(applies(), [], "nothing to save")
+        let index = try XCTUnwrap(documents.documents.firstIndex { $0.id == id })
+        documents.documents[index].text += "edited\n"
+        XCTAssertEqual(applies(), ["editor_save"])
+        XCTAssertNil(commands.availability.titles["editor_save"])
+
+        commands.perform("new_untitled_file")
+        XCTAssertEqual(applies(), ["editor_save", "editor_save_as"])
+        XCTAssertEqual(commands.availability.titles["editor_save"], "Save…", "it asks where")
+
+        // Each reaches the shown editor once.
+        var performed: [EditorCommand] = []
+        let editor = UUID()
+        window.editor.register(editor) { performed.append($0) }
+        defer { window.editor.unregister(editor) }
+        commands.perform("editor_save")
+        commands.perform("editor_save_as")
+        XCTAssertEqual(performed, [.save, .saveAs])
+
+        window.saveAsDocumentID = documents.activeID
+        commands.perform("editor_save")
+        XCTAssertEqual(performed.count, 2, "the sheet that asks where covers the file")
+    }
+
     func testNewUntitledFileNeedsTheExplorersLocation() {
         let commands = ContentCommands(window: window, herdr: herdr, documents: documents, search: search)
         commands.perform("new_untitled_file")
@@ -771,19 +804,20 @@ final class ContentCommandsTests: XCTestCase {
         window.showsSettings = true
         commands.showEditorHelp()
         XCTAssertFalse(window.showsEditorHelp, "no help is queued behind another sheet")
-        XCTAssertTrue(commands.availability.hasOtherSheet)
+        XCTAssertTrue(commands.availability.hasSheet)
         window.showsSettings = false
         window.saveAsDocumentID = "a-document"
-        XCTAssertTrue(window.showsOtherSheet, "Save As is a sheet too")
+        XCTAssertTrue(window.hasSheet, "Save As is a sheet too")
         commands.showEditorHelp()
         XCTAssertFalse(window.showsEditorHelp, "nor behind Save As")
         window.saveAsDocumentID = nil
-        XCTAssertFalse(window.showsOtherSheet)
+        XCTAssertFalse(window.hasSheet)
         window.showsSettings = false
         commands.perform("remote_access")
         XCTAssertTrue(window.showsSettings)
         XCTAssertTrue(window.settingsShowRemoteAccess)
         XCTAssertFalse(window.settingsShowShortcuts)
+        window.showsSettings = false
 
         commands.perform("toggle_sidebar")
         XCTAssertFalse(window.showsSidebar)
@@ -796,6 +830,7 @@ final class ContentCommandsTests: XCTestCase {
         XCTAssertTrue(window.showsSidebar, "The session picker lives in the sidebar")
         XCTAssertTrue(window.showsSessionPicker)
         XCTAssertEqual(window.requestedSessionName, herdr.sessionName)
+        window.showsSessionPicker = false
 
         commands.perform("refresh_files")
         XCTAssertEqual(fileResultsForgotten, 1)
@@ -822,6 +857,30 @@ final class ContentCommandsTests: XCTestCase {
         commands.perform("reload_config")
         XCTAssertEqual(appConfigReloads, 1)
         await waitUntil("reloaded") { !requests("server.reload_config").isEmpty }
+    }
+
+    /// herdr-core reads no configuration: Reload Config reads wooloo's part again and asks nothing of the session, whose
+    /// backend would refuse it with an error (#585).
+    func testReloadConfigOnHerdrCoreReloadsOnlyTheApp() async throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1", argv: ["/bin/zsh"], cols: 100, rows: 30, cwd: "/src/app")]
+        let makeBackend = HerdrStore.makeCoreBackend
+        defer { HerdrStore.makeCoreBackend = makeBackend }
+        HerdrStore.makeCoreBackend = { session, _ in
+            CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in core.connect() })
+        }
+        herdr.connect(toCore: "wooloo-ui-test")
+        await waitUntil("connected") { herdr.isConnected }
+        XCTAssertEqual(herdr.backendKind, .core)
+        var errors: [String] = []
+        let watching = herdr.$actionError.sink { if let error = $0 { errors.append(error) } }
+        defer { watching.cancel() }
+        commands.perform("reload_config")
+        XCTAssertEqual(appConfigReloads, 1)
+        // A refusal comes from a thread of its own.
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(errors, [])
+        XCTAssertNil(herdr.actionError)
     }
 
     func testCheckForUpdatesFollowsTheUpdaterWithoutHerdr() {
@@ -1166,6 +1225,51 @@ final class ContentCommandsTests: XCTestCase {
         window.commandPalette.dismiss()
     }
 
+    /// With a sheet over the window no command reaches what is behind it, whichever view had the keyboard and whichever view
+    /// presents the sheet (#585): not from the menu or the palette, and not by a key the menu still shows as enabled.
+    func testNoCommandReachesTheContentBehindASheet() async throws {
+        let id = try await openDocument()
+        let index = try XCTUnwrap(documents.documents.firstIndex { $0.id == id })
+        documents.documents[index].text += "edited\n"
+        var performed: [String] = []
+        let (editor, review) = (UUID(), UUID())
+        window.editor.register(editor) { performed.append($0.rawValue) }
+        window.review.register(review) { performed.append($0.rawValue) }
+        defer { window.editor.unregister(editor); window.review.unregister(review) }
+        func available() -> Set<String> {
+            let availability = commands.availability
+            return Set(WoolooCommandItem.all.filter { $0.isAvailable(availability) }.map(\.action))
+        }
+        let behind: Set<String> = ["editor_find", "editor_save", "close_current_tab", "command_palette",
+                                   ReviewCommand.stageAndNext.rawValue, "settings", "refresh_files"]
+        XCTAssertTrue(available().isSuperset(of: behind))
+
+        let nativeWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: .borderless,
+                                    backing: .buffered, defer: false)
+        nativeWindow.isReleasedWhenClosed = false
+        defer { nativeWindow.close() }
+        let began = Notification(name: NSWindow.willBeginSheetNotification, object: nativeWindow)
+        window.sheetChanged(began, in: nil)
+        window.sheetChanged(Notification(name: NSWindow.willBeginSheetNotification, object: NSWindow()), in: nativeWindow)
+        XCTAssertFalse(window.hasSheet, "another window's sheet")
+        window.sheetChanged(began, in: nativeWindow)
+        XCTAssertTrue(window.hasSheet)
+
+        XCTAssertTrue(available().isSubset(of: WoolooCommandItem.worksOverSheet), "\(available())")
+        XCTAssertTrue(available().contains("toggle_wrap_lines"))
+        for action in behind { commands.perform(action) }
+        XCTAssertEqual(performed, [])
+        XCTAssertEqual(documents.activeID, id)
+        XCTAssertFalse(window.commandPalette.isPresented)
+        XCTAssertFalse(window.showsSettings)
+        XCTAssertEqual(window.fileRefreshVersion, 0)
+
+        window.sheetChanged(Notification(name: NSWindow.didEndSheetNotification, object: nativeWindow), in: nativeWindow)
+        XCTAssertTrue(available().isSuperset(of: behind))
+        commands.perform("editor_find")
+        XCTAssertEqual(performed, ["editor_find"])
+    }
+
     /// ⌘F belongs to exactly one of the editor, a terminal and the review, whichever has the keyboard.
     func testFindIsAvailableForExactlyOneOfTheEditorTheTerminalAndTheReview() {
         func finds(_ availability: WoolooCommandAvailability) -> [String] {
@@ -1195,5 +1299,134 @@ final class ContentCommandsTests: XCTestCase {
         XCTAssertEqual(finds(review), [ReviewCommand.find.rawValue])
 
         XCTAssertEqual(finds(base), [], "nothing has the keyboard")
+    }
+}
+
+/// SwiftUI's sheets, alerts and confirmations are sheets of the window for AppKit, which is how the window knows it is
+/// covered whichever view presents them (#585).
+@MainActor
+final class WindowSheetTests: XCTestCase {
+    private final class Shown: ObservableObject {
+        @Published var sheet = false
+        @Published var alert = false
+        @Published var confirmation = false
+        var saves = 0
+        var sheetSaves = 0
+    }
+
+    private struct Fixture: View {
+        @ObservedObject var shown: Shown
+        var body: some View {
+            Button("Save") { shown.saves += 1 }
+                .keyboardShortcut("s", modifiers: .command)
+                .frame(width: 400, height: 300)
+                .background {
+                    SwiftUI.Color.clear.sheet(isPresented: $shown.sheet) {
+                        Button("Save") { shown.sheetSaves += 1 }
+                            .keyboardShortcut("s", modifiers: .command)
+                            .frame(width: 200, height: 100)
+                    }
+                }
+                .background { SwiftUI.Color.clear.alert("Alert", isPresented: $shown.alert) { Button("OK") {} } }
+                .background { SwiftUI.Color.clear.confirmationDialog("Sure?", isPresented: $shown.confirmation) { Button("Yes") {} } }
+        }
+    }
+
+    /// The window's content, which follows its sheets as `ContentView` does and is drawn from what they change.
+    private struct Followed: View {
+        let shown: Shown
+        @ObservedObject var model: ContentWindowModel
+        let window: () -> NSWindow?
+        var body: some View {
+            Fixture(shown: shown)
+                .opacity(model.hasSheet ? 0.9 : 1)
+                .onReceive(ContentWindowModel.sheetChanges) { model.sheetChanged($0, in: window()) }
+        }
+    }
+
+    /// The alert and the confirmation close with a button, as a person closes them. Closed by their state instead, SwiftUI
+    /// writes it again while it updates the view and logs “Publishing changes from within view updates”, which is about that
+    /// state and not about following the sheet.
+    func testEveryKindOfSwiftUISheetCoversTheWindow() async throws {
+        let shown = Shown()
+        let model = ContentWindowModel(defaults: try XCTUnwrap(UserDefaults(suiteName: "WindowSheetTests")))
+        let nativeWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: .titled,
+                                    backing: .buffered, defer: false)
+        nativeWindow.isReleasedWhenClosed = false
+        nativeWindow.contentView = NSHostingView(rootView: Followed(shown: shown, model: model, window: { [weak nativeWindow] in nativeWindow }))
+        nativeWindow.orderFront(nil)
+        defer { nativeWindow.close() }
+        func button(_ title: String, in view: NSView?) -> NSButton? {
+            guard let view else { return nil }
+            if let found = view as? NSButton, found.title == title { return found }
+            return view.subviews.lazy.compactMap { button(title, in: $0) }.first
+        }
+
+        for (name, path, closing) in [("sheet", \Shown.sheet, nil), ("alert", \Shown.alert, "OK"),
+                                      ("confirmation", \Shown.confirmation, "Yes")] {
+            XCTAssertFalse(model.hasSheet, name)
+            shown[keyPath: path] = true
+            await waitUntil("\(name) shown") { model.hasSheet && nativeWindow.attachedSheet != nil }
+            if let closing {
+                try XCTUnwrap(button(closing, in: nativeWindow.attachedSheet?.contentView), name).performClick(nil)
+            } else {
+                shown[keyPath: path] = false
+            }
+            await waitUntil("\(name) gone") { !model.hasSheet && nativeWindow.attachedSheet == nil }
+            XCTAssertFalse(shown[keyPath: path], name)
+        }
+    }
+
+    /// ⌘S reaches one Save (#585): the menu's or the document's button, which save the same file, and the button when the menu's
+    /// is off. With a sheet up it is the sheet's own, never the file's behind it. Which of the two comes first depends on
+    /// whether the window has the keyboard, which a test can't choose: in CI it sometimes does.
+    func testCommandSReachesOneSave() async throws {
+        let shown = Shown()
+        let nativeWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: .titled,
+                                    backing: .buffered, defer: false)
+        nativeWindow.isReleasedWhenClosed = false
+        nativeWindow.contentView = NSHostingView(rootView: Fixture(shown: shown))
+        nativeWindow.makeKeyAndOrderFront(nil)
+        defer {
+            TestHostCommands.shared.context = nil
+            nativeWindow.close()
+        }
+        // SwiftUI brings a menu up to date when AppKit asks its delegate, as opening it does.
+        func menuOffersSave() -> Bool? {
+            guard let file = NSApp.mainMenu?.items.first(where: { $0.title == "File" })?.submenu else { return nil }
+            file.delegate?.menuNeedsUpdate?(file)
+            file.update()
+            return file.items.first { $0.keyEquivalent == "s" && $0.keyEquivalentModifierMask == .command }?.isEnabled
+        }
+        var menuSaves = 0
+        func press(in window: NSWindow, savable: Bool, sheet: Bool = false) async throws -> [Int] {
+            var availability = WoolooCommandAvailability(isConnected: true)
+            availability.hasFileDocument = true
+            availability.canSaveDocument = savable
+            availability.hasSheet = sheet
+            TestHostCommands.shared.context = WoolooCommandContext(availability: availability, showsSidebar: true, showsFilesSidebar: true,
+                                                                   perform: { if $0 == "editor_save" { menuSaves += 1 } })
+            // On a busy machine SwiftUI takes longer to tell the menu than any fixed time (#585).
+            await waitUntil("Save \(savable && !sheet ? "enabled" : "disabled") in the menu") { menuOffersSave() == (savable && !sheet) }
+            (menuSaves, shown.saves, shown.sheetSaves) = (0, 0, 0)
+            let key = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 1, keyDown: true))
+            key.flags = .maskCommand
+            key.setIntegerValueField(try XCTUnwrap(CGEventField(rawValue: 51)), value: Int64(window.windowNumber))
+            let event = try XCTUnwrap(NSEvent(cgEvent: key))
+            XCTAssertTrue(event.window === window)
+            NSApp.sendEvent(event)
+            try await Task.sleep(nanoseconds: 100_000_000)
+            return [menuSaves, shown.saves, shown.sheetSaves]
+        }
+        let enabled = try await press(in: nativeWindow, savable: true)
+        XCTAssertTrue([[1, 0, 0], [0, 1, 0]].contains(enabled), "one of the two, and not both: \(enabled)")
+        let disabled = try await press(in: nativeWindow, savable: false)
+        XCTAssertEqual(disabled, [0, 1, 0], "a menu that does not know of the edit yet loses no key")
+
+        shown.sheet = true
+        await waitUntil("the sheet") { nativeWindow.attachedSheet != nil }
+        let sheet = try XCTUnwrap(nativeWindow.attachedSheet)
+        let covered = try await press(in: sheet, savable: true, sheet: true)
+        XCTAssertEqual(covered, [0, 0, 1])
     }
 }

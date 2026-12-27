@@ -406,6 +406,19 @@ struct CrewRosterPanel: View {
         }
     }
 
+    // Apart from the row, whose type takes the compiler seconds to find with these texts in it.
+    private func roleHelp(_ row: CrewRosterRow) -> String {
+        if row.addresses.isEmpty { return "No terminal is running for \(row.name). Click to edit the role." }
+        guard row.restart?.update != nil else { return "Open the terminal for \(row.name)" }
+        return "Open the terminal for \(row.name). A newer Claude is installed: its menu restarts it to apply the update, "
+            + "resuming the conversation it was started with."
+    }
+
+    private func roleLabel(_ row: CrewRosterRow) -> String {
+        let parts: [String?] = [row.name, row.isWriter ? "board writer" : nil, row.spokenState, row.now, row.restart?.caption]
+        return parts.compactMap { $0 }.joined(separator: ", ")
+    }
+
     /// A role: its state mark and name, and what the board says it is doing. Clicking opens its
     /// terminal; editing the role is in its context menu.
     private func roleRow(_ row: CrewRosterRow) -> some View {
@@ -471,14 +484,9 @@ struct CrewRosterPanel: View {
                 if let why = offer.unavailable { Text(why) }
             }
         }
-        .help(row.addresses.isEmpty ? "No terminal is running for \(row.name). Click to edit the role."
-              : row.restart?.update != nil
-              ? "Open the terminal for \(row.name). A newer Claude is installed: its menu restarts it to apply the update, "
-                + "resuming the conversation it was started with."
-              : "Open the terminal for \(row.name)")
+        .help(roleHelp(row))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel([row.name, row.isWriter ? "board writer" : nil, row.spokenState, row.now, row.restart?.caption]
-            .compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel(roleLabel(row))
         .accessibilityHint(row.addresses.isEmpty ? "Opens the role’s settings" : "Opens its terminal")
         .accessibilityAction(named: "Edit Role") { manage(false, row.name) }
         .accessibilityAction(named: row.restart?.title ?? "Restart Claude") {

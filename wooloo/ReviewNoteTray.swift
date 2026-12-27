@@ -471,7 +471,7 @@ struct ReviewNoteComposer: View {
                     ForEach(Array(draft.note.quote.enumerated()), id: \.offset) { _, line in
                         Text(line.mark + line.text)
                             .font(.system(size: typography.body, design: .monospaced))
-                            .foregroundStyle(line.mark == "+" ? theme.diffAdded : line.mark == "-" ? theme.diffRemoved : theme.subtext)
+                            .foregroundStyle(line.mark == "+" ? theme.addedText : line.mark == "-" ? theme.removedText : theme.subtext)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if draft.note.omittedQuoteLines > 0 {

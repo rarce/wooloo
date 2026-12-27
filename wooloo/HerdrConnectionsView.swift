@@ -4,6 +4,8 @@ import SwiftUI
 /// One surface for per-window membership and Herdr-owned SSH profile administration.
 struct HerdrConnectionsView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.woolooTheme) private var theme
+    @Environment(\.woolooTypography) private var typography
     @ObservedObject var destinations: HerdrDestinations
     @ObservedObject var documents: WorkspaceDocumentStore
     @ObservedObject var catalog: HerdrConnectionCatalog
@@ -94,8 +96,8 @@ struct HerdrConnectionsView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Connections").font(.title2.bold())
-                    Text("Herdr sessions on this Mac and on your SSH machines").foregroundStyle(.secondary)
+                    Text("Connections").font(.system(size: typography.title, weight: .semibold))
+                    Text("Herdr sessions on this Mac and on your SSH machines").foregroundStyle(theme.subtext)
                 }
                 Spacer()
                 Button(machinesTab ? "Add Machine…" : "Add Session…", systemImage: "plus") {
@@ -118,23 +120,29 @@ struct HerdrConnectionsView: View {
                     List(machines, selection: $machineSelection) { host in
                         VStack(alignment: .leading) {
                             Label(host.label, systemImage: "network")
-                            Text(host.target).font(.caption).foregroundStyle(.secondary)
-                        }.tag(host.id)
-                    }.frame(minWidth: 245, idealWidth: 280)
+                            Text(host.target).font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
+                        }
+                        .listRowSelection(machineSelection == host.id, theme)
+                        .tag(host.id)
+                    }
+                    .scrollContentBackground(.hidden).background(theme.sidebarBackground)
+                    .frame(minWidth: 245, idealWidth: 280)
                 } else {
                     List(selection: $selection) {
                         ForEach(connections) { connection in
                             VStack(alignment: .leading, spacing: 4) {
                                 Label(connection.label, systemImage: connection.machine == nil ? "desktopcomputer" : "network")
                                     .fontWeight(.medium)
-                                Text(status(connection)).font(.caption).foregroundStyle(.secondary)
+                                Text(status(connection)).font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
                                 Text(opened(connection) == nil ? "Not open in this window" : "Open in this window")
-                                    .font(.caption)
+                                    .font(.system(size: typography.caption))
                             }
                             .padding(.vertical, 4)
+                            .listRowSelection(selection == connection.id, theme)
                             .tag(connection.id)
                         }
                     }
+                    .scrollContentBackground(.hidden).background(theme.sidebarBackground)
                     .frame(minWidth: 245, idealWidth: 280)
                 }
                 Group {
@@ -158,7 +166,7 @@ struct HerdrConnectionsView: View {
                                     VStack(alignment: .leading) {
                                         Text(document.title)
                                         Text("\(document.location.machineLabel) · \(document.location.session) · \(document.location.workspaceLabel)")
-                                            .font(.caption).foregroundStyle(.secondary)
+                                            .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
                                     }
                                     Spacer()
                                     Button("Save a Copy…") { export(document) }
@@ -177,11 +185,11 @@ struct HerdrConnectionsView: View {
                 .help("Use the included Herdr or choose your own Herdr for this Mac.")
                 if catalog.busy || operation { ProgressView().controlSize(.small) }
                 Spacer()
-                Text("Herdr: \(HerdrRuntimePaths.configRoot.path)").font(.caption).foregroundStyle(.secondary)
+                Text("Herdr: \(HerdrRuntimePaths.configRoot.path)").font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
                     .textSelection(.enabled)
             }
             if let error = error ?? catalog.error {
-                Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                Text(error).font(.system(size: typography.caption)).foregroundStyle(theme.errorText).textSelection(.enabled)
                 if let failure = runtime.serverStartFailure, failure.message == error, let log = failure.log {
                     Button("Show Log") { AppActions.reveal(log.path) }
                 }
@@ -189,6 +197,7 @@ struct HerdrConnectionsView: View {
         }
         .padding(20)
         .frame(width: 760)
+        .modifier(ConnectionsAppearance(theme: theme, typography: typography))
         .disabled(operation)
         .interactiveDismissDisabled(operation)
         .onAppear {
@@ -219,13 +228,13 @@ struct HerdrConnectionsView: View {
     @ViewBuilder
     private func detail(_ connection: HerdrWindowConnection) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(connection.session).font(.title3.weight(.semibold)).textSelection(.enabled)
+            Text(connection.session).font(.system(size: typography.heading, weight: .semibold)).textSelection(.enabled)
             Text((connection.machine.map { "SSH · \($0.label) · \($0.target)" } ?? "Local · This Mac")
                  + (connection.backendKind == .core ? " · herdr-core" : ""))
-                .foregroundStyle(.secondary).textSelection(.enabled)
+                .foregroundStyle(theme.subtext).textSelection(.enabled)
             Text(status(connection))
             if let native = nativeSession(connection), connection.machine == nil, let failure = native.connectionError {
-                Text(failure).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(failure).font(.system(size: typography.caption)).foregroundStyle(theme.subtext).textSelection(.enabled)
             }
             if let store = opened(connection) {
                 // What the session needs first: start it when stopped, show it when another
@@ -245,7 +254,7 @@ struct HerdrConnectionsView: View {
                     }
                 }
                 Text("Removing closes only this window's connection. Herdr keeps the session and its data.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
             } else if connection.backendKind == .core {
                 let current = connection.machine?.enabledProfile(in: machines)
                 Button("Open in This Window") {
@@ -259,7 +268,7 @@ struct HerdrConnectionsView: View {
                         .buttonStyle(.borderedProminent).disabled(!profile.enabled || !catalog.machinesLoaded)
                 } else {
                     Text("This profile has changed or was removed. Its previous context and drafts are preserved.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
                 }
             } else if let native = nativeSession(connection) {
                 Button(native.isVerifiedStopped ? "Start and Open" : native.running ? "Open in This Window" : "Check State") {
@@ -275,10 +284,10 @@ struct HerdrConnectionsView: View {
 
     private func machineDetail(_ host: HerdrMachineProfile) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(host.label).font(.title3.weight(.semibold))
+            Text(host.label).font(.system(size: typography.heading, weight: .semibold))
             Text(WoolooHostProfiles.isOwned(host) ? "herdr-core · Default session: \(host.session)" : "Herdr SSH profile · \(host.enabled ? "Enabled" : "Disabled") · \(host.session)")
-                .font(.caption).foregroundStyle(.secondary)
-            Text(host.target).foregroundStyle(.secondary).textSelection(.enabled)
+                .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
+            Text(host.target).foregroundStyle(theme.subtext).textSelection(.enabled)
             if coreEnabled {
                 Button("Install herdr-core \(HerdrCoreInstall.version) on This Host…") { installHost = host }
                     .disabled(operation || !host.enabled)
@@ -290,7 +299,7 @@ struct HerdrConnectionsView: View {
                         Text("wooloo downloads herdr-core \(HerdrCoreInstall.version) from releases.herdr.dev, checks it against the checksum built into wooloo, and installs it in ~/.local/bin on the host. On a Mac host it also checks Herdr's code signature and installs Herdr Core.app in ~/.local/share/herdr-core, with links in ~/.local/bin, as herdr.dev/core's installer does. A herdr-core that is already there is kept.")
                     }
                 if let installNotice, noticeHostID == host.id {
-                    Text(installNotice).font(.caption).foregroundStyle(.secondary)
+                    Text(installNotice).font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
                 }
             }
             if WoolooHostProfiles.isOwned(host) {
@@ -305,7 +314,7 @@ struct HerdrConnectionsView: View {
             if let profile = catalog.machines.first(where: { $0.id == host.id }) {
                 Divider()
                 Text("Saved SSH profile").fontWeight(.medium)
-                Text("Changes affect clients that use this Herdr catalog.").font(.caption).foregroundStyle(.secondary)
+                Text("Changes affect clients that use this Herdr catalog.").font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
                 HStack {
                     Button("Rename…") { rename = profile; newLabel = profile.label }
                     Button(profile.enabled ? "Disable…" : "Enable…") {
@@ -322,7 +331,7 @@ struct HerdrConnectionsView: View {
 
     private var addForm: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(machinesTab ? "Add SSH Machine" : "Add Session").font(.title2.bold())
+            Text(machinesTab ? "Add SSH Machine" : "Add Session").font(.system(size: typography.title, weight: .semibold))
             Toggle("Offer herdr-core sessions (preview)", isOn: $coreEnabled)
                 .onChange(of: coreEnabled) { _, enabled in
                     if !enabled {
@@ -359,7 +368,7 @@ struct HerdrConnectionsView: View {
                 .disabled(!machinesTab && sessionHost != nil && !usesCore)
             if !machinesTab && !usesCore && sessionHost != nil {
                 Text("Herdr opens the remote session configured in this SSH profile.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
             }
             HStack {
                 Button("Cancel") { adding = false }.keyboardShortcut(.cancelAction)
@@ -368,7 +377,9 @@ struct HerdrConnectionsView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(!validForm)
             }
-        }.padding(20).frame(width: 500).disabled(operation).interactiveDismissDisabled(operation)
+        }.padding(20).frame(width: 500)
+            .modifier(ConnectionsAppearance(theme: theme, typography: typography))
+            .disabled(operation).interactiveDismissDisabled(operation)
     }
 
     private func open(_ connection: HerdrWindowConnection, start: Bool) {
@@ -544,5 +555,20 @@ struct HerdrConnectionsView: View {
                 if case .failure(let failure) = result { error = failure.localizedDescription }
             }
         }
+    }
+}
+
+/// The window's text, type size, accent and ground, which a sheet does not take from the window by itself (#584).
+private struct ConnectionsAppearance: ViewModifier {
+    let theme: WoolooTheme
+    let typography: WoolooTypography
+
+    func body(content: Content) -> some View {
+        content
+            .font(.system(size: typography.body))
+            .foregroundStyle(theme.text)
+            .tint(theme.accent)
+            .background(theme.contentBackground)
+            .preferredColorScheme(theme.colorScheme)
     }
 }

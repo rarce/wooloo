@@ -272,9 +272,9 @@ TESTS_EXCLUDED = {
     ), "needs the store of open documents"),
     **dict.fromkeys((
         "CoreConnectionTests/testARefusedDividerDragSaysWhyAndShowsTheStoredRatioAgain",
-        "CrewLauncherTests/testADraftOnTheScreenRefusesAndAScreenItCannotReadRefuses",
+        "CrewLauncherRestartTests/testADraftOnTheScreenRefusesAndAScreenItCannotReadRefuses",
         "CrewRestartTests/testOnlyAFaintTextWithTheCursorAtItsStartIsASuggestion",
-        "CrewLauncherTests/testASuggestionInThePromptDoesNotStopARestartAndTheSameWordsTypedDo",
+        "CrewLauncherRestartTests/testASuggestionInThePromptDoesNotStopARestartAndTheSameWordsTypedDo",
     ), "needs the terminal engine"),
     **dict.fromkeys((
         "BlockingWorkTests/testWorkerRunsCallsInOrderOnItsQueue",

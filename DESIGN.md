@@ -105,7 +105,7 @@ North Star: "The Terminal's Frame"
 Rules:
 - The Color Means State Rule. Accent and the state hues mark selection, agent state, Git status or diffs.
 - The Theme, Never Hardcode Rule. Every chrome color comes from the active `WoolooTheme` (`theme.text`, `theme.accent`, `theme.agentStateColor(_:)`, …).
-- The Readable Floor Rule. Any text that carries information reaches 4.5:1 on the panel and the content background in every bundled theme (checked by `WoolooThemeTests`).
+- The Readable Floor Rule. Any text that carries information reaches 4.5:1 on the panel and the content background in every bundled theme (checked by `WoolooThemeTests`). State hues used as text take their readable variants (`vcsText`, `addedText`, `removedText`, `errorText`, …), which also hold on a selected row and a diff's tints; marks and fills keep the palette's color.
 - The Herdr Parity Rule. Agent state colors and marks follow Herdr's own `status_color` and `status_icon`: a dot for working, blocked and done; a ring for idle; a faint dot for unknown.
 - The One Scale Rule. Sizes come from `typography.caption … typography.title` and bar or row heights from `typography.metric(_:)`.
 - The Weight Ceiling Rule. Semibold is the heaviest weight in chrome.

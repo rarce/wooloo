@@ -472,6 +472,11 @@ def in_child(work):
     # Only the child holds the end to write, so the other one ends with it.
     ended, held = os.pipe()
     sys.stdout.flush()
+    # A signal waits until each of the two is ready for it: the child can be at work before its parent goes on. The handlers
+    # come first, because one that is ignored, as a shell leaves SIGINT for what it runs in the background, does not wait.
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, stops)
+    for number in stops:
+        signal.signal(number, lambda number, _frame: os.kill(child, number))
     child = os.fork()
     if not child:
         status = 1
@@ -479,6 +484,7 @@ def in_child(work):
             os.close(ended)
             for number in stops:
                 signal.signal(number, signal.SIG_DFL)
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
             # Not in the terminal's group: it gets each signal once, from its parent.
             os.setsid()
             end_with(parent)
@@ -489,8 +495,7 @@ def in_child(work):
         finally:
             os._exit(status)
     os.close(held)
-    for number in stops:
-        signal.signal(number, lambda number, _frame: os.kill(child, number))
+    signal.pthread_sigmask(signal.SIG_SETMASK, mask)
     os.read(ended, 1)
     # It has not been waited for, so until here its pid was its own.
     for number in stops:

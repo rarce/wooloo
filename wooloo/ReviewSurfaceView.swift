@@ -995,14 +995,16 @@ struct ReviewSurfaceView: View {
                 ReviewFindBar(session: session)
                 Divider()
             }
-            HStack(spacing: 0) {
-                if showsList {
-                    ReviewFileList(session: session, onOpenFile: onOpenFile, undoIsFocused: isFocused)
-                        .frame(width: ReviewFileListLayout.clamped(listWidth))
-                    listDivider
+            GeometryReader { geometry in
+                HStack(spacing: 0) {
+                    if showsList {
+                        ReviewFileList(session: session, onOpenFile: onOpenFile, undoIsFocused: isFocused)
+                            .frame(width: ReviewFileListLayout.shown(listWidth, in: geometry.size.width))
+                        listDivider(in: geometry.size.width)
+                    }
+                    // The strip floats over the top of the diff, so a message never moves the line being read (#417 N16).
+                    content.overlay(alignment: .top) { messageStrip }
                 }
-                // The strip floats over the top of the diff, so a message never moves the line being read (#417 N16).
-                content.overlay(alignment: .top) { messageStrip }
             }
         }
         .background(theme.contentBackground)
@@ -1045,16 +1047,17 @@ struct ReviewSurfaceView: View {
     }
 
     /// The line between the list and the diff, which drags to resize the list (#417 N9).
-    private var listDivider: some View {
+    private func listDivider(in available: Double) -> some View {
         Rectangle().fill(theme.muted.opacity(0.35)).frame(width: 1)
             .overlay {
                 Color.clear.frame(width: 7).contentShape(Rectangle())
                     .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { value in
-                            let start = dragStartWidth ?? ReviewFileListLayout.clamped(listWidth)
-                            dragStartWidth = start
-                            listWidth = ReviewFileListLayout.clamped(start + value.translation.width)
+                            let chosen = dragStartWidth ?? listWidth
+                            dragStartWidth = chosen
+                            let width = ReviewFileListLayout.dragged(chosen, by: value.translation.width, in: available)
+                            if width != listWidth { listWidth = width }
                         }
                         .onEnded { _ in dragStartWidth = nil })
             }
@@ -1102,6 +1105,38 @@ struct ReviewSurfaceView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
+            // Not `ViewThatFits`: with these controls inside, its layout could go on for ever (`ReviewToolbar`).
+            GeometryReader { place in
+                headerRow(toolbar.fit(in: place.size.width, text: typography.body))
+                    .frame(width: place.size.width, height: place.size.height)
+            }
+            // Outside what changes with the width: the notes popover would close with the button it hangs from.
+            ReviewNoteButton(session: session, notes: session.notes).fixedSize()
+            viewOptions
+            Button { session.refresh(manual: true) } label: { Image(systemName: "arrow.clockwise") }
+                .help("Refresh Review").buttonStyle(.borderless).fixedSize()
+        }
+        .font(.system(size: typography.body))
+        .padding(.horizontal, 10).frame(height: typography.metric(34))
+    }
+
+    var toolbar: ReviewToolbar {
+        let summary = session.summary
+        return ReviewToolbar(
+            name: worktrees.first { $0.path == ReviewWorktrees.normalized(session.root) }?.label
+                ?? (session.root as NSString).lastPathComponent,
+            scope: session.scope, position: session.position,
+            viewed: summary.total > 0 ? (summary.viewed, summary.total) : nil,
+            whitespace: session.options.ignoresWhitespace ? session.whitespace.summary : nil)
+    }
+
+    /// A step of the toolbar for the test that measures it. Erased: the row's own type has parts of SwiftUI that Xcode 26
+    /// does not let another module link.
+    func measuredRow(_ fit: ReviewToolbar.Fit) -> AnyView { AnyView(headerRow(fit)) }
+
+    private func headerRow(_ fit: ReviewToolbar.Fit) -> some View {
+        let toolbar = toolbar, name = toolbar.name
+        return HStack(spacing: ReviewToolbar.spacing(fit)) {
             Menu {
                 ForEach(worktrees) { worktree in
                     Button { onSwitchWorktree(worktree.path) } label: {
@@ -1109,50 +1144,47 @@ struct ReviewSurfaceView: View {
                     }
                 }
             } label: {
-                Label(worktrees.first { $0.path == ReviewWorktrees.normalized(session.root) }?.label
-                      ?? (session.root as NSString).lastPathComponent, systemImage: "arrow.triangle.branch")
+                if let shown = toolbar.shownName(fit) {
+                    Label(shown, systemImage: "arrow.triangle.branch")
+                } else {
+                    Image(systemName: "arrow.triangle.branch").accessibilityLabel(name)
+                }
             }
             .menuStyle(.borderlessButton).fixedSize()
             .disabled(worktrees.count < 2)
-            Picker("Scope", selection: Binding(get: { session.scope }, set: { session.select($0) })) {
+            .help(name)
+            let scope = Picker("Scope", selection: Binding(get: { session.scope }, set: { session.select($0) })) {
                 ForEach(ReviewScope.allCases) { scope in
                     Text(scope.title).tag(scope).disabled(scope == .branch && session.branchNote != nil)
                 }
             }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .labelsHidden().fixedSize()
             .help(session.branchNote ?? "")
-            Spacer()
-            if let position = session.position {
-                ViewThatFits(in: .horizontal) {
-                    Text(position.text).fixedSize()
-                    Text(position.shortText).fixedSize()
-                }
-                .monospacedDigit().foregroundStyle(theme.subtext).lineLimit(1).help(position.text)
+            if fit < .menus { scope.pickerStyle(.segmented) } else { scope.pickerStyle(.menu) }
+            Spacer(minLength: 0)
+            if let position = toolbar.position, let shown = toolbar.shownPosition(fit) {
+                Text(shown).fixedSize()
+                    .monospacedDigit().foregroundStyle(theme.subtext).help(position.text)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(position.accessibilityText)
                     .accessibilityIdentifier("review-position")
             }
-            let summary = session.summary
-            if summary.total > 0 {
-                Text("\(summary.viewed) of \(summary.total) viewed").foregroundStyle(theme.subtext)
+            if let shown = toolbar.shownViewed(fit), let whole = toolbar.shownViewed(.full) {
+                Text(shown).fixedSize().foregroundStyle(theme.subtext)
+                    .help(whole)
+                    .accessibilityLabel(whole)
                     .accessibilityIdentifier("review-viewed-counter")
             }
-            if session.options.ignoresWhitespace, let hidden = session.whitespace.summary {
-                Text(hidden).foregroundStyle(theme.subtext).accessibilityIdentifier("review-whitespace-summary")
+            if let hidden = toolbar.shownWhitespace(fit) {
+                Text(hidden).fixedSize().foregroundStyle(theme.subtext).accessibilityIdentifier("review-whitespace-summary")
             }
-            ReviewNoteButton(session: session, notes: session.notes)
-            viewOptions
-            if session.scope == .unstaged {
-                Button("Stage All Viewed") { session.stageAllViewed() }.fixedSize()
+            if toolbar.offersStage(fit) {
+                Button(ReviewToolbar.stageTitle) { session.stageAllViewed() }.fixedSize()
                     .disabled(!session.canStageAllViewed).buttonStyle(.borderless)
                     .help(session.canStageAllViewed ? "Stage the files marked as viewed" : "Mark files as viewed to stage them together")
                     .accessibilityIdentifier("review-stage-all-viewed")
             }
-            Button { session.refresh(manual: true) } label: { Image(systemName: "arrow.clockwise") }
-                .help("Refresh Review").buttonStyle(.borderless)
         }
-        .font(.system(size: typography.body))
-        .padding(.horizontal, 10).frame(height: typography.metric(34))
     }
 
     /// The reading options in one menu (#417 N7): layout, wrapping and whitespace, and what the list and the diff show.
@@ -1174,6 +1206,11 @@ struct ReviewSurfaceView: View {
             Toggle("Show File List", isOn: $showsList)
             Toggle("Only Files Not Viewed", isOn: Binding(get: { session.showsOnlyNotViewed },
                                                           set: { _ in session.toggleShowsOnlyNotViewed() }))
+            // Here too, since a narrow toolbar has no room for its button.
+            if session.scope == .unstaged {
+                Divider()
+                Button("Stage All Viewed") { session.stageAllViewed() }.disabled(!session.canStageAllViewed)
+            }
         } label: {
             Image(systemName: session.showsOnlyNotViewed || session.options.ignoresWhitespace || (effectiveMode.map { $0 != mode } ?? false)
                   ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
@@ -1281,6 +1318,87 @@ struct ReviewSurfaceView: View {
             default: break
             }
         }
+    }
+}
+
+/// What the review's toolbar shows and how much of it fits (#583): each step drops or shortens what matters least, so that
+/// nothing is cut by the edge.
+///
+/// The step comes from the width of the texts and of the controls, and only that row is laid out. `ViewThatFits` measured the
+/// segmented control and the menus of every step, and at some widths each measure asked for another layout: the window hung.
+struct ReviewToolbar {
+    enum Fit: Int, CaseIterable, Comparable {
+        case full, shortName, shortPosition, noPosition, shortCounts, menus, narrow, noName
+        static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+    }
+
+    static let stageTitle = "Stage All Viewed"
+
+    var name: String
+    var scope: ReviewScope
+    var position: ReviewPosition?
+    var viewed: (viewed: Int, total: Int)?
+    var whitespace: String?
+
+    static func spacing(_ fit: Fit) -> CGFloat { fit < .narrow ? 10 : 6 }
+
+    /// Nil where only the icon is left.
+    func shownName(_ fit: Fit) -> String? {
+        switch fit {
+        case .full: name
+        case .noName: nil
+        default: Self.shortened(name, to: fit < .narrow ? 28 : 14)
+        }
+    }
+
+    func shownPosition(_ fit: Fit) -> String? {
+        fit < .noPosition ? (fit < .shortPosition ? position?.text : position?.shortText) : nil
+    }
+
+    func shownViewed(_ fit: Fit) -> String? {
+        guard let viewed, fit < .narrow else { return nil }
+        return fit < .shortCounts ? "\(viewed.viewed) of \(viewed.total) viewed" : "\(viewed.viewed)/\(viewed.total)"
+    }
+
+    func shownWhitespace(_ fit: Fit) -> String? { fit < .shortCounts ? whitespace : nil }
+
+    func offersStage(_ fit: Fit) -> Bool { scope == .unstaged && fit < .menus }
+
+    /// The first step that fits in `width`, or the last.
+    func fit(in width: CGFloat, text size: CGFloat) -> Fit {
+        Fit.allCases.first { self.width($0, text: size) <= width } ?? .noName
+    }
+
+    /// The room the row of a step needs. What a control adds to its text is what macOS 26 gives it, whose controls are the
+    /// widest, and a little more; `testTheToolbarsWidthIsNeverUnderestimated` compares it with the real row.
+    func width(_ fit: Fit, text size: CGFloat) -> CGFloat {
+        let scopes = fit < .menus
+            ? (ReviewScope.allCases.map { Self.controlText($0.title, size) }.max() ?? 0) + 22
+            : Self.controlText(scope.title, size) + 52
+        // The name, the scopes and the spacer.
+        var parts: [CGFloat] = [shownName(fit).map { Self.controlText($0, size) + 42 } ?? 36,
+                                fit < .menus ? scopes * CGFloat(ReviewScope.allCases.count) : scopes, 0]
+        let texts = [shownPosition(fit), shownViewed(fit), shownWhitespace(fit), offersStage(fit) ? Self.stageTitle : nil]
+        parts += texts.compactMap { $0 }.map { Self.text($0, size) + 2 }
+        return parts.reduce(0, +) + CGFloat(parts.count - 1) * Self.spacing(fit)
+    }
+
+    /// Menus and segmented controls keep the system's text size on macOS 26, whatever the font around them. Before it they are
+    /// given the larger of the two, as nobody has measured them there: the row gives up a part early rather than being cut.
+    private static func controlText(_ text: String, _ size: CGFloat) -> CGFloat {
+        if #available(macOS 26, *) { return self.text(text, NSFont.systemFontSize) }
+        return self.text(text, max(size, NSFont.systemFontSize))
+    }
+
+    /// With digits of one width, which are the wider ones.
+    private static func text(_ text: String, _ size: CGFloat) -> CGFloat {
+        (text as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)]).width
+            .rounded(.up)
+    }
+
+    /// `text` cut in the middle to `limit` characters.
+    static func shortened(_ text: String, to limit: Int) -> String {
+        text.count > limit ? "\(text.prefix(limit - limit / 3 - 1))…\(text.suffix(limit / 3))" : text
     }
 }
 

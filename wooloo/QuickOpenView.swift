@@ -62,7 +62,7 @@ private struct QuickOpenPanel: View {
     private func message(_ text: String, isError: Bool) -> some View {
         Text(text)
             .font(.system(size: typography.body))
-            .foregroundStyle(isError ? theme.error : Color.secondary)
+            .foregroundStyle(isError ? theme.errorText : Color.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -227,7 +227,7 @@ private struct QuickOpenPanel: View {
 
     /// The explorer's colors: a changed file takes its change's, an ignored one is dimmed.
     private func nameColor(_ path: String) -> Color {
-        if let kind = model.changes[path] { return theme.vcs(kind) }
+        if let kind = model.changes[path] { return theme.vcsText(kind) }
         return model.ignored.contains(path) ? Color.secondary : Color.primary
     }
 
@@ -278,13 +278,13 @@ private struct QuickOpenPanel: View {
             }
             if model.isWorkspaceSymbolSearch && model.workspaceSymbolsTruncated {
                 Text("· symbol index truncated")
-                    .foregroundStyle(theme.warning)
+                    .foregroundStyle(theme.warningText)
             } else if model.isTruncated {
                 Text("· first \(WorkspaceFiles.maximumFiles.formatted()) files only")
-                    .foregroundStyle(theme.warning)
+                    .foregroundStyle(theme.warningText)
             } else if model.isPartial {
                 Text("· folders near the root only")
-                    .foregroundStyle(theme.warning)
+                    .foregroundStyle(theme.warningText)
                     .help("Outside a Git repository, Go to File reads \(WorkspaceFiles.folderWalkMaximumDepth) folder levels for at most \(Int(WorkspaceFiles.folderWalkBudget)) seconds")
             }
             Spacer(minLength: 8)

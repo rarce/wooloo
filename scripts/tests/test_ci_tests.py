@@ -61,12 +61,25 @@ class ListTests(unittest.TestCase):
         self.assertEqual(tests.missing(["A", "Gone"], ["A/testOne", "A/testTwo", "A/testThree", "B/testOne"], sources),
                          ["Gone", "A/testThree", "B/testOne"])
 
+    def test_a_test_that_moved_to_another_class_of_its_file_is_reported(self):
+        source = "\n".join(["@MainActor", "final class A: Base {", "    final class Inner {}", "    func testOne() {}", "}",
+                            "@MainActor final class B: Base {", "    @MainActor func testTwo() {}", "}"])
+        self.assertEqual(tests.missing(["A", "B"], ["A/testOne", "B/testTwo", "A/testTwo"], [source]), ["A/testTwo"],
+                         "xcodebuild would skip nothing for that name, and the slow test would run")
+
     def test_a_line_it_does_not_understand_or_no_strict_class_is_an_error(self):
         self.assertEqual(tests.parse("# note\nstrict A\n\nslow B/testX 2.0 # why\n"), (["A"], ["B/testX"]))
         for text in ("", "slow B/testX 2", "strict A\nslow B 2", "strict A\nslow B/testX", "strict A B",
                      "strict A\nskip B", "strict A\nstrict A", "strict A\nslow A/helper 3"):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 tests.parse(text)
+
+    def test_the_time_of_a_test_that_moved_goes_to_its_class_of_now(self):
+        sources = ["class A: XCTestCase { func testStays() {} }", "class B: XCTestCase { func testMoved() {}\nfunc testTwice() {} }",
+                   "class C: XCTestCase { func testTwice() {} }"]
+        mean = {"A/testStays": 1, "A/testMoved": 2, "A/testTwice": 3, "A/testGone": 4, "C/testTwice": 5}
+        self.assertEqual(tests.current(mean, sources), {"A/testStays": 1, "B/testMoved": 2, "C/testTwice": 5},
+                         "one that two classes have now is not guessed")
 
     def test_the_list_is_written_from_the_mean_of_the_logs(self):
         log = "\n".join([
