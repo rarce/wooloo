@@ -510,4 +510,28 @@ final class TerminalRenderingTests: XCTestCase {
         XCTAssertFalse(leftHalfDiffers)
         XCTAssertTrue(rightEdgeDiffers)
     }
+
+    /// #561: while someone waits for the older lines, the top of that pane says so, and nothing else changes.
+    func testTheTopOfAPaneSaysThatItsOlderLinesAreComing() throws {
+        var model = SurfaceModel(width: 60, height: 12)
+        model.cursor = nil
+        func pixels(loading: Bool, alternate: Bool = false) throws -> (bytes: [UInt8], width: Int, height: Int) {
+            var surface = model.surface
+            surface.paneScrollback = [model.paneID: HerdrPaneScrollback(
+                generation: 1, topRow: 0, minRow: 0, totalRows: 12, cols: 60, viewportRows: 12, isAlternateScreen: alternate, isLoadingHistory: loading)]
+            let pixels = try XCTUnwrap(TerminalRenderHarness.pixels(of: TerminalRenderHarness.render(surface)))
+            return (Array(pixels.bytes), pixels.width, pixels.height)
+        }
+        let (without, with) = (try pixels(loading: false), try pixels(loading: true))
+        let rows = Set((0..<with.bytes.count).filter { with.bytes[$0] != without.bytes[$0] }.map { $0 / 4 / with.width })
+        XCTAssertFalse(rows.isEmpty)
+        XCTAssertLessThan(rows.max() ?? 0, with.height / 4, "At the top")
+
+        let pane = NSRect(x: 100, y: 50, width: 400, height: 200)
+        let notice = try XCTUnwrap(HerdrTerminalTextView.historyNoticeRect(in: pane))
+        XCTAssertTrue(pane.contains(notice))
+        XCTAssertEqual(notice.midX, pane.midX, accuracy: 1)
+        XCTAssertNil(HerdrTerminalTextView.historyNoticeRect(in: NSRect(x: 0, y: 0, width: 60, height: 200)), "No room for it")
+        XCTAssertNil(HerdrTerminalTextView.historyNoticeRect(in: NSRect(x: 0, y: 0, width: 400, height: 15)))
+    }
 }

@@ -43,7 +43,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     static let ratioWriteDelay: TimeInterval = 0.4
     /// Lines of a terminal's scrollback Core replays on attach (main screen only); older
     /// output stays in the core.
-    static let attachHistory = 2000
+    static let attachHistory = CoreHistoryTurn.lines
     /// At most this many wheel reports or arrow keys for one wheel event.
     static let maxWheelRepeat = 10
     /// The largest terminal size taken from Core for an observer, as `HerdrStore.resizeSurface`
@@ -386,11 +386,15 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// A deeper attach of a pane being tried beside the displayed one (#483, D7): fed by the drain, never drawn, never
     /// typed into, never answering Core. It moves no per-pane state until it replaces the displayed attachment.
     private var widening: [String: Attachment] = [:]
-    /// Panes a new find asked a candidate for, taken by the layout pass.
+    /// Panes with their history that a new find asked a candidate for, taken by the layout pass.
     private var wideningRequests: [String] = []
     /// Candidates whose attach Core has not answered yet, each with a number of its own: an answer to one that is no longer
     /// here is closed.
-    private var wideningAttaches: [String: UInt64] = [:]
+    private var wideningAttaches: [String: (attach: UInt64, lines: Int)] = [:]
+    /// What decides when a pane whose screen came first gets its history (`CoreHistoryTurn`, #561).
+    private var lastKeyAt: TimeInterval = 0
+    private var recentBytes = CoreRecentBytes()
+    private var lineSpeed = CoreLineSpeed()
     /// The rows in which the window has text selected.
     private var selection: TerminalSelectedRows?
     /// Streams of dropped candidates and of displayed attachments a switch replaced, closed outside the lock.
@@ -455,6 +459,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         var paintIsLate = false
         var paintDeadline = ProcessInfo.processInfo.systemUptime + 0.2
         var history = CoreTerminalPresentation.attachHistory
+        /// Attached with its screen alone: the history that it is owed.
+        var debt: CoreHistoryDebt?
         /// A new find has tried (or is trying) a deeper attach for this attachment, and one a switch made is born so:
         /// opening the bar again never starts another replay (#483).
         var findTried = false
@@ -464,6 +470,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         /// time its paint may stay quiet until.
         var replacesID: UInt64 = 0
         var candidateStartedAt: TimeInterval = 0
+        var candidateLimits = CoreFindWidening.Limits.find
         var candidateQuietUntil: TimeInterval = 0
         /// Since when the candidate could take the pane's place: its paint is complete, and holds more.
         var candidateReadySince: TimeInterval?
@@ -638,7 +645,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             return HerdrPaneScrollback(generation: generation, topRow: state.topRow, minRow: state.minRow,
                                        totalRows: state.totalRows, cols: state.cols,
                                        viewportRows: state.viewportRows, isAlternateScreen: state.isAlternateScreen,
-                                       move: moveGeneration == generation ? move : nil)
+                                       move: moveGeneration == generation ? move : nil,
+                                       isLoadingHistory: debt?.isAsked == true && !state.isAlternateScreen)
         }
 
         /// Whether this stream, which is shown, and the one of `candidate` are at the same output, as far as can be told now.
@@ -782,7 +790,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                                   quiet + $0.candidateSettling, quiet + CoreFindWidening.settling.upperBound]
                     }
                     return CoreFindWidening.nextCheck(quietUntil: $0.candidateQuietUntil, started: $0.candidateStartedAt,
-                                                      painted: $0.initialModesReady, times: times, now: now)
+                                                      painted: $0.initialModesReady, times: times, now: now, limits: $0.candidateLimits)
                 }
                 if let nextComposeDeadline, !attachments.values.contains(where: \.awaitingInitialPaint) { deadlines.append(nextComposeDeadline) }
                 return .now() + max(0, (deadlines.min() ?? (now + 0.25)) - now)
@@ -1041,6 +1049,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             do {
                 try connection.send(CoreFrame(channel: channel, kind: .data, payload: bytes), ifActiveGeneration: generation)
             } catch { return .notReady }
+            lock.withLock { lastKeyAt = ProcessInfo.processInfo.systemUptime }
             // What typing does around a write, once it went: back to the live screen, and the
             // answer may bypass visual pacing. A write that failed changes nothing, so a retry
             // does not register it twice.
@@ -1068,6 +1077,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let lockStart = TerminalPipelineMetrics.now()
         let (connection, channel, channelGeneration, bytes, accepted, redraw, lockEnd) = lock.withLock { () -> (CoreConnection?, UInt32?, UUID?, Data?, Bool, Bool, UInt64) in
             let lockEnd = TerminalPipelineMetrics.now()
+            if event.isTyped { lastKeyAt = ProcessInfo.processInfo.systemUptime }
             guard held.isConnected else {
                 if event.isTyped { held.refuse(paneID) }
                 return (nil, nil, nil, nil, false, false, lockEnd)
@@ -1151,6 +1161,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     }
                 }
                 let input = Self.mouseInput(mouse, to: emulator)
+                // Past the top of what there is.
+                if input.scrolled, case .scrollUp = mouse.kind, emulator.scrollPosition.offset == 0 { askForHistory(of: paneID, deep: false) }
                 // A press that returned to the live screen is not reported, nor is the rest of it.
                 if case .down = mouse.kind, input.scrolled { attachments[paneID]?.swallowsClick = true }
                 if input.scrolled { dirty = true }
@@ -1322,7 +1334,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             // the window's search waits for its next attach, and the bar shows nothing meanwhile.
             guard let attachment = attachments[paneID] else { return nil }
             if let status = attachment.emulator.searchStatus() {
-                return TerminalFindStatus(total: status.total, index: status.selected, complete: status.complete)
+                // The older lines that the find asked for are on their way: this is not all.
+                let isPartial = attachment.debt?.isAsked == true && !attachment.emulator.isAlternateScreen
+                return TerminalFindStatus(total: status.total, index: status.selected, complete: status.complete && !isPartial)
             }
             // The window's search is on this pane but has not started on this attachment yet (between the
             // attach and the end of its paint): in progress, not "No results".
@@ -1662,6 +1676,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     try? attachments[terminal]?.emulator.resize(cols: rect.width, rows: rect.height,
                                                                 cellWidth: size.0, cellHeight: size.1)
                     attachments[terminal]?.rect = rect
+                    attachments[terminal]?.debt?.resized(now: ProcessInfo.processInfo.systemUptime)
                     attachments[terminal]?.recordSent(rect)
                     attachments[terminal]?.grid = Self.blankGrid(cols: rect.width, rows: rect.height)
                     dirty = true
@@ -1674,13 +1689,14 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         }
     }
 
-    // MARK: A deeper attach for a new find (#483)
+    // MARK: More history on a second stream: for a new find (#483), and for a pane whose screen came first (#561)
 
     /// The bar opened on `paneID` (a new ⌘F, or ⌘F with the bar open): tries once, per attachment, to attach the pane with
     /// `CoreFindWidening.history` lines, beside the one shown. Nothing happens when this attachment was tried, the pane is
-    /// watched only, or a candidate is already there. The layout pass starts it.
+    /// watched only, or a candidate is already there. The layout pass starts it. A pane that is owed its history gets all of it.
     func widenHistory(in paneID: String) {
         let asked = lock.withLock { () -> Bool in
+            if askForHistory(of: paneID, deep: true) { return true }
             guard connection != nil, !cancelled, windowFocused == true, widening[paneID] == nil,
                   let live = attachments[paneID], !live.observing, !live.findTried, !live.remotelyClosed,
                   live.initialModesReady else { return false }
@@ -1691,17 +1707,35 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         if asked { wake.signal() }
     }
 
+    func loadHistory(in paneID: String) {
+        if lock.withLock({ askForHistory(of: paneID, deep: false) }) { wake.signal() }
+    }
+
+    /// Called with `lock` held: someone waits for the history that `terminal` is owed. False when it is owed none.
+    @discardableResult
+    private func askForHistory(of terminal: String, deep: Bool) -> Bool {
+        guard attachments[terminal]?.debt != nil else { return false }
+        attachments[terminal]?.debt?.ask(deep: deep)
+        dirty = true
+        return true
+    }
+
     /// The bar closed: a candidate still being painted is dropped and its try is spent, because a switch some seconds later
-    /// would take someone who is reading or selecting to the bottom of the pane.
+    /// would take someone who is reading or selecting to the bottom of the pane. A history that a pane is owed goes on, the
+    /// usual one: it is not the find's.
     func cancelWidening() {
-        let dropped = lock.withLock { () -> Bool in
+        let changed = lock.withLock { () -> Bool in
             wideningRequests = []
-            wideningAttaches = [:]
-            let panes = Array(widening.keys)
+            for (terminal, attachment) in attachments where attachment.debt?.isAsked == true {
+                attachments[terminal]?.debt?.withdrawDeep()
+                dirty = true
+            }
+            wideningAttaches = wideningAttaches.filter { $0.value.lines < CoreFindWidening.history }
+            let panes = widening.filter { $0.value.history >= CoreFindWidening.history }.keys
             panes.forEach(dropCandidate)
-            return !panes.isEmpty
+            return dirty || !panes.isEmpty
         }
-        if dropped { wake.signal() }
+        if changed { wake.signal() }
     }
 
     /// Called with `lock` held: output of the stream that is shown for `terminal` reaches its inbox, with what the drain
@@ -1722,6 +1756,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             }
         }
         attachments[terminal]?.inbox.append(data)
+        recentBytes.add(data.count, now: ProcessInfo.processInfo.systemUptime)
     }
 
     /// The pane a key was typed in whose echo has not arrived yet, for tests.
@@ -1738,6 +1773,22 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         guard let candidate = widening.removeValue(forKey: terminal) else { return }
         wideningDiscards.append((candidate.channel, candidate.channelGeneration, false))
         stopFollowing(terminal, id: candidate.replacesID)
+    }
+
+    /// Called with `lock` held: whether nothing deeper is left to try for `terminal`, whose second stream had `lines`. A find that
+    /// came while the usual history did wants all of it, and asks again now.
+    private func isDeepest(_ terminal: String, having lines: Int, owed debt: CoreHistoryDebt?) -> Bool {
+        if lines >= CoreFindWidening.history { return true }
+        guard debt?.lines == CoreFindWidening.history else { return false }
+        wideningRequests.append(terminal)
+        return true
+    }
+
+    /// Called with `lock` held: the second stream did not bring `terminal` what it was opened for. A pane that is owed its
+    /// history gets another try, when `CoreHistoryDebt` says.
+    private func candidateFailed(_ terminal: String, _ drop: CoreFindWidening.Drop?) {
+        attachments[terminal]?.debt?.failed(drop, now: ProcessInfo.processInfo.systemUptime)
+        if attachments[terminal]?.debt != nil { dirty = true }
     }
 
     /// Called with `lock` held: the output of the attachment shown is no longer kept to compare it.
@@ -1793,11 +1844,23 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 paintComplete: candidate.initialModesReady,
                 candidateRows: { candidate.emulator.scrollPosition.total }, candidateColumns: candidate.emulator.cols,
                 displayedRows: { live.emulator.scrollPosition.total }, displayedColumns: live.emulator.cols,
-                margin: live.emulator.scrollPosition.length, now: now, started: candidate.candidateStartedAt,
-                quietUntil: candidate.candidateQuietUntil)
+                // What is owed may be a few lines, but the blank row above the screen is none.
+                margin: live.debt == nil ? live.emulator.scrollPosition.length : 1, now: now, started: candidate.candidateStartedAt,
+                quietUntil: candidate.candidateQuietUntil, limits: candidate.candidateLimits)
             switch verdict {
             case .wait: widening[terminal]?.candidateReadySince = nil
-            case .drop: dropCandidate(terminal)
+            case .drop(let drop):
+                dropCandidate(terminal)
+                if drop == .notMore {
+                    // The pane has as much already.
+                    if live.debt != nil {
+                        attachments[terminal]?.debt = nil
+                        attachments[terminal]?.findTried = isDeepest(terminal, having: candidate.history, owed: live.debt)
+                        dirty = true
+                    }
+                } else {
+                    candidateFailed(terminal, drop)
+                }
             case .switchToCandidate:
                 let since = candidate.candidateReadySince ?? now
                 candidate.candidateReadySince = since
@@ -1824,8 +1887,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                     holds: selected != nil || !live.emulator.isAtBottom && !isOnNewestMatch, now: now, since: since)
                 switch step {
                 case .wait: break
-                case .drop:
+                case .drop(let drop):
                     dropCandidate(terminal)
+                    candidateFailed(terminal, drop)
                     // The pane still has only the usual history: a new find may ask again.
                     attachments[terminal]?.findTried = false
                 case .change(let keeping):
@@ -1863,7 +1927,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         candidate.swallowsClick = live.swallowsClick
         candidate.draining = live.draining
         candidate.sizesSent = live.sizesSent
-        candidate.findTried = true
+        candidate.findTried = isDeepest(terminal, having: candidate.history, owed: live.debt)
         candidate.output = nil
         candidate.barrierSeq = max(live.barrierSeq, candidate.barrierSeq)
         candidate.grid = Self.blankGrid(cols: candidate.emulator.cols, rows: candidate.emulator.rows)
@@ -1882,23 +1946,41 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         dirty = true
     }
 
-    /// Starts the candidates asked for, outside the lock. A refusal, an error or a change under it just ends the try: the
-    /// displayed attachment stays, the tree is not reloaded and nothing is repeated.
+    /// Starts the candidates asked for, and those whose turn it is, outside the lock. A refusal, an error or a change under it
+    /// just ends the try: the displayed attachment stays and the tree is not reloaded. Only a pane that is owed its history is
+    /// tried again.
     private func startCandidates(on connection: CoreConnection) {
-        let asked = lock.withLock { () -> [String] in
+        let asked = lock.withLock { () -> [(id: String, lines: Int)] in
             defer { wideningRequests = [] }
-            return wideningRequests
+            return wideningRequests.map { ($0, CoreFindWidening.history) } + dueHistories()
         }
-        for terminal in asked { startCandidate(terminal, on: connection) }
+        for (terminal, lines) in asked { startCandidate(terminal, lines: lines, on: connection) }
+    }
+
+    /// Called with `lock` held.
+    private func dueHistories() -> [(id: String, lines: Int)] {
+        guard attachments.values.contains(where: { $0.debt != nil }), windowFocused == true, isTerminalPanelVisible,
+              let tab, tab.id == wantedTab else { return [] }
+        let shown = CoreLayout.visible(tab.root, zoomed: shownZoom).terminals
+        let panes = (shown.filter { $0 == focusedPane } + shown.filter { $0 != focusedPane }).map { terminal in
+            let attachment = attachments[terminal]
+            return CoreHistoryTurn.Pane(id: terminal, hasPicture: attachment.map { $0.initialModesReady || $0.remotelyClosed } ?? false,
+                                        isOnAlternateScreen: attachment?.emulator.isAlternateScreen ?? false,
+                                        isLoading: widening[terminal] != nil || wideningAttaches[terminal] != nil,
+                                        debt: attachment?.remotelyClosed == true ? nil : attachment?.debt)
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        return CoreHistoryTurn.next(panes, lastKey: lastKeyAt, received: recentBytes.total(now: now), lineIsSlow: lineSpeed.isSlow, now: now)
     }
 
     /// Asks for the attach on a thread of its own: on a slow line the answer takes a while, and the pane shown goes on being
     /// drawn and typed into meanwhile.
-    private func startCandidate(_ terminal: String, on connection: CoreConnection) {
+    private func startCandidate(_ terminal: String, lines: Int, on connection: CoreConnection) {
         let asked = lock.withLock { () -> (attach: UInt64, liveID: UInt64, rect: HerdrRect)? in
             guard widening[terminal] == nil, let live = replaceable(terminal), live.initialModesReady else { return nil }
             nextAttachmentID &+= 1
-            wideningAttaches[terminal] = nextAttachmentID
+            wideningAttaches[terminal] = (nextAttachmentID, lines)
+            lineSpeed.began()
             // From here on: what came before is in the picture the second stream starts with.
             attachments[terminal]?.output = CoreOutputTail()
             attachments[terminal]?.repliesBefore = live.emulator.replyCount
@@ -1907,7 +1989,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         guard let asked else { return }
         Task.detached(priority: .userInitiated) { [weak self] in
             _ = await BlockingWork.run(priority: .userInitiated, limited: false) { [weak self] in
-                self?.attachCandidate(terminal, attach: asked.attach, replacing: asked.liveID, rect: asked.rect, on: connection)
+                self?.attachCandidate(terminal, lines: lines, attach: asked.attach, replacing: asked.liveID, rect: asked.rect, on: connection)
             }
         }
     }
@@ -1920,23 +2002,27 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     }
 
     /// Runs on a thread of its own: anything may have changed when the answer comes, and then its stream is closed.
-    private func attachCandidate(_ terminal: String, attach: UInt64, replacing liveID: UInt64, rect: HerdrRect,
+    private func attachCandidate(_ terminal: String, lines: Int, attach: UInt64, replacing liveID: UInt64, rect: HerdrRect,
                                  on connection: CoreConnection) {
         let attachStart = TerminalPipelineMetrics.now()
         func report(_ outcome: String, channel: UInt32? = nil) {
             TerminalPipelineMetrics.shared?.span("core-attach", start: attachStart,
-                detail: "result=\(outcome),observe=false,history=\(CoreFindWidening.history),candidate=true,channel=\(channel.map(String.init) ?? "none"),cols=\(rect.width),rows=\(rect.height),rect=\(rect.x):\(rect.y):\(rect.width):\(rect.height)")
+                detail: "result=\(outcome),observe=false,history=\(lines),candidate=true,channel=\(channel.map(String.init) ?? "none"),cols=\(rect.width),rows=\(rect.height),rect=\(rect.x):\(rect.y):\(rect.width):\(rect.height)")
         }
         func ended() {
             lock.withLock {
-                if wideningAttaches[terminal] == attach { wideningAttaches[terminal] = nil }
+                // Unless it was given up before: then nothing failed.
+                if wideningAttaches[terminal]?.attach == attach {
+                    wideningAttaches[terminal] = nil
+                    if attachments[terminal]?.id == liveID, attachments[terminal]?.rect == rect { candidateFailed(terminal, nil) }
+                }
                 stopFollowing(terminal, id: liveID)
             }
         }
         let (cell, colors) = lock.withLock { ((cellWidth, cellHeight), theme) }
         // `resumed`: this attach must not take the terminal's size back from another viewer, as attaching does otherwise.
         var params: [String: Any] = ["terminal": terminal, "cols": rect.width, "rows": rect.height,
-                                     "history": CoreFindWidening.history, "observe": false, "resumed": true]
+                                     "history": lines, "observe": false, "resumed": true]
         if let colors {
             params["display"] = ["fg": colors.foreground.hex, "bg": colors.background.hex,
                                  "cursor": colors.cursor.hex, "cell": [cell.0, cell.1]]
@@ -1965,19 +2051,20 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         connection.holdBack(channel: channel, generation: channelGeneration)
         // No `onReply` and no clipboard hook: the displayed attachment answers Core's queries, never the candidate.
         let accepted = lock.withLock { () -> Bool in
-            guard wideningAttaches[terminal] == attach else { return false }
+            guard wideningAttaches[terminal]?.attach == attach else { return false }
             wideningAttaches[terminal] = nil
             guard self.connection === connection, widening[terminal] == nil,
                   let live = replaceable(terminal), live.id == liveID, live.rect == rect else { return false }
             let now = ProcessInfo.processInfo.systemUptime
             var candidate = Attachment(id: attach, terminal: terminal, channel: channel, channelGeneration: channelGeneration,
-                                       emulator: emulator, rect: rect, observing: false, history: CoreFindWidening.history,
+                                       emulator: emulator, rect: rect, observing: false, history: lines,
                                        grid: [], measurementConnection: connection, measurementGeneration: generation)
             candidate.findTried = true
             candidate.automatic = connection.hello?.features.contains("automatic_input") == true && result.automaticInput == true
             candidate.replacesID = liveID
             candidate.candidateStartedAt = now
-            candidate.candidateQuietUntil = now + CoreFindWidening.paintQuiet
+            candidate.candidateLimits = live.debt != nil || backend.target.isRemote ? .history : .find
+            candidate.candidateQuietUntil = now + candidate.candidateLimits.quiet
             candidate.candidateSettling = min(max(2 * (now - asked), CoreFindWidening.settling.lowerBound), CoreFindWidening.settling.upperBound)
             candidate.output = CoreOutputTail()
             widening[terminal] = candidate
@@ -1995,7 +2082,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                 let now = ProcessInfo.processInfo.systemUptime
                 if let candidate = self.widening[terminal], candidate.channel == channel, candidate.channelGeneration == channelGeneration {
                     self.widening[terminal]?.inbox.append(data)
-                    self.widening[terminal]?.candidateQuietUntil = CoreFindWidening.quietUntil(
+                    if !candidate.initialModesReady { self.lineSpeed.received(data.count, now: now) }
+                    self.widening[terminal]?.candidateQuietUntil = candidate.candidateLimits.quietUntil(
                         now: now, hadBytes: !data.isEmpty, current: candidate.candidateQuietUntil, started: candidate.candidateStartedAt)
                 } else if self.attachments[terminal]?.channel == channel, self.attachments[terminal]?.channelGeneration == channelGeneration {
                     // After a switch this stream is the pane's.
@@ -2008,6 +2096,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             self.lock.withLock {
                 if self.widening[terminal]?.channelGeneration == channelGeneration {
                     self.dropCandidate(terminal)
+                    self.candidateFailed(terminal, nil)
                 } else if self.attachments[terminal]?.channelGeneration == channelGeneration {
                     self.attachments[terminal]?.remotelyClosed = true
                     self.invalidateTree()
@@ -2051,7 +2140,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
     /// terminal's size from the window someone is typing in, and follows the size Core reports.
     private func attach(_ terminal: String, rect: HerdrRect, cell: (Int, Int),
                         colors: (foreground: TerminalRGB, background: TerminalRGB, cursor: TerminalRGB, ansi: [TerminalRGB])?,
-                        observe: Bool, history: Int = CoreTerminalPresentation.attachHistory, on connection: CoreConnection) throws {
+                        observe: Bool, withoutHistory: Bool = false, on connection: CoreConnection) throws {
+        // At the end of an SSH line nobody waits for a history to type: it comes after the screen, on a second stream (#561).
+        let history = withoutHistory || backend.target.isRemote && !observe ? 0 : Self.attachHistory
         let attachStart = TerminalPipelineMetrics.now()
         func report(_ outcome: String, channel: UInt32? = nil, cols: Int = 0, rows: Int = 0) {
             TerminalPipelineMetrics.shared?.span("core-attach", start: attachStart,
@@ -2144,7 +2235,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             attachments[terminal] = Attachment(id: nextAttachmentID, terminal: terminal, channel: channel,
                                                channelGeneration: channelGeneration, emulator: emulator, rect: rect, observing: observe,
                                                followsSizeEvents: followsSizeEvents, swallowsClick: swallowsClick,
-                                               history: history, pendingImages: carried, pendingWatcher: watched,
+                                               history: history, debt: history == 0 ? CoreHistoryDebt() : nil, pendingImages: carried, pendingWatcher: watched,
                                                grid: Self.blankGrid(cols: cols, rows: rows), measurementConnection: connection, measurementGeneration: generation)
             if !observe {
                 attachments[terminal]?.recordSent(rect)
@@ -2361,7 +2452,7 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
             }
             guard let state else { continue }
             try attach(attachment.terminal, rect: state.rect, cell: state.cell,
-                       colors: state.colors, observe: false, history: 0, on: connection)
+                       colors: state.colors, observe: false, withoutHistory: true, on: connection)
             if lock.withLock({ attachments[attachment.terminal]?.channel != attachment.channel }) {
                 connection.retireInput(generation: attachment.channelGeneration)
                 connection.discard(channel: attachment.channel, ifActiveGeneration: attachment.channelGeneration)

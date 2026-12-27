@@ -1183,9 +1183,15 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertEqual(deepAttaches(), 1)
     }
 
-    /// Only a local core is asked: replaying up to 5 MB over SSH is not measured.
-    func testAPaneOfAnSSHCoreIsNotAskedForADeeperAttach() async throws {
-        paintsByDepth()
+    /// Over SSH too (#561): the screen first, then all that core keeps. The bar searches meanwhile, and then says how far it reached.
+    func testAFindInAPaneOfAnSSHCoreReachesAllThatCoreKeeps() async throws {
+        core.greeting = [CoreTarget.banner]
+        HerdrStore.makeCoreBackend = { [core] _, machine in
+            CoreSessionBackend(target: CoreTarget(executable: "/fake/ssh", arguments: [machine?.target ?? ""], banner: CoreTarget.banner),
+                               makeTransport: { _ in core!.connect() })
+        }
+        let printed = (0..<3000).map { $0 % 10 == 0 ? "needle \($0)" : "line \($0)" }
+        core.initialPaintForAttach = { FakeCore.paint(lines: printed, history: $0["history"] as? Int ?? 0, rows: 30) }
         let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
         let remote = HerdrStore()
         defer { remote.stop() }
@@ -1195,20 +1201,18 @@ final class HerdrStoreCoreTests: XCTestCase {
         remote.setPresentationActive(true)
         await waitUntil("connected") { remote.isConnected }
         remote.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
-        await waitUntil("painted") { (remote.terminalSearchedLines() ?? 0) > 100 }
+        await waitUntil("painted") { remote.findsInTerminal && (remote.terminalSearchedLines() ?? 0) >= 30 }
+        XCTAssertEqual(core.callsTo("terminal.attach").first?.params["history"] as? Int, 0)
         remote.widenTerminalFindHistory()
-        try await Task.sleep(for: .milliseconds(400))
-        XCTAssertEqual(deepAttaches(), 0)
-        XCTAssertLessThan(remote.terminalSearchedLines() ?? 0, 2000, "the note keeps its reach")
-        // The same core as a local connection is asked.
-        store.updateTerminalHost(theme: theme, focused: true)
-        store.connect(toCore: "wooloo-ui-test")
-        store.setPresentationActive(true)
-        await waitUntil("connected") { store.isConnected }
-        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
-        await waitUntil("painted") { (store.terminalSearchedLines() ?? 0) > 100 }
-        store.widenTerminalFindHistory()
-        await waitUntil("a local pane is asked") { self.deepAttaches() == 1 }
+        _ = await remote.findInTerminal("needle", older: true)
+        await waitUntil("the search runs on all of it") {
+            remote.terminalFindStatus() == TerminalFindStatus(total: 300, index: 1, complete: true)
+        }
+        XCTAssertEqual(deepAttaches(), 1)
+        let lines = try XCTUnwrap(remote.terminalSearchedLines())
+        XCTAssertGreaterThan(lines, 2900)
+        XCTAssertEqual(TerminalFindBar.reachNote(status: remote.terminalFindStatus(), lines: lines),
+                       "Searched the last \(lines.formatted(.number)) lines")
     }
 
     /// Nothing but a new find asks: a pane change and the connection becoming established do not.

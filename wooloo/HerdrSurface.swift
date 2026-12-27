@@ -245,6 +245,8 @@ struct HerdrPaneScrollback: Equatable, Sendable {
     let isAlternateScreen: Bool
     /// Set when another attachment took the pane's place without a change on screen: where the rows of the old one are now.
     var move: HerdrHistoryMove? = nil
+    /// The older lines are on their way, and someone waits for them.
+    var isLoadingHistory = false
 }
 
 struct HerdrSurface: Equatable {

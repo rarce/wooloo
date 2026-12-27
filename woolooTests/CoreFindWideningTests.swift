@@ -35,9 +35,9 @@ final class CoreFindWideningTests: XCTestCase {
     }
 
     func testTheQuietEndIsPushedBackByBytesAndCappedByTheLimit() {
-        XCTAssertEqual(CoreFindWidening.quietUntil(now: 1, hadBytes: true, current: 0.2, started: 0), 1 + CoreFindWidening.paintQuiet, accuracy: 1e-9)
-        XCTAssertEqual(CoreFindWidening.quietUntil(now: 1, hadBytes: false, current: 0.2, started: 0), 0.2, accuracy: 1e-9)
-        XCTAssertEqual(CoreFindWidening.quietUntil(now: 9.95, hadBytes: true, current: 9.9, started: 0), 10, accuracy: 1e-9)
+        XCTAssertEqual(CoreFindWidening.Limits.find.quietUntil(now: 1, hadBytes: true, current: 0.2, started: 0), 1 + CoreFindWidening.Limits.find.quiet, accuracy: 1e-9)
+        XCTAssertEqual(CoreFindWidening.Limits.find.quietUntil(now: 1, hadBytes: false, current: 0.2, started: 0), 0.2, accuracy: 1e-9)
+        XCTAssertEqual(CoreFindWidening.Limits.find.quietUntil(now: 9.95, hadBytes: true, current: 9.9, started: 0), 10, accuracy: 1e-9)
         XCTAssertEqual(CoreFindWidening.nextCheck(quietUntil: 3, started: 0), 3)
         XCTAssertEqual(CoreFindWidening.nextCheck(quietUntil: 30, started: 0), 10)
     }
@@ -151,5 +151,149 @@ final class CoreFindWideningTests: XCTestCase {
                 }
             }
         }
+    }
+
+    // MARK: The history of a pane whose screen came first (#561)
+
+    private typealias Pane = CoreHistoryTurn.Pane
+
+    /// A pane whose picture is in and that is owed its history, last of the tab's by default.
+    private func pane(_ id: String, picture: Bool = true, alternate: Bool = false, loading: Bool = false, owed: Bool = true,
+                      _ change: (inout CoreHistoryDebt) -> Void = { _ in }) -> Pane {
+        var debt = CoreHistoryDebt()
+        change(&debt)
+        return Pane(id: id, hasPicture: picture, isOnAlternateScreen: alternate, isLoading: loading, debt: owed ? debt : nil)
+    }
+
+    private func next(_ panes: [Pane], lastKey: TimeInterval = 0, received: Int = 0, slow: Bool = false, now: TimeInterval = 100) -> [String] {
+        CoreHistoryTurn.next(panes, lastKey: lastKey, received: received, lineIsSlow: slow, now: now).map { "\($0.id):\($0.lines)" }
+    }
+
+    func testAHistoryComesByItselfOneAtATimeOnceEveryPaneHasItsPictureAndItIsQuiet() {
+        XCTAssertEqual(next([pane("a"), pane("b")]), ["a:2000"], "The first is the focused one")
+        XCTAssertEqual(next([pane("a", owed: false), pane("b")]), ["b:2000"])
+        XCTAssertEqual(next([pane("a", owed: false), pane("b", owed: false)]), [], "Nothing is owed")
+        XCTAssertEqual(next([pane("a", loading: true), pane("b")]), [], "One at a time")
+        XCTAssertEqual(next([pane("a", owed: false), pane("b"), pane("c", picture: false, owed: false)]), [], "c has no picture yet")
+        // A key, whatever pane it went to.
+        XCTAssertEqual(next([pane("a")], lastKey: 99.51), [])
+        XCTAssertEqual(next([pane("a")], lastKey: 99.5), ["a:2000"])
+        // Output: an agent that redraws its status line does not hold it up, a build does.
+        XCTAssertEqual(next([pane("a")], received: 64 * 1024 - 1), ["a:2000"])
+        XCTAssertEqual(next([pane("a")], received: 64 * 1024), [])
+        // Nobody can scroll there: another pane's turn, and its own when the program leaves.
+        XCTAssertEqual(next([pane("a", alternate: true), pane("b")]), ["b:2000"])
+        XCTAssertEqual(next([pane("a", alternate: true)]), [])
+    }
+
+    func testOnASlowLineAHistoryWaitsUntilSomeoneAsks() {
+        XCTAssertEqual(next([pane("a"), pane("b")], slow: true), [])
+        XCTAssertEqual(next([pane("a"), pane("b") { $0.ask(deep: false) }], slow: true), ["b:2000"])
+        XCTAssertEqual(next([pane("a") { $0.ask(deep: true) }], slow: true), ["a:50000"])
+    }
+
+    func testWhatSomeoneAsksForWaitsForNothingButItsOwnPicture() {
+        let asked = pane("b") { $0.ask(deep: false) }
+        XCTAssertEqual(next([pane("a", loading: true), asked, pane("c", picture: false)], lastKey: 100, received: 1 << 20), ["b:2000"])
+        XCTAssertEqual(next([pane("a"), asked]), ["b:2000"], "and goes first")
+        XCTAssertEqual(next([pane("a", picture: false) { $0.ask(deep: false) }]), [])
+        XCTAssertEqual(next([pane("a", alternate: true) { $0.ask(deep: true) }]), [])
+        XCTAssertEqual(next([pane("a", loading: true) { $0.ask(deep: false) }]), [], "It is on its way")
+        // A find reaches further than a scroll, whichever came first.
+        XCTAssertEqual(next([pane("a") { $0.ask(deep: true); $0.ask(deep: false) }]), ["a:50000"])
+        // The bar closed: what only the find wanted waits for its turn again, what a scroll asked for does not.
+        XCTAssertEqual(next([pane("a") { $0.ask(deep: true); $0.withdrawDeep() }], slow: true), [])
+        XCTAssertEqual(next([pane("a") { $0.ask(deep: true); $0.withdrawDeep() }]), ["a:2000"])
+        XCTAssertEqual(next([pane("a") { $0.ask(deep: false); $0.ask(deep: true); $0.withdrawDeep() }], slow: true), ["a:2000"])
+    }
+
+    func testAHistoryThatFailsIsTriedThreeTimesOrWhenSomeoneAsks() {
+        // Cut on the way, or refused.
+        XCTAssertEqual(next([pane("a") { $0.failed(.late, now: 95.1) }]), [])
+        XCTAssertEqual(next([pane("a") { $0.failed(.late, now: 95) }]), ["a:2000"])
+        XCTAssertEqual(next([pane("a") { $0.failed(.late, now: 95.1) }, pane("b")]), ["b:2000"], "Nobody waits for it")
+        // Core painted the screen again, or the text had no place: at the next quiet moment.
+        for drop in [CoreFindWidening.Drop.cut, .place, .otherColumns] {
+            XCTAssertEqual(next([pane("a") { $0.failed(drop, now: 99.5) }]), ["a:2000"], "\(drop)")
+            XCTAssertEqual(next([pane("a") { $0.failed(drop, now: 99.6) }]), [], "\(drop)")
+        }
+        func afterThree(_ change: (inout CoreHistoryDebt) -> Void) -> Pane {
+            pane("a") { debt in
+                for time in [10.0, 20, 30] { debt.failed(.late, now: time) }
+                change(&debt)
+            }
+        }
+        XCTAssertEqual(next([afterThree { _ in }]), [])
+        XCTAssertEqual(next([afterThree { $0.ask(deep: false) }]), ["a:2000"])
+        XCTAssertEqual(next([afterThree { $0.ask(deep: false); $0.failed(.late, now: 40) }]), [], "Once for each time someone asks")
+        // Asking again and again, as a scroll does, asks core no more often.
+        XCTAssertEqual(next([pane("a") { $0.failed(.late, now: 98); $0.ask(deep: false) }]), [])
+        // What a person waits for goes on being tried, and the notice stays; after the third time it goes.
+        var debt = CoreHistoryDebt()
+        debt.ask(deep: false)
+        for time in [10.0, 20] { debt.failed(.late, now: time); XCTAssertTrue(debt.isAsked) }
+        debt.failed(.late, now: 30)
+        XCTAssertFalse(debt.isAsked)
+        // Core could not send everything it keeps: the usual history then.
+        XCTAssertEqual(next([pane("a") { $0.ask(deep: true); $0.failed(.cut, now: 90) }], slow: true), ["a:2000"])
+        XCTAssertEqual(next([pane("a") { $0.ask(deep: true); $0.failed(.late, now: 90) }], slow: true), ["a:50000"])
+    }
+
+    func testAHistoryWaitsUntilTheSizeIsStill() {
+        XCTAssertEqual(next([pane("a") { $0.resized(now: 99.6) }]), [])
+        XCTAssertEqual(next([pane("a") { $0.resized(now: 99.5) }]), ["a:2000"])
+        XCTAssertEqual(next([pane("a") { $0.ask(deep: false); $0.resized(now: 99.6) }]), [], "Asked for or not")
+        XCTAssertEqual(next([pane("a") { debt in for time in 1...9 { debt.resized(now: Double(time)) } }]), ["a:2000"], "It is no failure")
+        XCTAssertEqual(next([pane("a") { $0.failed(.late, now: 99); $0.resized(now: 99.2) }]), [], "Nor does it bring one forward")
+    }
+
+    func testTheSpeedOfTheLineIsThatOfAHistorysFirstWindow() {
+        /// A history of `bytes` that comes in pieces of 4 KiB at `speed`, from `start` on.
+        func line(_ speed: Double, bytes: Int, then rest: Double? = nil) -> CoreLineSpeed {
+            var line = CoreLineSpeed(), now = 10.0, came = 0
+            line.began()
+            while came < bytes {
+                let piece = min(4096, bytes - came)
+                now += Double(piece) / (came >= CoreConnection.streamWindow ? rest ?? speed : speed)
+                came += piece
+                line.received(piece, now: now)
+            }
+            return line
+        }
+        XCTAssertFalse(CoreLineSpeed().isSlow, "Not known: the first history comes by itself")
+        XCTAssertTrue(line(250_000, bytes: 1 << 20).isSlow)
+        XCTAssertFalse(line(275_000, bytes: 1 << 20).isSlow, "256 KiB in under a second")
+        XCTAssertTrue(line(60_000, bytes: 100_000).isSlow, "Less than a window says it too")
+        XCTAssertFalse(line(60_000, bytes: 20_000).isSlow, "but not a few bytes")
+        XCTAssertFalse(line(1_000_000, bytes: 1 << 20, then: 100_000).isSlow, "After the first window it is held back, and says nothing of the line")
+        // The next one tells anew.
+        var changed = line(60_000, bytes: 1 << 20)
+        changed.began()
+        XCTAssertTrue(changed.isSlow, "until it has said something")
+        for index in 0..<64 { changed.received(4096, now: 100 + Double(index) / 1000) }
+        XCTAssertFalse(changed.isSlow)
+    }
+
+    func testTheOutputOfTheLastHalfSecond() {
+        var recent = CoreRecentBytes()
+        recent.add(1000, now: 10)
+        recent.add(500, now: 10.3)
+        XCTAssertEqual(recent.total(now: 10.3), 1500)
+        XCTAssertEqual(recent.total(now: 10.5), 500)
+        XCTAssertEqual(recent.total(now: 11), 0)
+    }
+
+    /// A slow line takes long, and that is no reason to throw away what came.
+    func testAHistoryEndsOnlyWhenNothingComes() {
+        let limits = CoreFindWidening.Limits.history
+        XCTAssertEqual(limits.quietUntil(now: 60, hadBytes: true, current: 50, started: 0), 70)
+        XCTAssertEqual(limits.quietUntil(now: 60, hadBytes: false, current: 65, started: 0), 65)
+        func verdict(_ now: TimeInterval, quiet: TimeInterval) -> CoreFindWidening.Verdict {
+            CoreFindWidening.verdict(paintComplete: false, candidateRows: { 0 }, candidateColumns: 80, displayedRows: { 0 }, displayedColumns: 80,
+                                     margin: 1, now: now, started: 0, quietUntil: quiet, limits: limits)
+        }
+        XCTAssertEqual(verdict(60, quiet: 60.1), .wait)
+        XCTAssertEqual(verdict(60, quiet: 60), .drop(.late))
+        XCTAssertEqual(CoreFindWidening.nextCheck(quietUntil: 60, started: 0, limits: limits), 60)
     }
 }

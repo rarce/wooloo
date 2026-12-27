@@ -710,6 +710,19 @@ final class TerminalMouseTests: XCTestCase {
         XCTAssertEqual(selected.last, .some(nil))
     }
 
+    /// #561: Select All wants the older lines too, which a pane at the end of an SSH line may not have yet.
+    func testSelectAllAsksForTheHistoryOfItsPane() {
+        var asked: [String] = []
+        show(historySurface(revision: 1, leftTop: 10))
+        view.loadHistory = { asked.append($0) }
+        view.selectAll(nil)
+        XCTAssertEqual(asked, ["w1:p1"])
+        // A full-screen program has none.
+        TerminalRenderHarness.show(historySurface(revision: 2, leftTop: 0, leftAlt: true), in: view)
+        view.selectAll(nil)
+        XCTAssertEqual(asked, ["w1:p1"])
+    }
+
     /// Where the same text was not found, nothing is selected rather than something else.
     func testHistorySelectionGoesWhenItsTextIsNotInTheNewAttachment() {
         show(historySurface(revision: 1, leftTop: 10))
