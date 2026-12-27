@@ -893,6 +893,28 @@ final class CoreKittyImageTests: XCTestCase {
         await rig.stop()
     }
 
+    /// Starting a watcher waits for Core: the tab the window went to comes first (#561).
+    @MainActor
+    func testTheNextTabIsNotKeptWaitingByAWatcher() async throws {
+        let rig = Rig(focused: true, owner: self, watches: true)
+        defer { Task { await rig.stop() } }
+        rig.start()
+        try await rig.wait("first attach") { rig.channels().count == 1 }
+        rig.server?.send(transmit(31) + place(31) + placeholders(31), on: rig.channels()[0])
+        try await rig.wait("the image on screen") { rig.surfaces(of: "t1").contains { $0.graphics.count == 2 } }
+        rig.core.update { $0.holdReplyIf = { $0.method == "terminal.attach" } }
+        rig.presentation.focus(tabID: "tab-t2")
+        try await rig.wait("t2 is asked for") { rig.attachCalls("t2").count == 1 }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(rig.observerChannels(of: "t1"), [])
+        rig.server?.releaseReplies()
+        try await rig.wait("t2, while the watcher waits") { !rig.surfaces(of: "t2").isEmpty && rig.observerChannels(of: "t1").count == 1 }
+        rig.core.update { $0.holdReplyIf = nil }
+        rig.server?.releaseReplies()
+        try await rig.wait("the old stream closed") { !rig.frames(on: rig.channels()[0], .close).isEmpty }
+        await rig.stop()
+    }
+
     /// The window left `t1` while a pass was under way, so its watcher attached before the tab the window went to (#544).
     @MainActor
     func testTheImagesStayWhenTheWatcherAttachesBeforeTheNextTab() async throws {

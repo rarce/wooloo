@@ -88,7 +88,8 @@ final class CoreConnection: @unchecked Sendable {
     }
     /// The replies nobody has taken yet, each with the generation of the stream it opened, if any.
     private var replies: [Int: (payload: Data, opened: UUID?)] = [:]
-    private var waiting: [Int: DispatchSemaphore] = [:]
+    /// Who is told when the reply to a call is there, or that there will be none.
+    private var waiting: [Int: @Sendable () -> Void] = [:]
     private var streams: [UInt32: (Data) -> Void] = [:]
     private var closers: [UInt32: () -> Void] = [:]
     private var resizers: [UInt32: (Int, Int) -> Void] = [:]
@@ -228,7 +229,7 @@ final class CoreConnection: @unchecked Sendable {
         case (0, .data):
             guard let object = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
                   let id = object["id"] as? Int else { return }
-            let semaphore = lock.withLock { () -> DispatchSemaphore? in
+            let answered = lock.withLock { () -> (@Sendable () -> Void)? in
                 var opened: UUID?
                 if let channel = Self.channel(in: frame.payload) {
                     opened = UUID()
@@ -237,20 +238,20 @@ final class CoreConnection: @unchecked Sendable {
                     // What a closed stream with this number left was not taken by anyone.
                     early[channel] = nil
                 }
-                guard let semaphore = waiting.removeValue(forKey: id) else { return nil }
+                guard let answered = waiting.removeValue(forKey: id) else { return nil }
                 if presentationRequests.remove(id) != nil, let channel = Self.channel(in: frame.payload) {
                     measurePresentation(channel: channel)
                 }
                 replies[id] = (frame.payload, opened)
-                return semaphore
+                return answered
             }
-            guard let semaphore else {
+            guard let answered else {
                 // Nobody waits for this reply any more: its call timed out. A stream it opened
                 // would never be read, so it is closed.
                 if let channel = Self.channel(in: frame.payload) { discard(channel: channel) }
                 return
             }
-            semaphore.signal()
+            answered()
         case (_, .data):
             let (handler, generation) = lock.withLock { () -> (((Data) -> Void)?, UUID?) in
                 if let generation = presentationChannels[frame.channel] {
@@ -307,9 +308,9 @@ final class CoreConnection: @unchecked Sendable {
     }
 
     private func finish() {
-        let (semaphores, closing) = lock.withLock { () -> ([DispatchSemaphore], [() -> Void]) in
+        let (unanswered, closing) = lock.withLock { () -> ([@Sendable () -> Void], [() -> Void]) in
             ended = true
-            let semaphores = Array(waiting.values)
+            let unanswered = Array(waiting.values)
             waiting = [:]
             let closing = Array(closers.values)
             closers = [:]
@@ -322,9 +323,9 @@ final class CoreConnection: @unchecked Sendable {
             retiredInputGenerations = []
             discarded = []
             owed = [:]
-            return (semaphores, closing)
+            return (unanswered, closing)
         }
-        semaphores.forEach { $0.signal() }
+        unanswered.forEach { $0() }
         closing.forEach { $0() }
         transport.close()
     }
@@ -433,13 +434,64 @@ final class CoreConnection: @unchecked Sendable {
     /// one before the caller looks, so whoever sends to it or closes it goes by this generation, never by the number alone.
     func open<Result: Decodable>(_ method: String, _ params: [String: Any], as type: Result.Type = Result.self,
                                  timeout: TimeInterval = 10, presentation: Bool = false) throws -> (result: Result, generation: UUID?) {
-        let reply = try answer(method, params, timeout: timeout, cancelling: nil, presentation: presentation)
+        try opened(type, by: answer(method, params, timeout: timeout, cancelling: nil, presentation: presentation))
+    }
+
+    private func opened<Result: Decodable>(_ type: Result.Type, by reply: (payload: Data, opened: UUID?)) throws -> (result: Result, generation: UUID?) {
         do {
             return (try Self.result(type, from: reply.payload), reply.opened)
         } catch {
             if let channel = Self.channel(in: reply.payload) { discard(channel: channel, ifActiveGeneration: reply.opened) }
             throw error
         }
+    }
+
+    /// A call whose reply is taken later: several go side by side, and nobody waits.
+    struct PendingCall: Sendable {
+        let id: Int
+        fileprivate let method: String
+        /// When the wait for its reply is over.
+        let deadline: TimeInterval
+    }
+
+    /// Sends the call and returns. `onReply` is called, on the reader's thread, once `take` has something to say.
+    func begin(_ method: String, _ params: [String: Any], timeout: TimeInterval = 10, presentation: Bool = false,
+               onReply: @escaping @Sendable () -> Void) throws -> PendingCall {
+        PendingCall(id: try ask(method, params, presentation: presentation, onReply: onReply), method: method,
+                    deadline: ProcessInfo.processInfo.systemUptime + timeout)
+    }
+
+    /// What `open` returns, for a call that was begun; nil while there is no reply. Throws as `open` does.
+    func take<Result: Decodable>(_ call: PendingCall, as type: Result.Type = Result.self) throws -> (result: Result, generation: UUID?)? {
+        let (reply, isOver) = lock.withLock { () -> ((payload: Data, opened: UUID?)?, Bool) in
+            if let reply = replies.removeValue(forKey: call.id) { return (reply, true) }
+            guard ended || ProcessInfo.processInfo.systemUptime >= call.deadline else { return (nil, false) }
+            // Nobody is told any more: a stream that a late reply opens is closed.
+            waiting[call.id] = nil
+            presentationRequests.remove(call.id)
+            return (nil, true)
+        }
+        if let reply { return try opened(type, by: reply) }
+        if isOver { throw isClosed ? CoreProtocolError.closed : CoreProtocolError.timedOut(call.method) }
+        return nil
+    }
+
+    private func ask(_ method: String, _ params: [String: Any], presentation: Bool, onReply: @escaping @Sendable () -> Void) throws -> Int {
+        let id = try lock.withLock { () throws -> Int in
+            guard !ended else { throw CoreProtocolError.closed }
+            defer { nextID += 1 }
+            waiting[nextID] = onReply
+            if presentation { presentationRequests.insert(nextID) }
+            return nextID
+        }
+        let request: [String: Any] = ["jsonrpc": "2.0", "id": id, "method": method, "params": params]
+        do {
+            try send(CoreFrame(channel: 0, kind: .data, payload: JSONSerialization.data(withJSONObject: request)))
+        } catch {
+            lock.withLock { waiting[id] = nil; presentationRequests.remove(id) }
+            throw error
+        }
+        return id
     }
 
     /// Calls `method` and returns the whole reply. With `cancelling`, a call not answered in `timeout`
@@ -454,20 +506,7 @@ final class CoreConnection: @unchecked Sendable {
     private func answer(_ method: String, _ params: [String: Any], timeout: TimeInterval, cancelling grace: TimeInterval?,
                         presentation: Bool) throws -> (payload: Data, opened: UUID?) {
         let semaphore = DispatchSemaphore(value: 0)
-        let id = try lock.withLock { () throws -> Int in
-            guard !ended else { throw CoreProtocolError.closed }
-            defer { nextID += 1 }
-            waiting[nextID] = semaphore
-            if presentation { presentationRequests.insert(nextID) }
-            return nextID
-        }
-        let request: [String: Any] = ["jsonrpc": "2.0", "id": id, "method": method, "params": params]
-        do {
-            try send(CoreFrame(channel: 0, kind: .data, payload: JSONSerialization.data(withJSONObject: request)))
-        } catch {
-            lock.withLock { waiting[id] = nil; presentationRequests.remove(id) }
-            throw error
-        }
+        let id = try ask(method, params, presentation: presentation) { semaphore.signal() }
         var answered = semaphore.wait(timeout: .now() + timeout) == .success
         if !answered, let grace {
             let cancel: [String: Any] = ["jsonrpc": "2.0", "method": "$/cancelRequest", "params": ["id": id]]

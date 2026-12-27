@@ -1772,20 +1772,89 @@ extension CoreTerminalInputTests {
         XCTAssertEqual(whole.pictureEnd, 11)
     }
 
-    /// Where the blank row is looked for: the main screen is drawn, and nothing after it is.
-    func testInitialPaintScannerFindsTheEndOfTheMainScreen() {
-        for rest in ["\u{1b}[?9001l", "\u{1b}[?9001h", "\u{1b}[?1049hfull screen\u{1b}[?9001l"] {
-            let main = Data("\u{18}\u{1b}[!p\u{1b}[?2004l\u{1b}[?1049lline\r\n\u{1b}[0m".utf8), paint = main + Data((rest + "after").utf8)
-            for split in 0...paint.count {
-                var scanner = CoreInitialPaintScanner(), found: [Int] = []
-                scanner.append(paint.prefix(split))
-                if let end = scanner.mainScreenEnd { found.append(end) }
-                scanner.append(paint.suffix(paint.count - split))
-                if let end = scanner.mainScreenEnd { found.append(split + end) }
-                XCTAssertEqual(found.count, 1, "split at \(split)")
-                // A sequence cut in two is written in two: its start is with the emulator already, and prints nothing.
-                let expected = split > main.count && split < main.count + rest.prefix(8).count ? split : main.count
-                XCTAssertEqual(found.first, expected, "split at \(split)")
+    /// The picture of a full-screen program, as core 0.1.23 sends it, resets the terminal once more: that is no second picture.
+    func testInitialPaintScannerTakesAFullScreenProgramForOnePicture() {
+        var scanner = CoreInitialPaintScanner()
+        scanner.append(Data("\u{18}\u{1b}[!p\u{1b}[?1049l\u{1b}[H\u{1b}[2J\u{1b}[3g\u{1b}[Hprompt\u{1b}[?1049h\u{1b}[!p\u{1b}[3g\u{1b}[Hfull".utf8))
+        XCTAssertFalse(scanner.wasCut)
+        XCTAssertTrue(scanner.isPainting)
+        scanner.append(Data(" screen\u{1b}[1;12H\u{1b}[0m\u{1b}[?9001l".utf8))
+        XCTAssertTrue(scanner.isComplete)
+        XCTAssertFalse(scanner.wasCut)
+    }
+
+    /// What `CoreHistorySeam` lets through of `picture`, in pieces cut at `cuts`.
+    private func joined(_ picture: Data, rows: Int, cuts: [Int]) -> (bytes: Data, dropped: Int) {
+        var seam = CoreHistorySeam(rows: rows), bytes = Data(), dropped = 0, from = 0
+        for cut in cuts + [picture.count] {
+            // Not from index 0, as a slice is not.
+            let result = seam.filter(picture[from..<cut])
+            bytes += result.bytes
+            dropped += result.dropped
+            from = cut
+        }
+        return (bytes, dropped)
+    }
+
+    private func rows(_ bytes: Data, rows: Int, alternate: Bool = false) throws -> [String] {
+        let emulator = try VTTerminal(cols: 40, rows: rows)
+        emulator.write(bytes)
+        if alternate { emulator.write(Data("\u{1b}[?1049l".utf8)) }
+        let state = emulator.scrollbackState
+        return emulator.rowTexts(state.minRow..<state.minRow + state.totalRows)
+    }
+
+    /// Core 0.1.23 sends one line feed too many between the history and the screen, which leaves a blank row that the program
+    /// never printed. These bytes are its own, but for the modes that it resets first.
+    func testTheHistoryAndTheScreenOfAPictureAreJoinedWithoutABlankRow() throws {
+        func picture(_ history: String, feeds: Int, screen: String = "line 49\r\nprompt\u{1b}[2;7H\u{1b}[0m") -> Data {
+            Data(("\u{18}\u{1b}[!p\u{1b}[?1049l\u{1b}[?47l\u{1b}[H\u{1b}[2J" + history + "\u{1b}[0m\r" + String(repeating: "\n", count: feeds)
+                + "\u{1b}[H\u{1b}[2J\u{1b}[3g\u{1b}[9G\u{1b}H\u{1b}[H" + screen + "\u{1b}[?9001l").utf8)
+        }
+        let lines = (0..<49).map { "line \($0)" }, screen = ["line 49", "prompt", "", ""]
+        for (history, expected) in [(lines, lines), (["line 47", "line 48"], ["line 47", "line 48"])] {
+            let sent = picture(history.joined(separator: "\r\n"), feeds: 5), right = picture(history.joined(separator: "\r\n"), feeds: 4)
+            for cuts in (0...sent.count).map({ [$0] }) + [Array(0..<sent.count)] {
+                let result = joined(sent, rows: 4, cuts: cuts)
+                XCTAssertEqual(result.bytes, right, "cut at \(cuts.prefix(2))")
+                XCTAssertEqual(result.dropped, 1)
+            }
+            XCTAssertEqual(try rows(right, rows: 4), expected + screen)
+        }
+        // A core that sends what it takes, with blank rows of the program's own at the end, or none.
+        for blanks in [0, 1, 3] {
+            let sent = picture((lines + Array(repeating: "", count: blanks)).joined(separator: "\r\n"), feeds: 4)
+            for cut in 0...sent.count { XCTAssertEqual(joined(sent, rows: 4, cuts: [cut]).bytes, sent) }
+            XCTAssertEqual(try rows(sent, rows: 4), lines + Array(repeating: "", count: blanks) + screen)
+        }
+        // With a full-screen program in front.
+        let full = picture(lines.joined(separator: "\r\n"), feeds: 5, screen: "line 49\r\nprompt\u{1b}[?1049h\u{1b}[!p\u{1b}[Hfull")
+        XCTAssertEqual(try rows(joined(full, rows: 4, cuts: [30]).bytes, rows: 4, alternate: true), lines + screen)
+        // Any other number is not Core's.
+        for feeds in [3, 6, 10] {
+            let other = picture("line", feeds: feeds)
+            for cut in 0...other.count { XCTAssertEqual(joined(other, rows: 4, cuts: [cut]).bytes, other) }
+        }
+    }
+
+    func testOnlyTheSeamOfTheFirstPictureIsTouched() {
+        let start = "\u{18}\u{1b}[!p\u{1b}[H\u{1b}[2J", seam = String(repeating: "\n", count: 5) + "\u{1b}[H\u{1b}[2J", end = "\u{1b}[?9001l"
+        for (text, dropped) in [
+            // The program's own output after the picture, with a history before it or without.
+            (start + "screen" + end + "a\r" + seam + "b", 0),
+            (start + "history\r" + seam + "screen" + end + "a\r" + seam + "b", 1),
+            // Core gave the first picture up in the seam, and painted the screen alone.
+            (start + "history\r\n\n\n\n\n" + start + "screen" + end, 0),
+            (start + "history\r\n\n\n\n\n\u{1b}[H" + start + "screen" + end, 0),
+            // No picture at all: nothing is kept waiting.
+            ("a\r\n\n\n\n\n", 0),
+        ] {
+            let sent = Data(text.utf8)
+            for cut in 0...sent.count {
+                let result = joined(sent, rows: 4, cuts: [cut])
+                XCTAssertEqual(result.dropped, dropped, text.debugDescription)
+                XCTAssertEqual(result.bytes.count, sent.count - dropped, text.debugDescription)
+                XCTAssertTrue(dropped > 0 || result.bytes == sent)
             }
         }
     }

@@ -31,6 +31,8 @@ final class FakeCore: @unchecked Sendable {
     var overrides: [String: ([String: Any]) -> Any?] = [:]
     /// A `terminal.attach` asking for more history than this is refused, as a core with a limit would (#483).
     var refusesHistoryAbove: Int?
+    /// Terminals whose `terminal.attach` is refused.
+    var refusedAttaches: Set<String> = []
     /// The size another viewer gave a terminal: an attach that says `resumed` leaves it, and any other active one takes it back.
     var sizeByAnotherViewer: [String: (cols: Int, rows: Int)] = [:]
     var calls: [Call] = []
@@ -543,6 +545,11 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
         lock.withLock { for reply in withheld { enqueue(reply) }; withheld = [] }
     }
 
+    /// Sends one of the replies that wait, by its place among them, and leaves the others.
+    func releaseReply(_ index: Int) {
+        lock.withLock { if withheld.indices.contains(index) { enqueue(withheld.remove(at: index)) } }
+    }
+
     /// Ends a stream from the core's side.
     func closeChannel(_ channel: UInt32) {
         lock.withLock { enqueue(CoreFrame(channel: channel, kind: .close, payload: Data()).encoded()) }
@@ -745,6 +752,8 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
                 }
             case "terminal.attach" where (core.refusesHistoryAbove.map { ($0 < (params["history"] as? Int ?? 0)) } ?? false):
                 result = nil
+            case "terminal.attach" where core.refusedAttaches.contains(params["terminal"] as? String ?? ""):
+                result = nil
             case "terminal.attach":
                 let channel = recycledChannel ?? nextChannel
                 if recycledChannel == nil { nextChannel += 1 }
@@ -825,8 +834,8 @@ final class FakeCoreServer: CoreTransport, @unchecked Sendable {
 }
 
 extension FakeCore {
-    /// A first picture as herdr-core 0.1.23 draws it: the history, one line feed more than the screen has rows, which leaves a
-    /// blank row above the screen, and the screen, which `screen` fills from its first row. `alternate` is a full-screen
+    /// A first picture as herdr-core 0.1.23 draws it: the history, one line feed more than the screen has rows, which would leave
+    /// a blank row above the screen, and the screen, which `screen` fills from its first row. `alternate` is a full-screen
     /// program's screen in front of it.
     static func paint(history: [String], screen: [String], rows: Int = 24, alternate: String? = nil, finished: Bool = true) -> Data {
         var text = "\u{18}\u{1b}[!p\u{1b}[?2004l\u{1b}[H\u{1b}[2J"

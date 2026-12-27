@@ -228,7 +228,6 @@ public final class VTTerminal {
     public private(set) var historyGeneration: UInt64 = 0
     public private(set) var prunedRows: Int = 0
     private var historyAnchor: GhosttyTrackedGridRef?
-    private var blankRowMark: GhosttyTrackedGridRef?
 
     /// What an emulator that shows a terminal keeps of its history: the cap herdr-app uses. libghostty's
     /// own default is 10,000 bytes, which is one page: about 1,000 lines at 80 columns and 250 at 200.
@@ -302,7 +301,6 @@ public final class VTTerminal {
     deinit {
         ghostty_tracked_grid_ref_free(historyAnchor)
         for pin in selectionPins.values { ghostty_tracked_grid_ref_free(pin.row) }
-        ghostty_tracked_grid_ref_free(blankRowMark)
         ghostty_render_state_image_iterator_free(imageIterator)
         ghostty_mouse_event_free(mouseEvent)
         ghostty_mouse_encoder_free(mouseEncoder)
@@ -513,31 +511,6 @@ public final class VTTerminal {
     public func scroll(toRow row: Int) {
         let delta = row - prunedRows - scrollPosition.offset
         if delta != 0 { scroll(by: delta) }
-    }
-
-    /// herdr-core's first picture leaves one blank row, which the program never printed, between the history and the screen
-    /// (measured on 0.1.23). Called where that picture has drawn the main screen: notes the row above it if it is blank.
-    /// libghostty moves the note with the text.
-    public func markBlankRowAboveScreen() {
-        ghostty_tracked_grid_ref_free(blankRowMark)
-        blankRowMark = nil
-        let position = scrollPosition
-        let row = position.total - position.length - 1
-        guard !isAlternateScreen, row >= 0, rowTexts(prunedRows + row..<prunedRows + row + 1) == [""] else { return }
-        let point = GhosttyPoint(tag: GHOSTTY_POINT_TAG_SCREEN,
-                                 value: GhosttyPointValue(coordinate: GhosttyPointCoordinate(x: 0, y: UInt32(clamping: row))))
-        var mark: GhosttyTrackedGridRef?
-        if ghostty_terminal_grid_ref_track(terminal, point, &mark) == GHOSTTY_SUCCESS { blankRowMark = mark }
-    }
-
-    /// Where the row that `markBlankRowAboveScreen` noted is now, counted as in `scrollbackState`; nil when it left the
-    /// history, or on the alternate screen.
-    public var blankRow: Int? {
-        guard let blankRowMark, !isAlternateScreen else { return nil }
-        var point = GhosttyPointCoordinate()
-        guard ghostty_tracked_grid_ref_point(blankRowMark, GHOSTTY_POINT_TAG_SCREEN, &point) == GHOSTTY_SUCCESS else { return nil }
-        let row = prunedRows + Int(point.y)
-        return rowTexts(row..<row + 1) == [""] ? row : nil
     }
 
     /// The text of some rows, counted as in `scrollbackState`, without the blanks that end each.

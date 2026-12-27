@@ -247,6 +247,53 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertTrue(received.isEmpty, "A closed stream's bytes are not kept for a route")
     }
 
+    func testCallsThatWereBegunAreAnsweredInAnyOrder() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1"), CoreTerminal(address: "t2")]
+        core.heldReplies = ["terminal.attach"]
+        let server = core.connect(), connection = CoreConnection(transport: server)
+        try connection.open()
+        defer { connection.close() }
+        let told = ["t1", "t2", "t3"].map { XCTestExpectation(description: $0) }
+        let calls = try zip(["t1", "t2", "t1"], told).map { terminal, told in
+            try connection.begin("terminal.attach", ["terminal": terminal, "cols": 80, "rows": 24]) { told.fulfill() }
+        }
+        XCTAssertNil(try connection.take(calls[0], as: CoreAttachResult.self), "Not answered yet")
+        server.releaseReply(1)
+        wait(for: [told[1]], timeout: 5)
+        XCTAssertNil(try connection.take(calls[0], as: CoreAttachResult.self))
+        let (second, generation) = try XCTUnwrap(try connection.take(calls[1], as: CoreAttachResult.self))
+        XCTAssertEqual(second.terminal.address, "t2")
+        XCTAssertEqual(connection.channelGeneration(second.channel), generation)
+        server.releaseReply(0)
+        wait(for: [told[0]], timeout: 5)
+        XCTAssertEqual(try connection.take(calls[0], as: CoreAttachResult.self)?.result.terminal.address, "t1")
+        // The connection ends under the last one.
+        server.close()
+        wait(for: [told[2]], timeout: 5)
+        XCTAssertThrowsError(try connection.take(calls[2], as: CoreAttachResult.self)) { XCTAssertEqual($0 as? CoreProtocolError, .closed) }
+    }
+
+    /// As `open`, a call that was begun is given up after its time, and the stream that a late answer opens is closed.
+    func testACallThatWasBegunTimesOut() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        core.heldReplies = ["terminal.attach"]
+        let server = core.connect(), connection = CoreConnection(transport: server)
+        try connection.open()
+        defer { connection.close() }
+        let call = try connection.begin("terminal.attach", ["terminal": "t1", "cols": 80, "rows": 24], timeout: 0.05, onReply: {})
+        usleep(60_000)
+        XCTAssertThrowsError(try connection.take(call, as: CoreAttachResult.self)) {
+            XCTAssertEqual($0 as? CoreProtocolError, .timedOut("terminal.attach"))
+        }
+        let channel = try XCTUnwrap(server.attachChannels.first)
+        server.releaseReplies()
+        let deadline = Date().addingTimeInterval(5)
+        while !server.recordedFrames().contains(where: { $0.channel == channel && $0.kind == .close }), Date() < deadline { usleep(10_000) }
+        XCTAssertTrue(server.recordedFrames().contains { $0.channel == channel && $0.kind == .close })
+    }
+
     /// A call that is not to be cancelled times out as it always did: nothing else is sent, and the
     /// answer that comes late is dropped, not taken for a later call's.
     func testACallWithoutCancellingTimesOutAsBefore() throws {

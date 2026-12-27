@@ -1789,10 +1789,7 @@ final class HerdrTerminalTextView: NSTextView {
                isEverythingSelected || move.covers(min(anchor, head).row...max(anchor, head).row) {
                 // Another attachment took the pane's place: the selection stays on its text. Where that was not found, it goes.
                 // Everything stays everything.
-                func moved(_ point: GridPoint) -> GridPoint {
-                    let place = move.point(row: point.row, column: point.column)
-                    return GridPoint(row: place.row, column: place.column)
-                }
+                func moved(_ point: GridPoint) -> GridPoint { GridPoint(row: move.row(point.row), column: point.column) }
                 if isEverythingSelected {
                     let all = move.everything(to: (head.row, head.column), in: newScroll)
                     selectionAnchor = GridPoint(row: all.start.row, column: all.start.column)
@@ -2048,6 +2045,12 @@ final class HerdrTerminalTextView: NSTextView {
         return surfacePos
     }
 
+    /// The panes of a core have a scrollback from their first picture on; those of the TUI never have one.
+    private func awaitsPicture(_ pane: String?) -> Bool {
+        guard let pane, let surface, surface.popup == nil, !surface.paneScrollback.isEmpty else { return false }
+        return surface.paneScrollback[pane] == nil
+    }
+
     private func beginCellSelection(with event: NSEvent, in grid: TerminalGrid) {
         window?.makeFirstResponder(self)
         guard grid.width > 0, grid.height > 0 else { return }
@@ -2069,8 +2072,8 @@ final class HerdrTerminalTextView: NSTextView {
         dragAskedForHistory = false
         selectedSnapshot = nil
         let bounds = selectionBounds
-        if pane != nil && bounds == nil {
-            // A pane without content cells has nothing to select.
+        if pane != nil && bounds == nil || awaitsPicture(pane) {
+            // A pane without content cells, or whose picture has not come, has nothing to select.
             selectionAnchor = nil
             selectionHead = nil
             selectionScrollGeneration = nil
@@ -2191,6 +2194,11 @@ final class HerdrTerminalTextView: NSTextView {
                 return
             }
             selectionScrollGeneration = nil
+            guard !awaitsPicture(selectionPaneID) else {
+                (selectionAnchor, selectionHead, selectedSnapshot) = (nil, nil, nil)
+                needsDisplay = true
+                return
+            }
             if let inner = selectionBounds {
                 selectionAnchor = GridPoint(row: inner.y, column: inner.x)
                 selectionHead = GridPoint(row: inner.y + inner.height - 1, column: inner.x + inner.width)
