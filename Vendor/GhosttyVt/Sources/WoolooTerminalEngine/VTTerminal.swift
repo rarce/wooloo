@@ -751,10 +751,12 @@ public final class VTTerminal {
     /// one where a row ends within the text here: the next newer one, from which the next older one is the same as before.
     public func placeOfSelectedMatch(in other: VTTerminal) -> (row: Int, match: (row: Int, offset: Int))? {
         guard let theirs = other.search, let selected = theirs.selected, let place = place(of: selected, in: other) else { return nil }
+        // `place` is that of the first character that is not blank.
+        let blanks = theirs.needle.prefix { $0 == 0x20 }.count
         var older: VTSearchPlace?, newer: VTSearchPlace?
         let first = max(prunedRows, place.row - rows), end = prunedRows + scrollPosition.total
         searchText(first..<end).matches(of: theirs.needle, startingIn: first..<end) { start, _ in
-            if start < place { older = start } else if newer == nil { newer = start }
+            if VTSearchPlace(row: start.row, offset: start.offset + blanks) < place { older = start } else if newer == nil { newer = start }
         }
         return (newer ?? older).map { (place.row, ($0.row, $0.offset)) }
     }

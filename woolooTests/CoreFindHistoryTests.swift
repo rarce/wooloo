@@ -1305,6 +1305,42 @@ final class CoreFindHistoryTests: XCTestCase {
         await h.stop()
     }
 
+    /// The text from the match on takes one row more there: 60 + 20 + 50 columns here are 60 + 60 + 10, and the match is in the
+    /// second row of both.
+    func testAPaneAtTheEndStaysThereWhereTheTextAfterTheMatchTakesMoreRows() async throws {
+        let h = try await narrower(ending: "needle" + String(repeating: "z", count: 24))
+        h.scrollUp(50)
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        try await h.find("needle", times: 3)
+        XCTAssertEqual(h.presentation.withEmulator("t1") { $0.isAtBottom }, true)
+        let line = selectedLine(h)?.line
+        XCTAssertNotNil(line)
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        XCTAssertEqual(h.presentation.withEmulator("t1") { $0.isAtBottom }, true)
+        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 3)
+        XCTAssertEqual(selectedLine(h)?.line, line)
+        h.prints("more\r\n")
+        try await h.eventually("new output is in view") { h.view.contains("more") }
+        await h.stop()
+    }
+
+    func testAMatchThatStartsWithASpaceStaysSelectedWhenTheHistoryWrapsElsewhere() async throws {
+        let h = try await narrower(ending: "  needle")
+        h.scrollUp(50)
+        try await h.eventually("it is asked for") { h.histories.count == 1 }
+        try await h.find("  needle", times: 5)
+        let line = selectedLine(h)?.line
+        XCTAssertNotNil(line)
+        h.core.update { $0.holdReplyIf = nil }
+        h.server.releaseReplies()
+        try await h.eventually("the history") { (h.lines ?? 0) > 2000 }
+        XCTAssertEqual(h.presentation.findStatus(in: "t1")?.index, 5)
+        XCTAssertEqual(selectedLine(h)?.line, line)
+        await h.stop()
+    }
+
     /// Someone who went on to an older match looks at that, whatever they scrolled for before.
     func testAnOlderMatchInAScrolledViewStaysAtItsPlaceWhenTheHistoryWrapsElsewhere() async throws {
         // Lines of three rows each in both, which end at other columns: the eleventh match is above the last screen.

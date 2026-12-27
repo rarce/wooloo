@@ -1935,8 +1935,6 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         let state = shown.scrollbackState, view = state.topRow..<state.topRow + state.viewportRows
         // They may have scrolled on from it.
         guard view.contains(old) else { return other.place(ofRow: state.topRow, in: shown).map { (match, $0.row) } }
-        // The same text never takes more rows there than here, where the rows from before a resize still end a line each: a view
-        // at the end stays at the end.
         return (match, row - (old - state.topRow))
     }
 
@@ -1952,7 +1950,9 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
         candidate.moveGeneration = candidate.scrollback().generation
         let top = live.scrollback().topRow
         if let found {
-            candidate.emulator.scroll(toRow: found.top)
+            // A view at the end follows the output, and stays there: from the middle of a line on, the text can take more rows
+            // than here, so the match can then be just above it.
+            if !live.emulator.isAtBottom { candidate.emulator.scroll(toRow: found.top) }
         } else if !live.emulator.isAtBottom, place.rows.contains(top) {
             candidate.emulator.scroll(toRow: place.row(top))
         } else if !live.emulator.isAtBottom, live.debt?.isScrolledFor == true {
