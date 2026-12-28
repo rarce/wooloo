@@ -1,6 +1,6 @@
 # A git graph in Explorer > History
 
-Status: accepted proposal, 2026-12-28. No code yet. Code references are to `1e983e2`.
+Status: accepted and implemented, 2026-12-28 (#602). How it works now is in [the graph of History](../history-graph.md); [what changed while building it](#what-changed-while-building-it) corrects this text. Code references are to `1e983e2`.
 
 **Measured** marks what a run showed, **read** what the code or a page says, and **seen** what a picture shows. Everything else is reasoning.
 
@@ -274,8 +274,20 @@ Sizes are rough: product lines, then test lines.
 - **A branch that was not started from the base.** With another long-lived branch as its real base, it shows that branch's commits as its own. An epic branch that exists locally is itself a group, and the other becomes its stack.
 - **Several clones.** The graph covers one repository. Agents in separate clones don't appear.
 
+## What changed while building it
+
+- **No `SharedLoads`.** The checksum already makes a repeated read cheap, and a cache would only add an age to it.
+- **"↑2" counts the branch's own commits that no remote has,** not `%(upstream:track)`, which also counts merged commits and disagreed with the hollow dots. A branch made with `git branch x origin/main` follows `origin/main`; that does not make it published.
+- **Pages of 200 commits, by a row,** "Show Older Commits". Runs fold only for forks inside the first page; otherwise a page could fold rows above it.
+- **No `--topo-order`:** the chains are rebuilt from the hashes, so the order of `git log` doesn't matter.
+- **The base has a header of its own,** with its name and, in the tooltip, the last fetch.
+- **The sizes follow the text** (11 and 8 pt at a text size of 11) instead of `typography.metric`, which adds the same points to a dot as to a row.
+- **Two checks more for "Merged".** `git patch-id` ignores white space, so both patches are compared before the mark. And a revert has to be looked for: the squash commit is still in `main` after it.
+- **`-R` also swaps the `a/` and `b/` of the paths,** which are part of the id, so the reverse patches are asked for with the prefixes swapped.
+
 ## Not verified
 
+- This was written before any code. What was checked since is in the pull request.
 - Nothing was built or seen on a Mac: neither the look, nor the widths, nor VoiceOver.
 - No SSH line was measured. The bytes and the single round trip are measured; the delay is not.
 - Apple's git was not tried. The measurements are with git 2.43.

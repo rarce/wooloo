@@ -58,7 +58,8 @@ wooloo is an independent project, not affiliated with or endorsed by Herdr, Anth
 
 - A Changes tree with stage checkboxes, a branch bar and a commit editor.
 - Unified or split diffs with syntax colors.
-- Repository History (with each commit's files and diffs), branches, and worktrees: add a worktree from a branch, or remove one with Git's normal check that refuses dirty worktrees.
+- A History graph of the work in progress: the main branch, and above the commit it left, each branch with its agent, what is not pushed and whether it was squash-merged. Each commit opens its files and diffs.
+- Branches and worktrees: add a worktree from a branch, or remove one with Git's normal check that refuses dirty worktrees.
 
 ### Settings
 
