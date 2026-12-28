@@ -205,22 +205,28 @@ private struct HistoryGroupWords: View {
         .disabled(group.commits.isEmpty)
     }
 
+    /// One text, so a narrow header loses the end of the branch and never the agent. A name alone is cut in the middle,
+    /// because both ends tell branches apart.
     private var name: some View {
-        HStack(spacing: 4) {
-            if let name = agent?.name {
-                Text(name).fontWeight(.semibold).lineLimit(1).layoutPriority(2)
-                Text("·").foregroundStyle(.secondary)
-            }
-            Text(group.name)
-                .fontWeight(agent?.name == nil ? .semibold : .regular)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .layoutPriority(1)
-            if let stackedOn = group.stackedOn {
-                Text("on \(stackedOn)").foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-            }
+        let isAlone = agent?.name == nil && group.stackedOn == nil
+        return Text(words)
+            .font(.system(size: typography.secondary))
+            .lineLimit(1)
+            .truncationMode(isAlone ? .middle : .tail)
+            .layoutPriority(1)
+    }
+
+    private var words: AttributedString {
+        func piece(_ text: String, isStrong: Bool = false, isDim: Bool = false) -> AttributedString {
+            var piece = AttributedString(text)
+            if isStrong { piece.inlinePresentationIntent = .stronglyEmphasized }
+            if isDim { piece.foregroundColor = .secondary }
+            return piece
         }
-        .font(.system(size: typography.secondary))
+        var words = agent?.name.map { piece($0, isStrong: true) + piece(" · ", isDim: true) } ?? AttributedString()
+        words += piece(group.name, isStrong: agent?.name == nil)
+        if let stackedOn = group.stackedOn { words += piece(" on \(stackedOn)", isDim: true) }
+        return words
     }
 }
 
