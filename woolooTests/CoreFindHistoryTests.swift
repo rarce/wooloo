@@ -1664,6 +1664,31 @@ final class CoreFindHistoryTests: XCTestCase {
         await h.stop()
     }
 
+    /// After the picture they still wait for core to say which events came before the stream: a round trip, in which the history
+    /// must not go ahead of them, however long ago they were typed.
+    func testTheHistoryWaitsWhileHeldKeysWaitForCoresAnswer() async throws {
+        let h = Harness(remote: true, holding: true)
+        try await h.eventually("the screen is asked for") { h.core.callsTo("terminal.attach").count == 1 }
+        h.type("held")
+        h.core.update { $0.holdReplyIf = { $0.method == "events.subscribe" } }
+        let before = h.core.callsTo("events.subscribe").count
+        h.server.releaseReplies()
+        try await h.hasScreen()
+        try await h.eventually("core is asked for its events") { h.core.callsTo("events.subscribe").count == before + 1 }
+        // Longer than the quiet time and the loop's longest wait together.
+        try await Task.sleep(for: .milliseconds(1000))
+        XCTAssertEqual(h.histories, [], "Not before the keys")
+        func keysWent() -> Bool { h.server.recordedFrames().contains { $0.kind == .data && $0.payload == Data("held".utf8) } }
+        XCTAssertFalse(keysWent())
+        h.core.update { $0.holdReplyIf = nil }
+        let released = Date()
+        h.server.releaseReplies()
+        try await h.eventually("it is asked for") { !h.histories.isEmpty }
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(released), CoreHistoryTurn.quiet)
+        XCTAssertTrue(keysWent())
+        await h.stop()
+    }
+
     /// A line can stop for a while: what came was paid for, and is not asked for again.
     func testAHistoryThatStopsForAWhileIsNotGivenUp() async throws {
         let h = Harness(remote: true)

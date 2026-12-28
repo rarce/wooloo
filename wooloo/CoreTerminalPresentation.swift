@@ -2064,6 +2064,8 @@ final class CoreTerminalPresentation: TerminalPresentation, @unchecked Sendable 
                                         isLoading: widening[terminal] != nil || wideningAttaches[terminal] != nil,
                                         isReceived: widening[terminal]?.initialModesReady == true,
                                         held: position.map { $0.total - $0.length } ?? 0,
+                                        // It can wait on after the picture, for a round trip to core (`askForBarrier`).
+                                        hasInputToSend: attachment?.initialModesReady == true && attachment?.remotelyClosed == false && isWaiting(terminal),
                                         debt: attachment?.remotelyClosed == true ? nil : attachment?.debt)
         }
         let now = ProcessInfo.processInfo.systemUptime

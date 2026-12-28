@@ -166,13 +166,15 @@ enum CoreHistoryTurn {
         var isReceived = false
         /// The rows that the pane has above its screen.
         var held = 0
+        /// What was typed before its picture came waits still to be sent, and its echo comes after that.
+        var hasInputToSend = false
         /// Nil when it has its history.
         let debt: CoreHistoryDebt?
     }
 
     /// The histories to ask for now, of the panes that are shown, the focused one first. What someone asked for waits for nothing
-    /// but the pane's own picture. Otherwise it is one at a time, once every pane has its picture, nobody types and little comes; on
-    /// a slow line, never. Nobody can scroll on the alternate screen: that waits until the program leaves it.
+    /// but the pane's own picture. Otherwise it is one at a time, once every pane has its picture, nobody types, nothing typed waits to
+    /// be sent and little comes; on a slow line, never. Nobody can scroll on the alternate screen: that waits until the program leaves it.
     static func next(_ panes: [Pane], lastKey: TimeInterval, received: Int, lineIsSlow: Bool, now: TimeInterval) -> [(id: String, lines: Int)] {
         let due = panes.compactMap { pane -> (id: String, lines: Int, isAsked: Bool)? in
             guard let debt = pane.debt, pane.hasPicture, !pane.isLoading, !pane.isOnAlternateScreen, debt.isDue(now: now) else { return nil }
@@ -181,7 +183,7 @@ enum CoreHistoryTurn {
         let asked = due.filter(\.isAsked)
         guard asked.isEmpty else { return asked.map { ($0.id, $0.lines) } }
         guard !lineIsSlow, now >= lastKey + quiet, received < quietBytes,
-              panes.allSatisfy({ $0.hasPicture && (!$0.isLoading || $0.isReceived) }) else { return [] }
+              panes.allSatisfy({ $0.hasPicture && !$0.hasInputToSend && (!$0.isLoading || $0.isReceived) }) else { return [] }
         return due.prefix(1).map { ($0.id, $0.lines) }
     }
 }
