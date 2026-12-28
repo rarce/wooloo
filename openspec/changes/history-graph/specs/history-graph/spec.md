@@ -36,32 +36,32 @@ state SHALL NOT need a read of the repository. A click SHALL open Review Changes
 - **WHEN** the worktree is open in another Space of the connection
 - **THEN** its agent is named too.
 
-### Requirement: Merged only with proof
+### Requirement: Landed only with proof
 
-A branch SHALL say "Merged" only when merging it gives the files of one commit that landed on the base after the branch
-left, and making that commit's change again on the newest base gives the newest base's files without a conflict. History
-SHALL NOT say that a branch is not merged. What can't be read or decided SHALL give no mark.
+A branch SHALL say "Landed as" and the pull request, or the short hash of a commit without one, only when merging it where that
+commit landed gives the commit's files, and the commit came to the base after the branch left and after its last commit. The mark
+SHALL say that the branch went into the base, not that its change is still there, and the tooltip and VoiceOver SHALL say that it
+may have been reverted since. History SHALL NOT say that a branch has not landed. What can't be read SHALL give no mark.
 
 #### Scenario: A squash merge
 - **WHEN** a pull request was squashed as "Title (#588)"
-- **THEN** its branch says "Merged #588" and is folded.
+- **THEN** its branch says "Landed as #588" and is folded, with its agent and state on the header.
 
-#### Scenario: Later work on the same lines
-- **WHEN** a commit of the base changes the lines that the squash changed, or the ones beside them
-- **THEN** the branch has no mark, whether or not the squash was undone.
+#### Scenario: A commit without a pull request
+- **WHEN** the branch was squashed as commit 1a2b3c4 with a title that names no pull request
+- **THEN** it says "Landed as 1a2b3c4".
 
-#### Scenario: A revert in a file that moved
-- **WHEN** the squash is reverted after its file was moved or copied
-- **THEN** the branch has no mark.
+#### Scenario: A revert
+- **WHEN** the squash is reverted on the base, whole, in part or with other work
+- **THEN** the branch keeps its mark and its fold.
 
 #### Scenario: Git is slow
 - **WHEN** Git takes longer than the search may, or the search is stopped
 - **THEN** Git ends and no temporary folder stays, and what is slow by itself is not asked for again and again.
 
-#### Scenario: More commits, or a revert
-- **WHEN** the branch gets another commit, or the squash is reverted on the base, in part, with other work or after the lines
-  around it changed
-- **THEN** it has no mark.
+#### Scenario: More commits
+- **WHEN** the branch gets another commit after it landed, even if its files are again those that landed
+- **THEN** it has no mark and is not folded by itself.
 
 #### Scenario: The same change elsewhere
 - **WHEN** another commit makes the same change in another place of the file
@@ -69,7 +69,11 @@ SHALL NOT say that a branch is not merged. What can't be read or decided SHALL g
 
 #### Scenario: The base moves on
 - **WHEN** a commit lands on the base after a branch was marked
-- **THEN** the branch keeps its mark and its fold until the mark is proven wrong.
+- **THEN** the branch keeps its mark and its fold, and Git is not asked about it again.
+
+#### Scenario: The base is rewritten
+- **WHEN** the commit is no longer in the base
+- **THEN** the mark goes away.
 
 ### Requirement: A refresh disturbs nothing
 

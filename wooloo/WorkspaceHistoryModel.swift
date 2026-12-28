@@ -26,12 +26,12 @@ final class WorkspaceHistoryModel: ObservableObject {
     @Published private(set) var agents: [String: HistoryAgent] = [:]
     @Published var selection: HistoryRowID?
     private(set) var folds = HistoryFolds()
-    /// The branches whose work is in the base by a squash.
-    private(set) var merged: [Data: HistoryMerge] = [:]
+    /// The branches that landed on the base by a squash.
+    private(set) var landed: [Data: HistoryLanding] = [:]
 
     /// Replaced by tests, which answer when they want to.
     private let read: @Sendable (WorkspaceFileLocation, Request) async -> Result<Answer, Error>
-    private let readPatches: @Sendable (WorkspaceFileLocation, HistoryMerged.Question) async -> HistoryPatches?
+    private let readPatches: @Sendable (WorkspaceFileLocation, HistoryLanded.Question) async -> HistoryPatches?
     private var location: WorkspaceFileLocation?
     private var limit = HistoryGraph.page
     /// Counts the refreshes asked for; a read that ends after another one was asked is followed by one more.
@@ -43,13 +43,13 @@ final class WorkspaceHistoryModel: ObservableObject {
     private var spellings: [String: String] = [:]
     /// By commits, whose patches never change, so it outlives the Space.
     private var patches = HistoryPatches()
-    /// The search for merged branches in the graph on screen.
-    private var search: HistoryMerged?
+    /// The search for landed branches in the graph on screen.
+    private var search: HistoryLanded?
     /// Reads the patches, apart from the graph's reads, which don't wait for it.
-    private(set) var merging: Task<Void, Never>?
+    private(set) var searching: Task<Void, Never>?
 
     init(read: @escaping @Sendable (WorkspaceFileLocation, Request) async -> Result<Answer, Error> = { await WorkspaceHistoryModel.read($0, $1) },
-         readPatches: @escaping @Sendable (WorkspaceFileLocation, HistoryMerged.Question) async -> HistoryPatches? = { await WorkspaceHistoryModel.readPatches($0, $1) }) {
+         readPatches: @escaping @Sendable (WorkspaceFileLocation, HistoryLanded.Question) async -> HistoryPatches? = { await WorkspaceHistoryModel.readPatches($0, $1) }) {
         self.read = read
         self.readPatches = readPatches
     }
@@ -94,9 +94,9 @@ final class WorkspaceHistoryModel: ObservableObject {
     private func reset() {
         worker?.cancel()
         worker = nil
-        merging?.cancel()
-        merging = nil
-        merged = [:]
+        searching?.cancel()
+        searching = nil
+        landed = [:]
         search = nil
         patches.forgetUnread()
         graph = nil
@@ -134,35 +134,41 @@ final class WorkspaceHistoryModel: ObservableObject {
         TerminalPipelineMetrics.spanShown("history", start: start, detail: location.isLocal ? "local" : "ssh")
     }
 
-    /// Shows `graph` with the marks it had, as long as they can still be true: they are asked for again, and a branch must not
-    /// open and fold with each commit on the base.
+    /// Shows `graph`. A branch that landed stays so while its tip is the same and the commit is in the base: in the part that was
+    /// read, or under what was its newest commit. One that shows commits it didn't have then, as when the branch below it went
+    /// away, is looked at again.
     private func show(_ graph: HistoryGraph, at location: WorkspaceFileLocation) {
-        let heads = Dictionary(uniqueKeysWithValues: (self.graph?.groups ?? []).map { ($0.id, $0.head) })
         let main = Set(graph.reading.main.map(\.id))
-        let same = Set(graph.groups.filter { heads[$0.id] == $0.head }.map(\.id))
-        let search = HistoryMerged(graph)
+        let isLonger = self.graph?.reading.main.first.map { main.contains($0.id) } ?? false
+        let before = Dictionary(uniqueKeysWithValues: (self.graph?.groups ?? []).map { ($0.id, $0) })
+        var known: [Data: HistoryLanding] = [:]
+        for group in graph.groups {
+            guard let landing = landed[group.id], isLonger || main.contains(landing.commit), let old = before[group.id], old.head == group.head,
+                  Set(group.commits.map(\.id)).isSubset(of: old.commits.map(\.id)) else { continue }
+            known[group.id] = landing
+        }
+        let search = HistoryLanded(graph, known: known)
         self.graph = graph
         self.search = search
         patches.starts = patches.starts.filter { search.asks($0.key) }
-        patches.landings = patches.landings.filter { search.asks($0.key) }
-        mark(search.marks(patches, meanwhile: merged.filter { same.contains($0.key) && main.contains($0.value.commit) }))
+        mark(search.landings(patches))
         rebuild()
-        findMerged(at: location)
+        findLanded(at: location)
     }
 
     private func rebuild() {
-        rows = graph?.rows(folds: folds, merged: merged) ?? []
+        rows = graph?.rows(folds: folds, landed: landed) ?? []
         if let selection, !rows.contains(where: { $0.id == selection }) { self.selection = nil }
     }
 
-    // MARK: Merged branches
+    // MARK: Landed branches
 
-    /// A merged branch folds by itself, but not under the selection.
-    private func mark(_ marks: [Data: HistoryMerge]) {
-        for group in graph?.groups ?? [] where marks[group.id] != nil && !folds.isFolded(group, merged: merged) && holdsSelection(group) {
+    /// A branch that landed folds by itself, but not under the selection. Its header still says who works there.
+    private func mark(_ landed: [Data: HistoryLanding]) {
+        for group in graph?.groups ?? [] where landed[group.id] != nil && !folds.isFolded(group, landed: self.landed) && holdsSelection(group) {
             folds.groups[group.id] = false
         }
-        merged = marks
+        self.landed = landed
     }
 
     private func holdsSelection(_ group: HistoryGroup) -> Bool {
@@ -174,25 +180,24 @@ final class WorkspaceHistoryModel: ObservableObject {
     }
 
     /// Asks for what the marks need, a little at a time. A graph that comes meanwhile doesn't start it again: the answers are
-    /// about commits, so they stay true, and the next question is of the newer graph. Without an answer there is no mark, and
-    /// no other try until the repository changes; that one is for less, and what fails alone is given up.
-    private func findMerged(at location: WorkspaceFileLocation) {
-        guard merging == nil else { return }
-        merging = Task { [weak self, readPatches] in
+    /// about commits, so they stay true, and the next question is of the newer graph. Without an answer there is no other try until the repository
+    /// changes; that one is for less, and what fails alone is given up.
+    private func findLanded(at location: WorkspaceFileLocation) {
+        guard searching == nil else { return }
+        searching = Task { [weak self, readPatches] in
             while let search = self?.search, let question = self.flatMap({ search.question($0.patches) }) {
                 let answer = await readPatches(location, question)
                 guard !Task.isCancelled, let self, let newest = self.search else { return }
                 self.patches.take(answer, to: question)
-                let isStuck = answer == nil || newest.question(self.patches) == question
-                let marks = newest.marks(self.patches, meanwhile: isStuck ? [:] : self.merged)
-                if marks != self.merged {
-                    self.mark(marks)
+                let landed = newest.landings(self.patches)
+                if landed != self.landed {
+                    self.mark(landed)
                     self.rebuild()
                 }
-                if isStuck { break }
+                if answer == nil || newest.question(self.patches) == question { break }
             }
             guard !Task.isCancelled else { return }
-            self?.merging = nil
+            self?.searching = nil
         }
     }
 
@@ -261,7 +266,7 @@ final class WorkspaceHistoryModel: ObservableObject {
 
     // MARK: The reads
 
-    nonisolated static func readPatches(_ location: WorkspaceFileLocation, _ question: HistoryMerged.Question) async -> HistoryPatches? {
+    nonisolated static func readPatches(_ location: WorkspaceFileLocation, _ question: HistoryLanded.Question) async -> HistoryPatches? {
         await WorkspaceFiles.blocking(at: location, priority: .utility) { try? WorkspaceFiles.historyPatches(question, at: location) }
     }
 

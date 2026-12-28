@@ -119,12 +119,12 @@ extension WorkspaceFiles {
         printf 'worktrees\0%s\0end\0' "$trees"
         """#
 
-    // MARK: Merged branches
+    // MARK: Landed branches
 
     /// The answers to `question`: one for each thing it asks, though it may be that it could not be read. Those that there was
     /// no time for are missing, and then it `isLate`. The patches stay on the host.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func historyPatches(_ question: HistoryMerged.Question, at location: WorkspaceFileLocation) throws -> HistoryPatches {
+    static func historyPatches(_ question: HistoryLanded.Question, at location: WorkspaceFileLocation) throws -> HistoryPatches {
         let section = GitSection([], limit: 1_000_000, script: historyPatchScript(question), usesGit: true)
         let output = String(decoding: try gitBatch(location, [section])[0].get(), as: UTF8.self)
 
@@ -143,7 +143,6 @@ extension WorkspaceFiles {
             case ("span", 3): patches.spans[.init(start: words[1], tip: words[2])] = HistoryPatches.Patch.none
             case ("span", 4): patches.spans[.init(start: words[1], tip: words[2])] = patch(words[3])
             case ("pair", 5): patches.pairs[.init(span: .init(start: words[1], tip: words[2]), commit: words[3])] = .init(rawValue: words[4])
-            case ("landing", 4): patches.landings[.init(commit: words[1], top: words[2])] = .init(rawValue: words[3])
             case ("late", 1): patches.isLate = true
             case ("end", 1): isWhole = true
             default: break
@@ -158,13 +157,12 @@ extension WorkspaceFiles {
     }
 
     /// `seconds` is less than the time `gitBatch` gives: over SSH that only ends the connection, and nothing here would stop.
-    static func historyPatchScript(_ question: HistoryMerged.Question, seconds: Int = 8) -> String {
+    static func historyPatchScript(_ question: HistoryLanded.Question, seconds: Int = 8) -> String {
         func lines(_ name: String, _ lines: [String]) -> String { "\(name)=\(quote(lines.joined(separator: "\n")))\n" }
         return historyPlaces + "nl='\n'\nseconds=\(seconds)\n"
             + lines("commits", question.commits.map { "\($0.id) \($0.parent)" })
             + lines("branches", question.branches.map { "\($0.branch.from) \($0.branch.tip) \($0.known ?? "-")" })
             + lines("pairs", question.pairs.map { "\($0.span.start) \($0.span.tip) \($0.commit)" })
-            + lines("landings", question.landings.map { "\($0.commit) \($0.top)" })
             + historyWork + historyWatch
     }
 
@@ -241,6 +239,7 @@ extension WorkspaceFiles {
         while IFS= read -r key; do configure "$key" false; done < "$scratch/drivers"
         configure merge.default text
         configure merge.renormalize false
+        configure merge.renames true
         configure merge.renameLimit 7000
         configure merge.directoryRenames conflict
         export GIT_CONFIG_COUNT="$count"
@@ -253,30 +252,14 @@ extension WorkspaceFiles {
             { plain --stdin || : > "$scratch/failed"; } | git patch-id --stable > "$scratch/ids"
             [ ! -e "$scratch/failed" ] && cat "$scratch/ids"
         }
-        # Whether to follow renames, the common ancestor and both sides.
-        merge() { git -c merge.renames="$1" merge-tree --write-tree --no-messages --merge-base="$2" "$3" "$4" 2>/dev/null; }
-
         # Whether merging the branch onto the parent of the commit gives the commit's files.
         is_squash() (
             parent=$(git rev-parse --verify --quiet "$3^1") || return 2
             tree=$(git rev-parse --verify --quiet "$3^{tree}") || return 2
-            merged=$(merge true "$1" "$parent" "$2")
+            merged=$(git merge-tree --write-tree --no-messages --merge-base="$1" "$parent" "$2" 2>/dev/null)
             case $? in 0) [ "$merged" = "$tree" ] ;; 1) return 1 ;; *) return 2 ;; esac
         )
 
-        # Whether the commit's change is still in the newest commit of the base: making it once more changes nothing. A
-        # conflict is a no, since lines that changed since don't tell what became of the change. Of a file that was moved, a
-        # merge can take the wrong thing either way: following renames, another file like it, which has the change; without,
-        # that it is gone, as the commit wanted. So both have to agree.
-        is_there() (
-            [ "$1" != "$2" ] || return 0
-            parent=$(git rev-parse --verify --quiet "$1^1") || return 2
-            tree=$(git rev-parse --verify --quiet "$2^{tree}") || return 2
-            for renames in false true; do
-                merged=$(merge "$renames" "$parent" "$2" "$1")
-                case $? in 0) [ "$merged" = "$tree" ] || return 1 ;; 1) return 1 ;; *) return 2 ;; esac
-            done
-        )
         verdict() { case $1 in 0) echo yes ;; 1) echo no ;; *) echo unread ;; esac; }
 
         if [ -n "$commits" ]; then
@@ -302,10 +285,6 @@ extension WorkspaceFiles {
         [ -z "$pairs" ] || printf '%s\n' "$pairs" | while read -r start tip commit; do
             is_squash "$start" "$tip" "$commit"
             echo "pair $start $tip $commit $(verdict $?)"
-        done
-        [ -z "$landings" ] || printf '%s\n' "$landings" | while read -r commit top; do
-            is_there "$commit" "$top"
-            echo "landing $commit $top $(verdict $?)"
         done
         return 0
         }

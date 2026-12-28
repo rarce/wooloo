@@ -1,12 +1,10 @@
 import Foundation
 
-/// Which branches are in the base by a squash (#602). Foundation only; `WorkspaceFiles.historyPatches` asks Git.
+/// Which branches landed on the base by a squash (#602). Foundation only; `WorkspaceFiles.historyPatches` asks Git.
 ///
-/// The ids of `git patch-id` only find candidates. A mark needs two proofs:
-/// 1. Merging the branch where the commit landed gives that commit's files, to the byte.
-/// 2. The commit's change is still in the newest base, without a conflict: making it once more gives the base's files.
-///
-/// What can't be read or is not clear gives no mark, and there is no "not merged".
+/// The ids of `git patch-id` only find candidates. The proof is that merging the branch where the commit landed gives that
+/// commit's files, to the byte. It says that the branch went into the base with that commit, and stays true when the commit is
+/// reverted later. What can't be read gives no mark, and there is no "not landed".
 struct HistoryPatches: Equatable, Sendable {
     enum Patch: Equatable, Sendable {
         case id(String)
@@ -35,36 +33,28 @@ struct HistoryPatches: Equatable, Sendable {
         let commit: String
     }
 
-    struct Landing: Hashable, Sendable {
-        let commit: String
-        /// The newest commit of the base.
-        let top: String
-    }
-
     var commits: [String: Patch] = [:]
     /// The common ancestor; empty without one.
     var starts: [Branch: String] = [:]
     var spans: [Span: Patch] = [:]
     /// Whether the commit is the squash of the branch.
     var pairs: [Pair: Verdict] = [:]
-    /// Whether the change of the commit is still there.
-    var landings: [Landing: Verdict] = [:]
     /// Whether there was no time for all of the question.
     var isLate = false
-    /// Tips and commits that took too long by themselves. They are not asked for again.
+    /// Tips that took too long by themselves. They are not asked for again.
     private(set) var tooSlow: Set<String> = []
     /// How many things of each kind the next question may have: fewer after one that took too long.
-    private(set) var size = HistoryMerged.chunk
+    private(set) var size = HistoryLanded.chunk
     /// The answers in time since then. After some, the next question may be larger again.
     private var inTime = 0
 
     /// Takes the answer to `question`, nil when there was none.
-    mutating func take(_ answer: HistoryPatches?, to question: HistoryMerged.Question) {
+    mutating func take(_ answer: HistoryPatches?, to question: HistoryLanded.Question) {
         if let answer { merge(answer) }
         guard answer?.isLate ?? true else {
             inTime += 1
             if inTime == 8 {
-                size = min(HistoryMerged.chunk, size * 8)
+                size = min(HistoryLanded.chunk, size * 8)
                 inTime = 0
             }
             return
@@ -77,8 +67,7 @@ struct HistoryPatches: Equatable, Sendable {
         for commit in question.commits { commits[commit.id] = .unread }
         for branch in question.branches { tooSlow.insert(branch.branch.tip) }
         for pair in question.pairs { pairs[pair] = .unread }
-        for landing in question.landings { tooSlow.insert(landing.commit) }
-        size = HistoryMerged.chunk
+        size = HistoryLanded.chunk
     }
 
     mutating func merge(_ other: HistoryPatches) {
@@ -86,39 +75,35 @@ struct HistoryPatches: Equatable, Sendable {
         starts.merge(other.starts) { $1 }
         spans.merge(other.spans) { $1 }
         pairs.merge(other.pairs) { $1 }
-        landings.merge(other.landings) { $1 }
     }
 
     /// What another host may be able to read.
     mutating func forgetUnread() {
         tooSlow = []
-        size = HistoryMerged.chunk
+        size = HistoryLanded.chunk
         commits = commits.filter { $0.value != .unread }
         spans = spans.filter { $0.value != .unread }
         pairs = pairs.filter { $0.value != .unread }
-        landings = landings.filter { $0.value != .unread }
     }
 }
 
-struct HistoryMerged {
+struct HistoryLanded {
     /// What to ask Git for next.
     struct Question: Equatable, Sendable {
         /// Commits with their first parent, which is empty for the first commit of all.
         var commits: [Commit] = []
         var branches: [Branch] = []
         var pairs: [HistoryPatches.Pair] = []
-        var landings: [HistoryPatches.Landing] = []
 
-        var count: Int { commits.count + branches.count + pairs.count + landings.count }
+        var count: Int { commits.count + branches.count + pairs.count }
 
         /// At most `size` of each kind, and of all of them when that is one.
         func limited(to size: Int) -> Question {
             var result = Question(commits: Array(commits.prefix(size)), branches: Array(branches.prefix(size)),
-                                  pairs: Array(pairs.prefix(size)), landings: Array(landings.prefix(size)))
+                                  pairs: Array(pairs.prefix(size)))
             guard size == 1 else { return result }
             if !result.commits.isEmpty { result.branches = [] }
-            if !result.commits.isEmpty || !result.branches.isEmpty { result.pairs = [] }
-            if result.count > 1 { result.landings = [] }
+            if result.count > 1 { result.pairs = [] }
             return result
         }
     }
@@ -143,23 +128,24 @@ struct HistoryMerged {
     private struct Candidate {
         let group: Data
         let branch: HistoryPatches.Branch
-        /// The commits of the base that the branch lacks: an equal patch below them was there when the branch started.
-        let landed: ArraySlice<HistoryCommit>
+        /// The commits of the base that may be its squash: those the branch lacks, and not older than its tip. What was
+        /// committed to the branch later did not land with them.
+        let newer: [HistoryCommit]
     }
 
     private enum Finding {
         case open(Question)
         case nothing
-        case merged(HistoryMerge)
+        case landed(HistoryLanding)
     }
 
+    private let known: [Data: HistoryLanding]
     private let candidates: [Candidate]
-    private let top: String
 
-    init(_ graph: HistoryGraph) {
+    /// `known` are the groups whose commit was found before. That doesn't change, so nothing is asked about them.
+    init(_ graph: HistoryGraph, known: [Data: HistoryLanding] = [:]) {
+        self.known = known
         let main = graph.reading.main
-        let top = main.first?.id ?? ""
-        self.top = top
         let owners = Dictionary(graph.groups.flatMap { group in group.commits.map { ($0.id, group) } }, uniquingKeysWith: { first, _ in first })
         /// Where the branch, or the one it is stacked on, leaves the base.
         func fork(_ group: HistoryGroup) -> Int? {
@@ -177,11 +163,12 @@ struct HistoryMerged {
             return nil
         }
         candidates = graph.groups.compactMap { group in
-            guard !group.commits.isEmpty, !main.isEmpty, let fork = fork(group), fork > 0 else { return nil }
+            guard known[group.id] == nil, let tip = group.commits.first, let top = main.first?.id,
+                  let fork = fork(group), fork > 0 else { return nil }
             let from: String
             if case .commit(let id) = group.attach { from = id } else { from = top }
             return Candidate(group: group.id, branch: .init(from: from, tip: group.head),
-                             landed: main.prefix(min(fork, Self.maximumCommits)))
+                             newer: main.prefix(min(fork, Self.maximumCommits)).filter { $0.date >= tip.date })
         }
     }
 
@@ -193,35 +180,27 @@ struct HistoryMerged {
             question.branches += more.branches
             for commit in more.commits where !question.commits.contains(commit) { question.commits.append(commit) }
             for pair in more.pairs where question.pairs.count < Self.pairs { question.pairs.append(pair) }
-            for landing in more.landings where question.landings.count < Self.pairs && !question.landings.contains(landing) {
-                question.landings.append(landing)
-            }
         }
         // Every candidate looks at the same newest commits, so this drops only what another one needs further down.
         question = question.limited(to: patches.size)
         return question.count == 0 ? nil : question
     }
 
-    /// Whether an answer about `branch` or `landing` is of use for this graph.
+    /// Whether an answer about `branch` is of use for this graph.
     func asks(_ branch: HistoryPatches.Branch) -> Bool { candidates.contains { $0.branch == branch } }
-    func asks(_ landing: HistoryPatches.Landing) -> Bool { landing.top == top }
 
-    /// The merged branches, by group. One whose question is open keeps what `meanwhile` says of it.
-    func marks(_ patches: HistoryPatches, meanwhile: [Data: HistoryMerge] = [:]) -> [Data: HistoryMerge] {
-        var result: [Data: HistoryMerge] = [:]
+    /// The branches that landed, by group.
+    func landings(_ patches: HistoryPatches) -> [Data: HistoryLanding] {
+        var result = known
         for candidate in candidates {
-            switch find(candidate, patches) {
-            case .open: result[candidate.group] = meanwhile[candidate.group]
-            case .nothing: break
-            case .merged(let merge): result[candidate.group] = merge
-            }
+            if case .landed(let landing) = find(candidate, patches) { result[candidate.group] = landing }
         }
         return result
     }
 
     private func find(_ candidate: Candidate, _ patches: HistoryPatches) -> Finding {
         var question = Question()
-        for commit in candidate.landed where patches.commits[commit.id] == nil {
+        for commit in candidate.newer where patches.commits[commit.id] == nil {
             question.commits.append(Commit(id: commit.id, parent: commit.parents.first ?? ""))
             if question.commits.count == Self.chunk { break }
         }
@@ -239,19 +218,15 @@ struct HistoryMerged {
         }
         guard case .id = patch else { return .nothing }
         // The newest commit with the branch's patch that is not another change that looks the same.
-        for commit in candidate.landed {
+        for commit in candidate.newer {
             guard let own = patches.commits[commit.id] else { return .open(question) }
             guard own == patch else { continue }
             let pair = HistoryPatches.Pair(span: span, commit: commit.id)
-            let landing = HistoryPatches.Landing(commit: commit.id, top: top)
-            switch (patches.pairs[pair], patches.landings[landing]) {
-            case (.no, _): continue
-            case (.unread, _), (.yes, .no), (.yes, .unread): return .nothing
-            case (.yes, .yes): return .merged(HistoryMerge(commit: commit.id, number: commit.pullRequest))
-            case (_, nil) where patches.tooSlow.contains(commit.id): return .nothing
-            case (.yes, nil): return .open(Question(landings: [landing]))
-            // Both at once spares a round trip.
-            case (nil, let known): return .open(Question(pairs: [pair], landings: known == nil ? [landing] : []))
+            switch patches.pairs[pair] {
+            case .no: continue
+            case .unread: return .nothing
+            case .yes: return .landed(HistoryLanding(commit))
+            case nil: return .open(Question(pairs: [pair]))
             }
         }
         return .nothing

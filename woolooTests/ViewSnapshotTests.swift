@@ -751,7 +751,7 @@ final class ViewSnapshotTests: XCTestCase {
                     let theme = try XCTUnwrap(WoolooTheme.named(id))
                     let model = HistoryFixture.model(reading).model
                     let picture = render(HistoryFixture.panel(model), size: NSSize(width: width, height: 640), settle: 2, theme: theme) {
-                        model.graph != nil && (state == "alone" || (model.agents.count == 4 && model.merged.count == 1))
+                        model.graph != nil && (state == "alone" || (model.agents.count == 4 && model.landed.count == 1))
                     }
                     try assertSnapshot(picture, named: "history-\(state)-\(width)-\(theme.isDark ? "dark" : "light")")
                 }

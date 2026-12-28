@@ -162,8 +162,8 @@ final class WorkspaceHistoryModelTests: XCTestCase {
         XCTAssertNil(model.selection)
     }
 
-    /// The mark comes after the graph, folds the branch and stays while a further commit is looked at.
-    func testAMergedBranchFoldsOnceItsPatchIsFound() async throws {
+    /// The mark comes after the graph, folds the branch and stays when the base moves on.
+    func testABranchThatLandedFoldsOnceItsPatchIsFound() async throws {
         let sandbox = try WorkspaceGitSandbox()
         defer { sandbox.tearDown() }
         try sandbox.repository("repo")
@@ -174,27 +174,26 @@ final class WorkspaceHistoryModelTests: XCTestCase {
         let model = WorkspaceHistoryModel()
         await model.refresh(at: sandbox.location("repo"))?.value
         let header = HistoryRowID.group(HistoryGraph.branchID(Data("topic".utf8)))
-        await model.merging?.value
-        XCTAssertEqual(model.merged.values.map(\.number), [12])
+        await model.searching?.value
+        XCTAssertEqual(model.landed.values.map(\.name), ["#12"])
         XCTAssertEqual(model.rows.first { $0.id == header }?.isFolded, true)
 
         try sandbox.sh("git commit -q --allow-empty -m More", in: "repo")
         await model.refresh(at: sandbox.location("repo"))?.value
-        await model.merging?.value
-        XCTAssertEqual(model.merged.values.map(\.number), [12])
+        await model.searching?.value
+        XCTAssertEqual(model.landed.values.map(\.name), ["#12"])
         let row = try XCTUnwrap(model.rows.first { $0.id == header })
         model.toggle(row)
         XCTAssertEqual(model.rows.first { $0.id == header }?.isFolded, false)
     }
 
-    /// Answers about merged branches that wait until the test gives them. `topic` is the squash `m1`.
+    /// Answers about branches that landed that wait until the test gives them. `topic` is the squash `m1`.
     @MainActor
     private final class Patches {
-        private(set) var questions: [HistoryMerged.Question] = []
+        private(set) var questions: [HistoryLanded.Question] = []
         private var waiting: [CheckedContinuation<HistoryPatches?, Never>] = []
-        var isThere = HistoryPatches.Verdict.yes
 
-        func read(_ question: HistoryMerged.Question) async -> HistoryPatches? {
+        func read(_ question: HistoryLanded.Question) async -> HistoryPatches? {
             questions.append(question)
             return await withCheckedContinuation { waiting.append($0) }
         }
@@ -210,25 +209,27 @@ final class WorkspaceHistoryModelTests: XCTestCase {
                 patches.spans[.init(start: "m2", tip: branch.tip)] = .id("same")
             }
             for pair in question.pairs { patches.pairs[pair] = .yes }
-            for landing in question.landings { patches.landings[landing] = isThere }
             waiting.removeFirst().resume(returning: fails ? nil : patches)
         }
     }
 
     /// `m1` is the squash of `topic`, which left from `m2`; `extra` commits came after it.
-    private func squashed(extra: Int = 0) -> HistoryGraph {
+    /// `read` is how much of the base was read, `tip` a commit after `t2`, and `lower` a branch at `t1`.
+    private func squashed(extra: Int = 0, read: Int = 200, tip: String = "t2", squash: String = "m1", lower: Bool = false) -> HistoryGraph {
         func commit(_ id: String, _ parent: String?, _ date: Int) -> HistoryCommit {
             HistoryCommit(id: id, shortHash: id, parents: parent.map { [$0] } ?? [], subject: id, author: "Ada", date: Date(timeIntervalSince1970: Double(date)))
         }
         var reading = HistoryReading()
-        reading.signature = "\(extra)"
+        reading.signature = "\(extra) \(read) \(tip) \(squash) \(lower)"
         reading.base = HistoryBase(name: "origin/main", branch: Data("main".utf8), isHead: false)
         reading.mainLimit = 200
-        reading.main = (0..<extra).map { commit("n\(extra - $0)", $0 == extra - 1 ? "m1" : "n\(extra - $0 - 1)", 2_000 - $0) }
-            + [commit("m1", "m2", 1_000), commit("m2", nil, 900)]
-        reading.work = [commit("t2", "t1", 960), commit("t1", "m2", 950)]
-        reading.branches = [HistoryBranch(name: Data("topic".utf8), head: "t2", hasUpstream: false)]
-        reading.branchCount = 1
+        reading.main = (0..<extra).map { commit("n\(extra - $0)", $0 == extra - 1 ? squash : "n\(extra - $0 - 1)", 2_000 - $0) }
+            + [commit(squash, "m2", 1_000), commit("m2", nil, 900)]
+        reading.main = Array(reading.main.prefix(read))
+        reading.work = (tip == "t2" ? [] : [commit(tip, "t2", 1_100)]) + [commit("t2", "t1", 960), commit("t1", "m2", 950)]
+        reading.branches = [HistoryBranch(name: Data("topic".utf8), head: tip, hasUpstream: false)]
+            + (lower ? [HistoryBranch(name: Data("lower".utf8), head: "t1", hasUpstream: false)] : [])
+        reading.branchCount = reading.branches.count
         return HistoryGraph(reading)
     }
 
@@ -241,50 +242,62 @@ final class WorkspaceHistoryModelTests: XCTestCase {
         await refresh?.value
     }
 
-    /// Each merge into the base asks again whether the mark is true; the branch must not open and fold meanwhile.
-    func testAMarkStaysWhileTheBaseMovesOn() async {
-        let patches = Patches()
+    private func landedModel(_ patches: Patches) async -> WorkspaceHistoryModel {
         let model = WorkspaceHistoryModel(read: { [reads] in await reads.read($0, $1) }, readPatches: { await patches.read($1) })
         await show(squashed(), in: model)
-        XCTAssertEqual(isFolded(model), false)
         await patches.answer()
         await patches.answer()
-        await model.merging?.value
+        await model.searching?.value
+        XCTAssertEqual(model.landed.count, 1)
         XCTAssertEqual(isFolded(model), true)
-
-        await show(squashed(extra: 1), in: model)
-        XCTAssertEqual(isFolded(model), true, "Before the answer")
-        await patches.answer()
-        XCTAssertEqual(patches.questions.last?.commits.map(\.id), ["n1"], "The others are known")
-        XCTAssertEqual(patches.questions.last?.branches.first?.known, "m2", "And the branch's patch")
-        XCTAssertEqual(isFolded(model), true)
-        await patches.answer()
-        await model.merging?.value
-        XCTAssertEqual(isFolded(model), true)
-
-        patches.isThere = .no
-        await show(squashed(extra: 2), in: model)
-        await patches.answer()
-        XCTAssertEqual(isFolded(model), true)
-        await patches.answer()
-        await model.merging?.value
-        XCTAssertEqual(isFolded(model), false, "It was undone")
-        XCTAssertEqual(model.merged, [:])
+        return model
     }
 
-    /// A mark that can't be asked for again is not shown.
-    func testAMarkGoesWhenItCannotBeProvenAgain() async {
+    /// Nothing is asked about it again, also when the commit is further down than what is read of the base.
+    func testAMarkStaysWhileTheBaseMovesOn() async {
+        let patches = Patches()
+        let model = await landedModel(patches)
+        await show(squashed(extra: 1), in: model)
+        await show(squashed(extra: 3, read: 3), in: model)
+        XCTAssertFalse(model.graph?.reading.main.contains { $0.id == "m1" } ?? true)
+        XCTAssertEqual(model.landed.values.map(\.commit), ["m1"])
+        XCTAssertEqual(isFolded(model), true)
+        XCTAssertNil(model.searching)
+        XCTAssertEqual(patches.questions.count, 2)
+    }
+
+    func testAMarkGoesWhenTheBranchMovesOn() async {
+        let patches = Patches()
+        let model = await landedModel(patches)
+        await show(squashed(tip: "t3"), in: model)
+        XCTAssertEqual(model.landed, [:])
+        XCTAssertEqual(isFolded(model), false)
+    }
+
+    /// The base was rewritten.
+    func testAMarkGoesWhenItsCommitLeavesTheBase() async {
+        let patches = Patches()
+        let model = await landedModel(patches)
+        await show(squashed(squash: "x1"), in: model)
+        XCTAssertEqual(model.landed, [:])
+        XCTAssertEqual(isFolded(model), false)
+    }
+
+    /// Without the branch below it, its commits are more than those that landed.
+    func testABranchThatShowsMoreCommitsIsLookedAtAgain() async throws {
         let patches = Patches()
         let model = WorkspaceHistoryModel(read: { [reads] in await reads.read($0, $1) }, readPatches: { await patches.read($1) })
+        await show(squashed(lower: true), in: model)
+        await patches.answer()
+        await patches.answer()
+        await model.searching?.value
+        let topic = HistoryGraph.branchID(Data("topic".utf8))
+        XCTAssertNotNil(model.landed[topic])
         await show(squashed(), in: model)
+        XCTAssertNil(model.landed[topic])
+        await waitForQuestion(3, patches)
         await patches.answer()
-        await patches.answer()
-        await model.merging?.value
-        XCTAssertEqual(model.merged.count, 1)
-        await show(squashed(extra: 1), in: model)
-        await patches.answer(fails: true)
-        await model.merging?.value
-        XCTAssertEqual(model.merged, [:])
+        await model.searching?.value
     }
 
     func testAMarkDoesNotFoldTheSelection() async {
@@ -294,8 +307,8 @@ final class WorkspaceHistoryModelTests: XCTestCase {
         model.selection = .commit("t1")
         await patches.answer()
         await patches.answer()
-        await model.merging?.value
-        XCTAssertEqual(model.merged.count, 1)
+        await model.searching?.value
+        XCTAssertEqual(model.landed.count, 1)
         XCTAssertEqual(isFolded(model), false)
         XCTAssertEqual(model.selection, .commit("t1"))
     }
@@ -312,7 +325,7 @@ final class WorkspaceHistoryModelTests: XCTestCase {
         XCTAssertEqual(patches.questions.last?.commits.map(\.id), ["n1"], "What the first answer said is not asked again")
         await patches.answer()
         await patches.answer()
-        await model.merging?.value
+        await model.searching?.value
         XCTAssertEqual(isFolded(model), true)
         XCTAssertEqual(patches.questions.count, 3)
     }
@@ -326,8 +339,8 @@ final class WorkspaceHistoryModelTests: XCTestCase {
         let first = model.refresh(at: space("a"))
         await answer(graph("1"))
         await first?.value
-        await model.merging?.value
-        XCTAssertEqual(model.merged, [:])
+        await model.searching?.value
+        XCTAssertEqual(model.landed, [:])
         XCTAssertNil(model.error)
     }
 

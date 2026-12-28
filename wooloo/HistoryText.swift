@@ -16,9 +16,9 @@ enum HistoryText {
         }
     }
 
-    /// Beside the name of a branch, as in the list of Spaces: "↑2 ↓12"; or "Merged #588".
-    static func status(of group: HistoryGroup, merge: HistoryMerge?) -> String {
-        if let merge { return merge.number.map { "Merged #\($0)" } ?? "Merged" }
+    /// Beside the name of a branch, as in the list of Spaces: "↑2 ↓12"; or "Landed as #588".
+    static func status(of group: HistoryGroup, landing: HistoryLanding?) -> String {
+        if let landing { return "Landed as \(landing.name)" }
         var parts: [String] = []
         if group.unpushed > 0 { parts.append("↑\(group.unpushed)") }
         if let behind = group.behind, behind > 0 { parts.append("↓\(behind)") }
@@ -26,11 +26,9 @@ enum HistoryText {
     }
 
     /// The same in sentences, for the tooltip and VoiceOver.
-    static func facts(of group: HistoryGroup, base: String, merge: HistoryMerge?) -> [String] {
+    static func facts(of group: HistoryGroup, base: String, landing: HistoryLanding?) -> [String] {
         var facts: [String] = []
-        if let merge {
-            facts.append("Merged into \(base)" + (merge.number.map { " as #\($0)" } ?? ""))
-        }
+        if let landing { facts.append("Landed on \(base) as \(landing.name) (it may have been reverted since)") }
         if let stackedOn = group.stackedOn { facts.append("On top of \(stackedOn)") }
         if group.commits.isEmpty {
             facts.append(group.isCut ? "Its commits were not read" : "No commits of its own")
@@ -47,12 +45,12 @@ enum HistoryText {
 
     static func commits(_ count: Int) -> String { count == 1 ? "1 commit" : "\(count) commits" }
 
-    static func tooltip(of group: HistoryGroup, agent: HistoryAgent? = nil, base: String, merge: HistoryMerge?) -> String {
-        ([group.name] + [agent.flatMap(who)].compactMap { $0 } + facts(of: group, base: base, merge: merge) + [group.worktree?.path].compactMap { $0 }).joined(separator: "\n")
+    static func tooltip(of group: HistoryGroup, agent: HistoryAgent? = nil, base: String, landing: HistoryLanding?) -> String {
+        ([group.name] + [agent.flatMap(who)].compactMap { $0 } + facts(of: group, base: base, landing: landing) + [group.worktree?.path].compactMap { $0 }).joined(separator: "\n")
     }
 
-    static func spoken(_ group: HistoryGroup, agent: HistoryAgent? = nil, base: String, merge: HistoryMerge?) -> String {
-        ([agent.flatMap(who), group.name].compactMap { $0 } + facts(of: group, base: base, merge: merge)).joined(separator: ", ")
+    static func spoken(_ group: HistoryGroup, agent: HistoryAgent? = nil, base: String, landing: HistoryLanding?) -> String {
+        ([agent.flatMap(who), group.name].compactMap { $0 } + facts(of: group, base: base, landing: landing)).joined(separator: ", ")
     }
 
     /// "dev-2, working".

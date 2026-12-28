@@ -69,8 +69,8 @@ final class HistoryGraphTests: XCTestCase {
             return reading
         }
 
-        func rows(limit: Int = 200, workLimit: Int = 200, folds: HistoryFolds = .init(), merged: [Data: HistoryMerge] = [:]) -> [HistoryRow] {
-            HistoryGraph(reading(limit: limit, workLimit: workLimit)).rows(folds: folds, merged: merged)
+        func rows(limit: Int = 200, workLimit: Int = 200, folds: HistoryFolds = .init(), landed: [Data: HistoryLanding] = [:]) -> [HistoryRow] {
+            HistoryGraph(reading(limit: limit, workLimit: workLimit)).rows(folds: folds, landed: landed)
         }
     }
 
@@ -409,15 +409,15 @@ final class HistoryGraphTests: XCTestCase {
             """)
     }
 
-    func testAMergedBranchIsFoldedAndKeepsWhatIsStackedOnIt() {
+    func testABranchThatLandedIsFoldedAndKeepsWhatIsStackedOnIt() {
         var repo = base()
         repo.add("a2 a1", on: "m2")
         repo.add("b1", on: "a2")
         repo.add("c1", on: "a1")
         repo.worktrees.append(("/work/a", "a2", "a"))
         repo.branches = [("a", "a2"), ("b", "b1"), ("c", "c1")]
-        let merged = [id("a"): HistoryMerge(commit: "m3", number: 7)]
-        assertDraws(repo.rows(merged: merged), """
+        let landed = [id("a"): HistoryLanding(repo.reading().main[0])]
+        assertDraws(repo.rows(landed: landed), """
               = base
             ● m3
             │ > b on a
@@ -429,7 +429,7 @@ final class HistoryGraphTests: XCTestCase {
             ● m1
             """)
         // Opened by hand it stays open.
-        let opened = repo.rows(folds: HistoryFolds(groups: [id("a"): false]), merged: merged)
+        let opened = repo.rows(folds: HistoryFolds(groups: [id("a"): false]), landed: landed)
         XCTAssertTrue(opened.contains { $0.id == .commit("a1") })
     }
 

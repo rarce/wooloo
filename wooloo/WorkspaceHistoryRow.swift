@@ -71,7 +71,7 @@ struct WorkspaceHistoryRow: View {
         switch row.content {
         case .commit(let commit, _): HistoryCommitWords(commit: commit)
         case .group(let group, let isFolded):
-            HistoryGroupWords(group: group, agent: agent(of: group), status: HistoryText.status(of: group, merge: model.merged[group.id]),
+            HistoryGroupWords(group: group, agent: agent(of: group), status: HistoryText.status(of: group, landing: model.landed[group.id]),
                               isFolded: isFolded, toggle: toggle)
         case .base: HistoryNote(text: base, status: unpushedInBase > 0 ? "↑\(unpushedInBase)" : "", isTitle: true)
         case .run(let count, let isOpen): HistoryNote(text: HistoryText.commits(count), symbol: isOpen ? "chevron.down" : "ellipsis")
@@ -87,7 +87,7 @@ struct WorkspaceHistoryRow: View {
     private var tooltip: String {
         switch row.content {
         case .commit(let commit, _): HistoryText.tooltip(of: commit, isUnpushed: isUnpushed(commit))
-        case .group(let group, _): HistoryText.tooltip(of: group, agent: agent(of: group), base: base, merge: model.merged[group.id])
+        case .group(let group, _): HistoryText.tooltip(of: group, agent: agent(of: group), base: base, landing: model.landed[group.id])
         case .base: baseTooltip
         case .run(_, let isOpen): isOpen ? "Fold these commits of \(base)" : "Show these commits of \(base)"
         case .cut: "Only the newest \(WorkspaceFiles.historyWorkLimit) commits of each branch are read"
@@ -108,7 +108,7 @@ struct WorkspaceHistoryRow: View {
     private var spoken: String {
         switch row.content {
         case .commit(let commit, let group): HistoryText.spoken(commit, by: group.flatMap(agent), on: group?.name ?? base, isUnpushed: isUnpushed(commit))
-        case .group(let group, _): HistoryText.spoken(group, agent: agent(of: group), base: base, merge: model.merged[group.id])
+        case .group(let group, _): HistoryText.spoken(group, agent: agent(of: group), base: base, landing: model.landed[group.id])
         case .base: "\(base), " + baseTooltip.replacingOccurrences(of: "\n", with: ", ")
         case .run(let count, _): "\(HistoryText.commits(count)) of \(base)"
         case .cut(let group): "Older commits of \(group.name) are not shown"

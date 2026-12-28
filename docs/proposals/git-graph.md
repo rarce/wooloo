@@ -282,9 +282,10 @@ Sizes are rough: product lines, then test lines.
 - **No `--topo-order`:** the chains are rebuilt from the hashes, so the order of `git log` doesn't matter.
 - **The base has a header of its own,** with its name and, in the tooltip, the last fetch.
 - **The sizes follow the text** (11 and 8 pt at a text size of 11) instead of `typography.metric`, which adds the same points to a dot as to a row.
-- **Patch ids don't prove a merge,** they only find candidates. Two equal patches may be in different places of a file, and a revert has another patch once the lines around it changed. So `git merge-tree` decides: the branch merged there must give the commit's files, and the commit's change made again on the newest base must change nothing, without a conflict. So a mark goes when later work touches the same lines.
+- **"Landed as #588" instead of "Merged #588",** the user's decision. It says that the branch went into the base with that pull request, not that the change is still there, so a later revert keeps it. "Still there" was tried: the commit's change made again on the newest base had to change nothing, without a conflict. It was right, but later work on the same lines took the mark away, and only 21 of the last 100 pull requests kept it.
+- **Patch ids don't prove a merge,** they only find candidates. Two equal patches may be in different places of a file. So `git merge-tree` decides: the branch merged there must give the commit's files.
 - **"↑2 ↓12" on every branch,** as in the list of Spaces, instead of "Not published" and "12 behind", which left no room for the agent in a narrow sidebar.
-- **The search for merged branches stops itself** after 8 s and then asks for less, since a timeout over SSH stops nothing on the host.
+- **The search for branches that landed stops itself** after 8 s and then asks for less, since a timeout over SSH stops nothing on the host.
 - **A limit for each branch** instead of 200 commits for all, or a long one leaves the others without any.
 - **"Behind" has no number** for a branch that left from inside a merge of the base: its place there is by date. Nor for one that merged another branch, which may have had newer commits of the base.
 

@@ -71,7 +71,7 @@ enum HistoryFixture {
     }
 
     /// `docs/crew-pages` is the base's #588.
-    static func patches(_ question: HistoryMerged.Question) -> HistoryPatches {
+    static func patches(_ question: HistoryLanded.Question) -> HistoryPatches {
         var patches = HistoryPatches()
         for commit in question.commits { patches.commits[commit.id] = commit.id == "m3" ? .id("same") : HistoryPatches.Patch.none }
         for branch in question.branches.map(\.branch) {
@@ -79,7 +79,6 @@ enum HistoryFixture {
             patches.spans[.init(start: "start", tip: branch.tip)] = branch.tip == "d2" ? .id("same") : HistoryPatches.Patch.none
         }
         for pair in question.pairs { patches.pairs[pair] = .yes }
-        for landing in question.landings { patches.landings[landing] = .yes }
         return patches
     }
 

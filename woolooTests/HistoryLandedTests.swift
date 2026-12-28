@@ -1,11 +1,11 @@
 import XCTest
 @testable import wooloo
 
-/// "Merged" on branches that were squashed into the base, against real repositories.
-final class HistoryMergedTests: XCTestCase {
+/// "Landed" on branches that were squashed into the base, against real repositories.
+final class HistoryLandedTests: XCTestCase {
     private var sandbox: WorkspaceGitSandbox!
     private var clock = 1_700_000_000
-    private var questions: [HistoryMerged.Question] = []
+    private var questions: [HistoryLanded.Question] = []
 
     /// `repo` on `main`, whose `a.txt` has room for changes that don't touch each other.
     override func setUpWithError() throws {
@@ -30,10 +30,10 @@ final class HistoryMergedTests: XCTestCase {
     }
 
     /// The marks by the branch's name, and the questions it took.
-    private func marks(at location: WorkspaceFileLocation? = nil) throws -> [String: HistoryMerge] {
+    private func marks(at location: WorkspaceFileLocation? = nil) throws -> [String: HistoryLanding] {
         let location = location ?? sandbox.location("repo")
         let graph = HistoryGraph(try XCTUnwrap(WorkspaceFiles.history(at: location)))
-        let search = HistoryMerged(graph)
+        let search = HistoryLanded(graph)
         var patches = HistoryPatches()
         questions = []
         while let question = search.question(patches) {
@@ -41,8 +41,8 @@ final class HistoryMergedTests: XCTestCase {
             patches.merge(try WorkspaceFiles.historyPatches(question, at: location))
             guard questions.count < 20 else { XCTFail("It asks for ever"); break }
         }
-        return Dictionary(uniqueKeysWithValues: search.marks(patches).map { id, merge in
-            (graph.groups.first { $0.id == id }!.name, merge)
+        return Dictionary(uniqueKeysWithValues: search.landings(patches).map { id, landing in
+            (graph.groups.first { $0.id == id }!.name, landing)
         })
     }
 
@@ -65,8 +65,9 @@ final class HistoryMergedTests: XCTestCase {
         try squash("several", "Several, without a number")
         let found = try marks()
         XCTAssertEqual(found.keys.sorted(), ["one", "several"])
-        XCTAssertEqual(found["one"], HistoryMerge(commit: one, number: 7))
-        XCTAssertEqual(found["several"]?.number, nil)
+        XCTAssertEqual(found["one"]?.commit, one)
+        XCTAssertEqual(found["one"]?.name, "#7")
+        XCTAssertEqual(found["several"]?.name, try sandbox.sh("git rev-parse --short main", in: "repo").trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// Pushed branches are updated by merging the base into them.
@@ -78,13 +79,13 @@ final class HistoryMergedTests: XCTestCase {
         try git("git switch -q topic && git merge -q -m 'Merge main' main")
         try edit(10, "ten", "Two")
         try squash("topic", "Topic (#8)")
-        XCTAssertEqual(try marks()["topic"]?.number, 8)
+        XCTAssertEqual(try marks()["topic"]?.name, "#8")
         // And one that takes the base after it was merged has nothing of its own in its patch.
         try git("git switch -q topic && git merge -q -m 'Merge main again' main && git switch -q main")
         XCTAssertEqual(try marks(), [:])
     }
 
-    func testCommitsAfterTheMergeAreNotMerged() throws {
+    func testABranchWithCommitsAfterItLandedHasNoMark() throws {
         try git("git switch -q -c topic")
         try edit(3, "three", "One")
         try squash("topic", "Topic (#8)")
@@ -93,133 +94,36 @@ final class HistoryMergedTests: XCTestCase {
         try edit(10, "ten", "More")
         try git("git switch -q main")
         XCTAssertEqual(try marks(), [:])
+        // Also when all of it together is again what landed.
+        try git("git switch -q topic && git revert --no-edit HEAD >/dev/null && git diff --quiet HEAD~2 && git switch -q main")
+        XCTAssertEqual(try marks(), [:])
     }
 
-    func testARevertTakesTheMarkAwayAndLandingAgainBringsItBack() throws {
+    /// The mark says that the branch landed, not that its change is still there.
+    func testARevertKeepsTheMark() throws {
+        try git("git switch -q -c topic && echo two > b.txt && git add .")
+        try edit(10, "ten", "Two files")
+        try squash("topic", "Two files (#8)")
+        try git("git tag squash")
+        let undone = [
+            "git revert --no-edit squash >/dev/null",
+            "git checkout -q squash~1 -- b.txt && git commit -qm 'Half back'",
+            "git revert -n squash && echo more > c.txt && git add . && git commit -qm 'Revert and go on'",
+            "mkdir src && git mv a.txt src/a.txt && git commit -qm Moved && git revert --no-edit squash >/dev/null",
+        ]
+        for script in undone {
+            try git("git switch -q main && git reset -q --hard squash && " + script)
+            XCTAssertEqual(try marks().mapValues(\.name), ["topic": "#8"], script)
+        }
+    }
+
+    func testABranchThatLandedTwiceNamesTheLast() throws {
         try git("git switch -q -c topic")
         try edit(3, "three", "One")
         try squash("topic", "Topic (#8)")
         try git("git revert --no-edit HEAD >/dev/null")
-        XCTAssertEqual(try marks(), [:])
         try squash("topic", "Topic again (#9)")
-        XCTAssertEqual(try marks()["topic"]?.number, 9)
-    }
-
-    /// Also when it adds and removes files, whose headers a revert turns around.
-    func testARevertOfFilesThatCameAndWent() throws {
-        try git("git switch -q -c topic && git rm -q b.txt && echo new > new.txt && printf 'x\\0001' > file.bin && git add . && git commit -qm Files")
-        try squash("topic", "Files (#4)")
-        XCTAssertEqual(try marks()["topic"]?.number, 4)
-        try git("git revert --no-edit HEAD >/dev/null")
-        XCTAssertEqual(try marks(), [:])
-    }
-
-    /// A squash of a change to line 10, and `more` on `main` after it.
-    private func afterTheSquash(_ more: () throws -> Void) throws -> [String: HistoryMerge] {
-        try git("git switch -q -c topic")
-        try edit(10, "ten", "Ten")
-        try squash("topic", "Ten (#8)")
-        try git("git tag squash")
-        try more()
-        return try marks()
-    }
-
-    /// The context of the revert's patch is another one, so its id is too.
-    func testARevertAfterALineBesideItChanged() throws {
-        XCTAssertEqual(try afterTheSquash {
-            try edit(12, "twelve", "Beside")
-            try git("git revert --no-edit squash >/dev/null")
-        }, [:])
-    }
-
-    func testARevertTogetherWithOtherWork() throws {
-        XCTAssertEqual(try afterTheSquash {
-            try git("git revert -n squash && echo more >> b.txt")
-            try edit(20, "twenty", "Revert and go on")
-        }, [:])
-    }
-
-    /// So close that Git can't tell the two changes apart.
-    func testARevertTogetherWithWorkOnTheNextLine() throws {
-        XCTAssertEqual(try afterTheSquash {
-            try git("git revert -n squash")
-            try edit(11, "eleven", "Revert and go on")
-        }, [:])
-    }
-
-    func testARevertOfAPart() throws {
-        try git("git switch -q -c topic && echo two > b.txt && git switch -q -c other")
-        try edit(10, "ten", "Two files")
-        try squash("other", "Two files (#8)")
-        try git("git checkout -q HEAD~1 -- b.txt && git commit -qm 'Half back'")
-        XCTAssertEqual(try marks(), [:])
-    }
-
-    // What is undone and has work beside it is a conflict, which must not count as "still there".
-
-    func testARevertInAFileThatMovedWithWorkBesideIt() throws {
-        XCTAssertEqual(try afterTheSquash {
-            try git("mkdir src && git mv a.txt src/a.txt && git commit -qm Moved")
-            try git("git revert --no-edit squash >/dev/null && git diff --quiet squash~1:a.txt HEAD:src/a.txt")
-            XCTAssertEqual(try marks(), [:])
-            try git("sed -i.bak 's/^line 11$/eleven/' src/a.txt && rm src/a.txt.bak && git commit -qam Beside")
-        }, [:])
-    }
-
-    /// Of what the squash brought only a call, an import or nothing is left.
-    func testAPartTakenOutWithWorkBesideTheRest() throws {
-        for (file, rest) in [("call.txt", "call(helper)"), ("import.txt", "import helper")] {
-            try sandbox.write([file: "top\nplain()\nmiddle\n" + (1...12).map { "row \($0)\n" }.joined()], in: "repo")
-            try git("git add . && git commit -qm 'Add \(file)' && git switch -q -c \(file)-topic")
-            let isCall = file == "call.txt"
-            try git("""
-                awk '$0 == "plain()" { print "\(rest)"; \(isCall ? "next" : "") } { print } END { print "func helper()"; print "  body" }' \(file) > new
-                mv new \(file) && git commit -qam Helper
-                """)
-            try squash("\(file)-topic", "Helper (#8)")
-            XCTAssertEqual(try marks()["\(file)-topic"]?.number, 8)
-            try git("sed -i.bak '/func helper/d; /  body/d' \(file) && rm \(file).bak && git commit -qam 'No helper'")
-            XCTAssertNil(try marks()["\(file)-topic"])
-            try git("sed -i.bak 's/^middle$/centre/; s/^top$/first/' \(file) && rm \(file).bak && git commit -qam Beside")
-            XCTAssertNil(try marks()["\(file)-topic"], file)
-        }
-    }
-
-    func testAModeThatIsUndoneWithWorkBesideTheChange() throws {
-        try git("git switch -q -c topic && chmod +x a.txt")
-        try edit(10, "ten", "Ten")
-        try squash("topic", "Ten (#8)")
-        XCTAssertEqual(try marks().keys.sorted(), ["topic"])
-        try git("chmod -x a.txt && git commit -qam 'Not to run'")
-        XCTAssertEqual(try marks(), [:])
-        try edit(11, "eleven", "Beside")
-        XCTAssertEqual(try marks(), [:])
-    }
-
-    func testTheOldLineBackInOtherWords() throws {
-        for line in ["  line 10", "line  10", "line 10 // as before"] {
-            try git("git switch -q main; git branch -q -D topic 2>/dev/null || true; git switch -q -c topic")
-            try git("sed -i.bak 's/^.*line *10.*$/ten/' a.txt && rm a.txt.bak && git commit -qam Ten")
-            try squash("topic", "Ten (#8)")
-            try git("sed -i.bak 's|^ten$|\(line)|' a.txt && rm a.txt.bak && git commit -qam 'Old line'")
-            XCTAssertEqual(try marks(), [:], line)
-        }
-    }
-
-    /// A merge that follows renames finds the change in the copy, and one that doesn't finds the file gone, as wanted.
-    func testRenamesDoNotHideARevert() throws {
-        XCTAssertEqual(try afterTheSquash {
-            try git("cp a.txt copy.txt && git add . && git commit -qm Copied && git revert --no-edit squash >/dev/null")
-            try git("""
-                git mv a.txt moved.txt
-                awk 'NR > 14 { $0 = "other " NR } { print }' moved.txt > new && mv new moved.txt && git commit -qam 'Moved and changed'
-                """)
-        }, [:])
-        try git("git switch -q -c gone && git rm -q b.txt && git commit -qm Gone")
-        try squash("gone", "Gone (#9)")
-        XCTAssertEqual(try marks()["gone"]?.number, 9)
-        try git("git revert --no-edit HEAD >/dev/null && mkdir kept && git mv b.txt kept/b.txt && git commit -qm Kept")
-        XCTAssertNil(try marks()["gone"])
+        XCTAssertEqual(try marks()["topic"]?.name, "#9")
     }
 
     /// The same line added to another of several equal blocks.
@@ -237,21 +141,21 @@ final class HistoryMergedTests: XCTestCase {
         try git("git reset -q --hard HEAD~1")
         try squash("topic", "Extra in one (#8)")
         try git(add(4) + " && git commit -qam 'Extra in four (#9)'")
-        XCTAssertEqual(try marks()["topic"]?.number, 8)
+        XCTAssertEqual(try marks()["topic"]?.name, "#8")
     }
 
-    /// A clone without the contents of a commit can't tell whether that commit undid the squash.
-    func testAPatchThatCannotBeReadIsNoProof() throws {
-        XCTAssertEqual(try afterTheSquash {
-            try edit(20, "twenty", "Apart")
-            try git("git revert --no-edit squash >/dev/null")
-            try edit(28, "end", "After it")
-            // Only the revert has these contents.
-            try git("object=$(git rev-parse HEAD~1:a.txt) && rm -f .git/objects/$(echo $object | cut -c 1-2)/$(echo $object | cut -c 3-)")
-        }, [:])
-        // The others are still read, one by one.
+    /// As in a clone without the contents of some commits: the others are still read, one by one.
+    func testACommitThatCannotBeReadDoesNotHideTheOthers() throws {
+        try git("git switch -q -c topic")
+        try edit(10, "ten", "Ten")
+        try squash("topic", "Ten (#8)")
+        try edit(20, "twenty", "Apart")
+        try edit(28, "end", "After it")
+        // Only the commit before the last has these contents.
+        try git("object=$(git rev-parse HEAD~1:a.txt) && rm -f .git/objects/$(echo $object | cut -c 1-2)/$(echo $object | cut -c 3-)")
+        XCTAssertEqual(try marks()["topic"]?.name, "#8")
         let graph = HistoryGraph(try XCTUnwrap(WorkspaceFiles.history(at: sandbox.location("repo"))))
-        let question = try XCTUnwrap(HistoryMerged(graph).question(HistoryPatches()))
+        let question = try XCTUnwrap(HistoryLanded(graph).question(HistoryPatches()))
         let answer = try WorkspaceFiles.historyPatches(question, at: sandbox.location("repo"))
         let patches = graph.reading.main.prefix(3).map { answer.commits[$0.id] }
         XCTAssertEqual(patches.map { $0 == .unread }, [true, true, false], "The commit and the one after it")
@@ -290,7 +194,7 @@ final class HistoryMergedTests: XCTestCase {
             exec git "$@"
             """], in: ".")
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sandbox.path("slow-git"))
-        var question = HistoryMerged.Question()
+        var question = HistoryLanded.Question()
         question.commits = commits.map { .init(id: $0, parent: "") }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -381,9 +285,9 @@ final class HistoryMergedTests: XCTestCase {
     }
 
     /// `topic`, whose squash is under `newer` commits of the base.
-    private func search(newer: Int) -> HistoryMerged {
+    private func search(newer: Int) -> HistoryLanded {
         func commit(_ id: String, _ parent: String?) -> HistoryCommit {
-            HistoryCommit(id: id, shortHash: id, parents: parent.map { [$0] } ?? [], subject: "Title (#8)", author: "Ada", date: Date())
+            HistoryCommit(id: id, shortHash: id, parents: parent.map { [$0] } ?? [], subject: "Title (#8)", author: "Ada", date: .distantPast)
         }
         var reading = HistoryReading()
         reading.base = HistoryBase(name: "main", branch: Data("main".utf8), isHead: false)
@@ -392,10 +296,10 @@ final class HistoryMergedTests: XCTestCase {
         reading.work = [commit("t1", "m2")]
         reading.branches = [HistoryBranch(name: Data("topic".utf8), head: "t1", hasUpstream: false)]
         reading.branchCount = 1
-        return HistoryMerged(HistoryGraph(reading))
+        return HistoryLanded(HistoryGraph(reading))
     }
 
-    private func answer(_ question: HistoryMerged.Question) -> HistoryPatches {
+    private func answer(_ question: HistoryLanded.Question) -> HistoryPatches {
         var patches = HistoryPatches()
         for commit in question.commits { patches.commits[commit.id] = commit.id == "m1" ? .id("same") : HistoryPatches.Patch.none }
         for branch in question.branches.map(\.branch) {
@@ -403,12 +307,11 @@ final class HistoryMergedTests: XCTestCase {
             patches.spans[.init(start: "m2", tip: branch.tip)] = .id("same")
         }
         for pair in question.pairs { patches.pairs[pair] = .yes }
-        for landing in question.landings { patches.landings[landing] = .yes }
         return patches
     }
 
     /// Asks until there is nothing left; what `isSlow` names has no answer in time.
-    private func ask(_ search: HistoryMerged, _ patches: inout HistoryPatches, isSlow: (HistoryMerged.Question) -> Bool) -> (late: Int, count: Int) {
+    private func ask(_ search: HistoryLanded, _ patches: inout HistoryPatches, isSlow: (HistoryLanded.Question) -> Bool) -> (late: Int, count: Int) {
         var late = 0, count = 0
         while let question = search.question(patches) {
             count += 1
@@ -434,24 +337,24 @@ final class HistoryMergedTests: XCTestCase {
             XCTAssertLessThan(asked.late, 6, slow)
             XCTAssertLessThan(asked.count, 25, slow)
             XCTAssertEqual(patches.commits[slow], .unread)
-            XCTAssertEqual(search.marks(patches).values.map(\.number), [8])
+            XCTAssertEqual(search.landings(patches).values.map(\.name), ["#8"])
         }
     }
 
     /// What is slow for a branch is not asked for again when the base moves on.
     func testASlowBranchIsGivenUp() {
-        for kind in [\HistoryMerged.Question.branches.count, \.pairs.count, \.landings.count] {
+        for kind in [\HistoryLanded.Question.branches.count, \.pairs.count] {
             var patches = HistoryPatches()
             let first = ask(search(newer: 0), &patches) { $0[keyPath: kind] > 0 }
             XCTAssertTrue(1...4 ~= first.late, "\(first)")
-            XCTAssertEqual(search(newer: 0).marks(patches), [:])
+            XCTAssertEqual(search(newer: 0).landings(patches), [:])
             XCTAssertEqual(ask(search(newer: 1), &patches) { $0[keyPath: kind] > 0 }.late, 0)
             patches.forgetUnread()
             XCTAssertNotNil(search(newer: 1).question(patches))
         }
     }
 
-    /// A patch that was in the base before the branch started is not this branch's merge.
+    /// A patch that was in the base before the branch started is not where this branch landed.
     func testAnOlderEqualPatchDoesNotCount() throws {
         try edit(3, "three", "Early (#5)")
         try git("git revert --no-edit HEAD >/dev/null && git switch -q -c topic")
@@ -473,7 +376,7 @@ final class HistoryMergedTests: XCTestCase {
         XCTAssertFalse(questions.allSatisfy { $0.pairs.isEmpty }, "At least one pair had to be compared")
         try git("git switch -q -c image && printf 'y\\0003' > image.bin && git add . && git commit -qm Image")
         try squash("image", "Image (#3)")
-        XCTAssertEqual(try marks()["image"]?.number, 3)
+        XCTAssertEqual(try marks()["image"]?.name, "#3")
     }
 
     func testAStackIsComparedPieceByPiece() throws {
@@ -484,7 +387,7 @@ final class HistoryMergedTests: XCTestCase {
         try squash("lower", "Lower (#1)")
         XCTAssertEqual(try marks().keys.sorted(), ["lower"])
         try git("git diff lower upper | git apply --index && git commit -qm 'Upper (#2)'")
-        XCTAssertEqual(try marks().mapValues(\.number), ["lower": 1, "upper": 2])
+        XCTAssertEqual(try marks().mapValues(\.name), ["lower": "#1", "upper": "#2"])
     }
 
     func testTheUsersDiffSettingsDoNotMatter() throws {
@@ -494,7 +397,7 @@ final class HistoryMergedTests: XCTestCase {
             """)
         try edit(3, "three", "One")
         try squash("topic", "Topic (#8)")
-        XCTAssertEqual(try marks()["topic"]?.number, 8)
+        XCTAssertEqual(try marks()["topic"]?.name, "#8")
     }
 
     /// Commits are asked for in pieces, and never again.
@@ -503,11 +406,10 @@ final class HistoryMergedTests: XCTestCase {
         try edit(3, "three", "One")
         try squash("topic", "Topic (#8)")
         try git("for i in $(seq 1 60); do echo $i > n.txt; git add n.txt; git commit -qm \"Number $i\"; done")
-        XCTAssertEqual(try marks()["topic"]?.number, 8)
+        XCTAssertEqual(try marks()["topic"]?.name, "#8")
         XCTAssertEqual(questions.map(\.commits.count), [50, 11, 0])
         XCTAssertEqual(questions.map(\.branches.count), [1, 0, 0])
         XCTAssertEqual(questions.map(\.pairs.count), [0, 0, 1])
-        XCTAssertEqual(questions.map(\.landings.count), [0, 0, 1])
     }
 
     func testARepositoryWithAnOddPath() throws {
@@ -516,7 +418,7 @@ final class HistoryMergedTests: XCTestCase {
         try edit(3, "three", "One")
         try squash("topic", "Topic (#8)")
         try sandbox.sh("mv repo \(WorkspaceFiles.quote(path))")
-        XCTAssertEqual(try marks(at: sandbox.location(path))["topic"]?.number, 8)
+        XCTAssertEqual(try marks(at: sandbox.location(path))["topic"]?.name, "#8")
     }
 
     func testOverSSHEachQuestionIsOneRoundTrip() throws {
@@ -536,7 +438,7 @@ final class HistoryMergedTests: XCTestCase {
         let machine = HerdrMachineProfile(id: "dev", label: "Dev box", target: "dev@example.test", session: "default", enabled: true)
         let location = WorkspaceFileLocation(machine: machine, session: "default", workspaceID: "repo", workspaceLabel: "repo",
                                              root: sandbox.path("repo"))
-        XCTAssertEqual(try marks(at: location)["topic"]?.number, 8)
+        XCTAssertEqual(try marks(at: location)["topic"]?.name, "#8")
         XCTAssertEqual(try sandbox.read("ssh.log", in: ".").split(separator: "\n").count, questions.count + 1)
     }
 }

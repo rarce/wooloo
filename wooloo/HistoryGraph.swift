@@ -116,20 +116,26 @@ struct HistoryGroup: Identifiable, Equatable, Sendable {
 }
 
 /// The commit of the base whose patch is the whole branch's.
-struct HistoryMerge: Equatable, Sendable {
+struct HistoryLanding: Equatable, Sendable {
     let commit: String
-    let number: Int?
+    /// "#588", or the short hash of a commit without a pull request.
+    let name: String
+
+    init(_ commit: HistoryCommit) {
+        self.commit = commit.id
+        name = commit.pullRequest.map { "#\($0)" } ?? commit.shortHash
+    }
 }
 
 /// What the person opened and folded.
 struct HistoryFolds: Equatable, Sendable {
-    /// Groups folded or opened by hand; the others are open unless they are merged.
+    /// Groups folded or opened by hand; the others are open unless they landed.
     var groups: [Data: Bool] = [:]
     /// Runs of the base's commits that are open, by the commit below them.
     var runs: Set<String> = []
 
-    func isFolded(_ group: HistoryGroup, merged: [Data: HistoryMerge]) -> Bool {
-        !group.commits.isEmpty && (groups[group.id] ?? (merged[group.id] != nil))
+    func isFolded(_ group: HistoryGroup, landed: [Data: HistoryLanding]) -> Bool {
+        !group.commits.isEmpty && (groups[group.id] ?? (landed[group.id] != nil))
     }
 }
 
@@ -337,8 +343,8 @@ struct HistoryGraph: Equatable, Sendable {
     // MARK: Rows
 
     /// The list from top to bottom. For each commit first the groups that leave from it, then the commit.
-    func rows(folds: HistoryFolds = HistoryFolds(), merged: [Data: HistoryMerge] = [:]) -> [HistoryRow] {
-        var list = Rows(graph: self, folds: folds, merged: merged)
+    func rows(folds: HistoryFolds = HistoryFolds(), landed: [Data: HistoryLanding] = [:]) -> [HistoryRow] {
+        var list = Rows(graph: self, folds: folds, landed: landed)
         list.build()
         return list.rows
     }
@@ -346,7 +352,7 @@ struct HistoryGraph: Equatable, Sendable {
     private struct Rows {
         let graph: HistoryGraph
         let folds: HistoryFolds
-        let merged: [Data: HistoryMerge]
+        let landed: [Data: HistoryLanding]
         var rows: [HistoryRow] = []
         private var pass: LanePass
         private var children: [String: [HistoryGroup]] = [:]
@@ -355,10 +361,10 @@ struct HistoryGraph: Equatable, Sendable {
         /// The commits of a folded group, by the one that stands for all of them.
         private var folded: [String: String] = [:]
 
-        init(graph: HistoryGraph, folds: HistoryFolds, merged: [Data: HistoryMerge]) {
+        init(graph: HistoryGraph, folds: HistoryFolds, landed: [Data: HistoryLanding]) {
             self.graph = graph
             self.folds = folds
-            self.merged = merged
+            self.landed = landed
             pass = LanePass(base: graph.reading.main.first?.id)
             // The Space's own first, then the most recent.
             let sorted = graph.groups.enumerated().sorted { left, right in
@@ -372,7 +378,7 @@ struct HistoryGraph: Equatable, Sendable {
                 case .commit(let id): children[id, default: []].append(group)
                 case .none: loose.append(group)
                 }
-                if let tip = group.commits.first, folds.isFolded(group, merged: merged) {
+                if let tip = group.commits.first, folds.isFolded(group, landed: landed) {
                     for commit in group.commits { folded[commit.id] = tip.id }
                 }
             }
@@ -428,7 +434,7 @@ struct HistoryGraph: Equatable, Sendable {
 
         private mutating func append(_ group: HistoryGroup) {
             let target = target(group)
-            let isFolded = folds.isFolded(group, merged: merged)
+            let isFolded = folds.isFolded(group, landed: landed)
             func row(_ lanes: HistoryLanes) -> HistoryRow {
                 HistoryRow(id: .group(group.id), content: .group(group, isFolded: isFolded), lanes: lanes)
             }
