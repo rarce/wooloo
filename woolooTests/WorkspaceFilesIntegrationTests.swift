@@ -471,17 +471,17 @@ final class WorkspaceFilesIntegrationTests: XCTestCase {
 
         try WorkspaceFiles.commit(message: "Tracked\n\nBody text", mode: .tracked, at: repo)
         XCTAssertEqual(try changes(repo), ["new.txt": "??"])
-        XCTAssertEqual(try WorkspaceFiles.repository(at: repo).commits.first?.subject, "Tracked")
+        XCTAssertEqual(try sandbox.shownCommits(at: repo).first?.subject, "Tracked")
 
         try WorkspaceFiles.commit(message: "All", mode: .all, at: repo)
         XCTAssertEqual(try changes(repo), [:])
 
         try WorkspaceFiles.commit(message: "", mode: .amend, at: repo)
-        var commits = try WorkspaceFiles.repository(at: repo).commits
+        var commits = try sandbox.shownCommits(at: repo)
         XCTAssertEqual(commits.map(\.subject), ["All", "Tracked", "Initial"])
 
         try WorkspaceFiles.commit(message: "Everything", mode: .amend, at: repo)
-        commits = try WorkspaceFiles.repository(at: repo).commits
+        commits = try sandbox.shownCommits(at: repo)
         XCTAssertEqual(commits.map(\.subject), ["Everything", "Tracked", "Initial"])
     }
 
@@ -666,12 +666,13 @@ final class WorkspaceFilesIntegrationTests: XCTestCase {
 
         let listing = try WorkspaceFiles.repository(at: repo)
         XCTAssertEqual(listing.root, sandbox.path("repo"))
-        XCTAssertEqual(listing.commits.map(\.subject), ["Second", "Initial"])
+        let commits = try sandbox.shownCommits(at: repo)
+        XCTAssertEqual(commits.map(\.subject), ["Second", "Initial"])
         XCTAssertEqual(listing.branches.map(\.name), ["feature", "main"])
         XCTAssertEqual(listing.branches.first { $0.isCurrent }?.name, "main")
         XCTAssertEqual(listing.worktrees.map(\.path), [sandbox.path("repo")])
 
-        let head = listing.commits[0].id
+        let head = commits[0].id
         let files = try WorkspaceFiles.commitFiles(head, at: repo)
         XCTAssertEqual(files.map(\.path), ["a.txt", "new name.txt"])
         XCTAssertEqual(files.map(\.status), ["M", "R"])
@@ -685,7 +686,7 @@ final class WorkspaceFilesIntegrationTests: XCTestCase {
         XCTAssertEqual(sides.new, "one\ntwo\n")
 
         // The first commit has no parent: its files are all added.
-        let root = listing.commits[1].id
+        let root = commits[1].id
         XCTAssertEqual(try WorkspaceFiles.commitFiles(root, at: repo).map(\.status), ["A", "A"])
         XCTAssertNil(WorkspaceFiles.diffSides("a.txt", originalPath: nil, commit: root, scope: .all, at: repo).old)
 

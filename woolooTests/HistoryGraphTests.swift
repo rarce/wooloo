@@ -195,6 +195,28 @@ final class HistoryGraphTests: XCTestCase {
             """)
     }
 
+    /// The accent follows the Space's own branch down to where it leaves the base, past the rows of others.
+    func testTheLineOfTheSpacesBranchIsKnownInEveryRow() {
+        var repo = base()
+        repo.add("a2 a1", on: "m2")
+        repo.add("b1", on: "a1")
+        repo.worktrees = [("/repo", "a2", "a")]
+        repo.branches = [("b", "b1")]
+        let rows = repo.rows()
+        assertDraws(rows, """
+              = base
+            ● m3
+            │ > a -1
+            │● a2
+            ││ > b on a
+            ││●╯1 b1
+            │●╯0 a1
+            ● m2
+            ● m1
+            """)
+        XCTAssertEqual(rows.map(\.lanes.current), [nil, nil, nil, nil, 1, 1, 1, nil, nil])
+    }
+
     func testMoreThanFourLanesAreAllKept() {
         var repo = base("m1")
         var last = "m1"

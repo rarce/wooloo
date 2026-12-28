@@ -286,7 +286,6 @@ extension WorkspaceFiles {
 
     /// The commands of a repository listing after the root, for `makeRepository`.
     private static let repositorySections = [
-        GitSection(["log", "-n", "50", "--format=\(logFormat)"], limit: 200_000),
         GitSection(["for-each-ref", "--format=%(refname)%00%(HEAD)%00%(upstream:short)%00", "refs/heads", "refs/remotes"],
                    limit: 200_000),
         GitSection(["worktree", "list", "--porcelain", "-z"], limit: 200_000),
@@ -367,17 +366,16 @@ extension WorkspaceFiles {
         done
         """#
 
-    /// A repository listing from the outputs of `repositorySections`; an empty repository has no log.
+    /// A repository listing from the outputs of `repositorySections`.
     private static func makeRepository(_ results: ArraySlice<Result<Data, Error>>, root: String?) throws
         -> WorkspaceRepositoryListing {
         let outputs = Array(results)
-        let logData = (try? outputs[0].get()) ?? Data()
-        let refData = try outputs[1].get()
-        let worktreeData = try outputs[2].get()
+        let refData = try outputs[0].get()
+        let worktreeData = try outputs[1].get()
         let branches = parseBranches(refData)
         let worktrees = parseWorktrees(worktreeData)
         let checkedOut = Set(worktrees.compactMap(\.branch).map { Data(("refs/heads/" + $0).utf8) })
-        let held = (try? outputs[4].get()).map(branchOperationRefs)
+        let held = (try? outputs[3].get()).map(branchOperationRefs)
         let available = Set(branches.filter { branch in
             branch.isRemote || (!branch.isCurrent && !checkedOut.contains(branch.refBytes)
                 && held?.contains(branch.refBytes) == false)
@@ -385,7 +383,7 @@ extension WorkspaceFiles {
         // The saved remote HEAD can be stale, and a promotion can make an integration
         // branch appear merged into another one. Keep these long-lived branches out of cleanup.
         let integrationBranches: Set<String> = ["main", "master", "staging"]
-        let candidateData = (try? outputs[3].get()) ?? Data()
+        let candidateData = (try? outputs[2].get()) ?? Data()
         var deletions: [Data: WorkspaceBranchDeletion] = [:]
         var remotes: [String] = []
         var protectedLocal = ""
@@ -423,7 +421,7 @@ extension WorkspaceFiles {
                 deletions[refBytes] = deletion
             }
         }
-        return WorkspaceRepositoryListing(commits: parseLog(logData), branches: branches, worktrees: worktrees,
+        return WorkspaceRepositoryListing(branches: branches, worktrees: worktrees,
                                           root: root ?? "", branchDeletions: deletions)
     }
 

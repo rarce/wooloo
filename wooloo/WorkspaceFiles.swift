@@ -407,7 +407,6 @@ enum WorkspaceCommitMode {
 }
 
 struct WorkspaceRepositoryListing {
-    let commits: [WorkspaceCommit]
     let branches: [WorkspaceBranch]
     let worktrees: [WorkspaceWorktree]
     let root: String

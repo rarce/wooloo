@@ -118,14 +118,14 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         _ = try sandbox.repository("repo", files: ["a.txt": "original\n"])
         let first = remote("repo")
         let old = try WorkspaceFiles.repository(at: first)
-        try sandbox.sh("git commit --allow-empty -q -m Changed", in: "repo")
+        try sandbox.sh("git branch changed", in: "repo")
         let nextMachine = HerdrMachineProfile(id: machine.id, label: machine.label, target: "other.example.test",
                                              session: machine.session, enabled: true)
         let next = remote("repo", machine: nextMachine)
         XCTAssertNotEqual(first.identity, next.identity)
         let fresh = try WorkspaceFiles.repository(at: next)
-        XCTAssertNotEqual(old.commits.first?.id, fresh.commits.first?.id)
-        XCTAssertEqual(fresh.commits.first?.subject, "Changed")
+        XCTAssertEqual(old.branches.map(\.name), ["main"])
+        XCTAssertEqual(fresh.branches.map(\.name), ["changed", "main"])
         let renamed = remote("repo", machine: HerdrMachineProfile(id: machine.id, label: "Renamed", target: machine.target,
                                                                   session: machine.session, enabled: false))
         XCTAssertEqual(first.identity, renamed.identity)
@@ -453,7 +453,7 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         XCTAssertEqual(file.text, "one\n")
         XCTAssertEqual(file.version, WorkspaceFiles.gitBlobHash(Data("one\n".utf8)))
         XCTAssertEqual(try WorkspaceFiles.listing(at: remote("repo")).files, ["a.txt", "b.txt"])
-        XCTAssertEqual(try WorkspaceFiles.repository(at: remote("repo")).commits.map(\.subject), ["Initial"])
+        XCTAssertEqual(try sandbox.shownCommits(at: remote("repo")).map(\.subject), ["Initial"])
     }
 
     func testRemoteSaveReplacesTheFileOnlyWhenUnchanged() throws {
@@ -1486,7 +1486,7 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         try WorkspaceFiles.stage("$(touch pwned) it's.txt", at: location)
         let message = "Add '$(touch pwned)' and \"`touch pwned`\""
         try WorkspaceFiles.commit(message: message, mode: .staged, at: location)
-        XCTAssertEqual(try WorkspaceFiles.repository(at: location).commits.first?.subject, message)
+        XCTAssertEqual(try sandbox.shownCommits(at: location).first?.subject, message)
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
 
         try sandbox.sh("echo more >> a.txt && git add a.txt && echo again >> a.txt", in: "repo")
@@ -1883,7 +1883,8 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         XCTAssertThrowsError(try WorkspaceFiles.repository(at: remote("plain"))) {
             XCTAssertTrue($0.localizedDescription.contains("not a git repository"), $0.localizedDescription)
         }
-        XCTAssertEqual(try WorkspaceFiles.repository(at: remote("empty")).commits.count, 0, "A failed log leaves no commits")
+        XCTAssertEqual(try WorkspaceFiles.repository(at: remote("empty")).branches.count, 0)
+        XCTAssertEqual(try sandbox.shownCommits(at: remote("empty")).count, 0)
     }
 
     /// Every load of a refresh, in the order the UI runs them, as results or errors.

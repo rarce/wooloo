@@ -1,0 +1,45 @@
+import XCTest
+@testable import wooloo
+
+/// The words of the graph's rows: short ones to look at, whole ones to point at or to hear.
+final class HistoryTextTests: XCTestCase {
+    private func group(commits: Int = 3, behind: Int? = 0, stackedOn: String? = nil, unpushed: Int = 0,
+                       isUnpublished: Bool = false, isCurrent: Bool = false) -> HistoryGroup {
+        let commit = HistoryCommit(id: "a", shortHash: "a", parents: [], subject: "a", author: "Ada", date: .distantPast)
+        return HistoryGroup(id: Data(), name: "topic", worktree: HistoryWorktree(path: "/work/topic", head: "a", branch: Data("topic".utf8)),
+                            isCurrent: isCurrent, head: "a", commits: Array(repeating: commit, count: commits), attach: .main(0), isCut: false,
+                            behind: behind, stackedOn: stackedOn, unpushed: unpushed, isUnpublished: isUnpublished, date: .distantPast)
+    }
+
+    func testAges() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let ages: [(Double, String)] = [(-90, "now"), (59, "now"), (60, "1m"), (3_599, "59m"), (3_600, "1h"), (86_399, "23h"), (86_400, "1d"),
+                                        (13 * 86_400, "13d"), (14 * 86_400, "2w"), (364 * 86_400, "52w"), (365 * 86_400, "1y")]
+        for (seconds, text) in ages { XCTAssertEqual(HistoryText.age(of: now.addingTimeInterval(-seconds), at: now), text, "\(seconds)") }
+    }
+
+    func testTheHeaderSaysOnlyWhatIsNotAsUsual() {
+        XCTAssertEqual(HistoryText.status(of: group(), merge: nil), "")
+        XCTAssertEqual(HistoryText.status(of: group(behind: 12, unpushed: 2), merge: nil), "↑2 · 12 behind")
+        XCTAssertEqual(HistoryText.status(of: group(behind: nil), merge: nil), "")
+        XCTAssertEqual(HistoryText.status(of: group(behind: 12, unpushed: 3, isUnpublished: true), merge: nil), "Not published")
+        XCTAssertEqual(HistoryText.status(of: group(behind: 12, unpushed: 3), merge: HistoryMerge(commit: "m", number: 588)), "Merged #588")
+        XCTAssertEqual(HistoryText.status(of: group(), merge: HistoryMerge(commit: "m", number: nil)), "Merged")
+    }
+
+    func testTheRestIsInWords() {
+        XCTAssertEqual(HistoryText.spoken(group(behind: 12, stackedOn: "base", unpushed: 1, isCurrent: true), base: "origin/main", merge: nil),
+                       "topic, On top of base, 1 commit not pushed, 12 behind origin/main, This Space's branch")
+        XCTAssertEqual(HistoryText.tooltip(of: group(behind: 0, unpushed: 3, isUnpublished: true), base: "origin/main", merge: nil),
+                       "topic\nNot published: 3 commits\n/work/topic")
+        XCTAssertEqual(HistoryText.spoken(group(commits: 0), base: "main", merge: nil), "topic, No commits of its own")
+        XCTAssertEqual(HistoryText.spoken(group(), base: "main", merge: HistoryMerge(commit: "m", number: 5)), "topic, Merged into main as #5")
+    }
+
+    func testACommitSaysItsBranchAndWhetherItIsPushed() {
+        let commit = HistoryCommit(id: "abc", shortHash: "ab", parents: [], subject: "Fix it", author: "Ada", date: Date())
+        XCTAssertEqual(HistoryText.spoken(commit, on: "topic", isUnpushed: true), "Fix it, topic, not pushed, just now")
+        XCTAssertEqual(HistoryText.spoken(commit, on: "topic", isUnpushed: false), "Fix it, topic, just now")
+        XCTAssertTrue(HistoryText.tooltip(of: commit, isUnpushed: true).hasSuffix("abc, not pushed"))
+    }
+}

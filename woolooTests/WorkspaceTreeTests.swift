@@ -427,6 +427,23 @@ final class WoolooThemeTests: XCTestCase {
         XCTAssertEqual(failures, [])
     }
 
+    /// #602: lines and dots need 3:1 on the sidebar and on its selected row, and the two colors have to differ.
+    func testGraphLinesStandOutInEveryTheme() {
+        var failures: [String] = []
+        for theme in WoolooTheme.all {
+            let panel = WoolooTheme.nsColor(theme.herdr.panel)
+            let selected = over(panel, NSColor(white: theme.isDark ? 1 : 0, alpha: 0.12))
+            for (name, color) in [("line", theme.graphLine), ("own line", theme.graphOwnLine)] {
+                for (place, ground) in [("panel", panel), ("selected row", selected)] {
+                    let ratio = WoolooTheme.contrastRatio(NSColor(color), ground)
+                    if ratio < 3 { failures.append("\(theme.id) \(name) on \(place) \(String(format: "%.2f", ratio))") }
+                }
+            }
+            XCTAssertNotEqual(NSColor(theme.graphLine), NSColor(theme.graphOwnLine), theme.id)
+        }
+        XCTAssertEqual(failures, [])
+    }
+
     /// #584: a port's tag has the state's color as its text on a tint of it; the problems of a settings page and the strips
     /// of a warning have weaker tints.
     func testStateTextIsReadableOnATintOfItsOwnColorInEveryTheme() {

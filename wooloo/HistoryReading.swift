@@ -66,7 +66,7 @@ enum HistoryParser {
             case Data("unpushed".utf8):
                 reading.unpushed = Set(try text().split(separator: "\n").map(String.init))
             case Data("worktrees".utf8):
-                reading.worktrees = worktrees(try next())
+                (reading.worktrees, reading.repository) = worktrees(try next())
             case Data("end".utf8):
                 return reading
             default:
@@ -87,14 +87,17 @@ enum HistoryParser {
     }
 
     /// `git worktree list --porcelain -z` with a line feed for each NUL and a byte 1 for each line feed of a path, without the
-    /// bare worktrees and those whose folder is gone.
-    private static func worktrees(_ data: Data) -> [HistoryWorktree] {
+    /// bare worktrees and those whose folder is gone; and the main one, unless it is bare.
+    private static func worktrees(_ data: Data) -> ([HistoryWorktree], main: String?) {
         var result: [HistoryWorktree] = []
         var path: String?, head = "", branch: Data?, isUsable = true
+        // Git lists it first.
+        var main: String?, isFirst = true
         func value(_ field: Data, _ name: String) -> Data? {
             field.starts(with: Data(name.utf8)) ? Data(field.dropFirst(name.utf8.count)) : nil
         }
         func finish() {
+            if let path, isFirst { main = isUsable ? path : nil; isFirst = false }
             // A branch without a commit has a HEAD of zeros.
             if let path, isUsable, head.contains(where: { $0 != "0" }) {
                 result.append(HistoryWorktree(path: path, head: head, branch: branch))
@@ -115,6 +118,6 @@ enum HistoryParser {
             }
         }
         finish()
-        return result
+        return (result, main)
     }
 }

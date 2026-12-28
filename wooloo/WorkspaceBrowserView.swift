@@ -50,6 +50,8 @@ struct WorkspaceBrowserView: View {
     @State private var githubDragStart: Double?
     @State var explorerTab = "files"
     @StateObject private var repositoryModel = WorkspaceRepositoryModel()
+    /// Not private so tests can look at it.
+    @StateObject var historyModel = WorkspaceHistoryModel()
     /// Not private so tests can give GitHub's answers.
     @StateObject var githubModel = WorkspaceGitHubModel()
     @State private var selectedHistoryCommit: WorkspaceCommit?
@@ -195,6 +197,8 @@ struct WorkspaceBrowserView: View {
                                 onOpenCommitFile: onOpenCommitFile,
                                 historyPath: $historyPath,
                                 model: repositoryModel,
+                                history: historyModel,
+                                historyActions: WorkspaceHistoryActions(showBranches: { explorerTab = "branches" }),
                                 selectedTab: explorerTab == "branches" ? 1 : 0, selectedCommit: $selectedHistoryCommit)
     }
 

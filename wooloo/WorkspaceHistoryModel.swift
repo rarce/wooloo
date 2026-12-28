@@ -35,6 +35,12 @@ final class WorkspaceHistoryModel: ObservableObject {
         self.read = read
     }
 
+    /// Whether what is published is of `location`, and not of the Space shown before.
+    func isShowing(_ location: WorkspaceFileLocation?) -> Bool { self.location?.identity == location?.identity }
+
+    /// Where the list opens: the header of the Space's own branch.
+    var currentHeader: HistoryRowID? { graph?.current.map { .group($0.id) } }
+
     /// Reads `location`, keeping what is on screen when it is the same Space. The refreshes that come while a read runs
     /// share the next one.
     @discardableResult

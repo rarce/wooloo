@@ -72,6 +72,8 @@ struct HistoryReading: Equatable, Sendable {
     var unpushed: Set<String> = []
     /// The top level of the Space's own checkout.
     var checkout = ""
+    /// The main checkout, from which Herdr opens the others. Nil for a bare repository.
+    var repository: String?
     /// When the repository was last fetched, if Git left a trace of it.
     var fetched: Date?
 }
@@ -139,6 +141,8 @@ struct HistoryLanes: Equatable, Sendable {
     var goesDown = false
     /// The lane the row's line curves into at its bottom, where it ends.
     var joins: Int?
+    /// The lane that at the top of the row is the line of the Space's own branch.
+    var current: Int?
 
     var width: Int { max(through.max() ?? 0, lane ?? 0, joins ?? 0) + 1 }
 }
@@ -191,6 +195,9 @@ struct HistoryGraph: Equatable, Sendable {
     var current: HistoryGroup? { groups.first(where: \.isCurrent) }
     /// Whether the base goes on below what was read.
     var hasMore: Bool { reading.main.count >= reading.mainLimit && reading.main.last?.parents.isEmpty == false }
+
+    /// The newest commits of the base that no remote has, when the base is a local branch.
+    var unpushedInBase: Int { reading.main.filter { reading.unpushed.contains($0.id) }.count }
 
     init(_ reading: HistoryReading) {
         self.reading = reading
@@ -420,7 +427,7 @@ struct HistoryGraph: Equatable, Sendable {
             guard let tip = group.commits.first, !isFolded else {
                 // The header stands for the group's commits: its line shows where the branch leaves.
                 for commit in group.commits { for child in children[commit.id] ?? [] { append(child) } }
-                rows.append(row(pass.node(group.commits.first?.id ?? "", next: target)))
+                rows.append(row(pass.node(group.commits.first?.id ?? "", next: target, isCurrent: group.isCurrent)))
                 return
             }
             for child in children[tip.id] ?? [] { append(child) }
@@ -430,10 +437,10 @@ struct HistoryGraph: Equatable, Sendable {
                 let isLast = index == group.commits.count - 1
                 let next = isLast ? (group.isCut ? "cut " + commit.id : target) : group.commits[index + 1].id
                 rows.append(HistoryRow(id: .commit(commit.id), content: .commit(commit, group: group),
-                                       lanes: pass.node(commit.id, next: next)))
+                                       lanes: pass.node(commit.id, next: next, isCurrent: group.isCurrent)))
                 if isLast, group.isCut {
                     rows.append(HistoryRow(id: .cut(group.id), content: .cut(group),
-                                           lanes: pass.node("cut " + commit.id, next: target)))
+                                           lanes: pass.node("cut " + commit.id, next: target, isCurrent: group.isCurrent)))
                 }
             }
         }
@@ -445,16 +452,17 @@ struct LanePass {
     private var wants: [String?]
     /// Whether something above already leads to the base's line, which starts at its newest commit.
     private var baseStarted = false
+    private var current: Int?
 
     init(base: String?) { wants = [base] }
 
     /// A row without a dot, which the lines only go through.
     func passing() -> HistoryLanes {
-        HistoryLanes(through: wants.indices.filter { wants[$0] != nil && ($0 > 0 || baseStarted) })
+        HistoryLanes(through: wants.indices.filter { wants[$0] != nil && ($0 > 0 || baseStarted) }, current: current)
     }
 
-    /// The row of the commit `id`, whose line goes on to `next`.
-    mutating func node(_ id: String, next: String?) -> HistoryLanes {
+    /// The row of the commit `id`, whose line goes on to `next`. `isCurrent` says that it is of the Space's own branch.
+    mutating func node(_ id: String, next: String?, isCurrent: Bool = false) -> HistoryLanes {
         var lanes = passing()
         let lane: Int
         if let waiting = wants.firstIndex(of: id) {
@@ -469,6 +477,7 @@ struct LanePass {
         }
         lanes.lane = lane
         wants[lane] = nil
+        if current == lane { current = nil }
         if lane == 0 { baseStarted = true }
         guard let next else { return lanes }
         if let other = wants.firstIndex(of: next) {
@@ -477,6 +486,7 @@ struct LanePass {
         } else {
             wants[lane] = next
             lanes.goesDown = true
+            if isCurrent { current = lane }
         }
         return lanes
     }

@@ -28,7 +28,7 @@ final class ViewSnapshotTests: XCTestCase {
     /// until asynchronous loads settle: once `ready`, `settle` captures in a row, 0.1 s apart,
     /// must match the one before. A spinner drawn offscreen does not move, so views that show
     /// one while loading pass a `ready` that checks their model.
-    private func render<Content: View>(_ content: Content, size: NSSize, settle: Int = 1,
+    private func render<Content: View>(_ content: Content, size: NSSize, settle: Int = 1, theme: WoolooTheme = ViewSnapshotTests.theme,
                                        ready: () -> Bool = { true }) -> NSBitmapImageRep {
         let defaults = snapshotDefaults ?? .standard
         // These snapshots cover layout with fixed fixtures. Inline blame includes live commit ages
@@ -55,16 +55,16 @@ final class ViewSnapshotTests: XCTestCase {
         defer { EditorDiskClock.clockFormat = savedClock }
         let host = NSHostingView(rootView: content
             .defaultAppStorage(defaults)
-            .environment(\.woolooTheme, Self.theme)
+            .environment(\.woolooTheme, theme)
             .environment(\.woolooTypography, WoolooTypography())
-            .preferredColorScheme(Self.theme.colorScheme)
+            .preferredColorScheme(theme.colorScheme)
             .frame(width: size.width, height: size.height)
             // Views that leave their background to the window, such as the settings sheet.
             .background(SwiftUI.Color(nsColor: .windowBackgroundColor)))
         host.frame = NSRect(origin: .zero, size: size)
         let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: Self.theme.isDark ? .darkAqua : .aqua)
+        window.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
         window.contentView = host
         rendered = host
         defer { window.close(); rendered = nil }
@@ -713,14 +713,14 @@ final class ViewSnapshotTests: XCTestCase {
         defer { sandbox.tearDown() }
         let restoreClock = fixClock()
         defer { restoreClock() }
-        let head = try XCTUnwrap(WorkspaceFiles.repository(at: repo).commits.first)
+        let head = try XCTUnwrap(sandbox.shownCommits(at: repo).first).commit
         XCTAssertEqual(head.subject, "Greet people by name")
 
         func snapshot(tab: Int = 0, commit: WorkspaceCommit? = nil, height: CGFloat = 340) -> NSBitmapImageRep {
-            let model = WorkspaceRepositoryModel()
+            let model = WorkspaceRepositoryModel(), history = WorkspaceHistoryModel()
             let panel = WorkspaceRepositoryView(location: repo, refreshVersion: 0,
                                                 onChange: {}, onNewSpace: nil, onOpenCommitFile: { _, _, _ in }, historyPath: .constant(nil),
-                                                model: model, selectedTab: tab, selectedCommit: .constant(commit))
+                                                model: model, history: history, selectedTab: tab, selectedCommit: .constant(commit))
             let explorer = VStack(alignment: .leading, spacing: 0) {
                 Text("EXPLORER").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                     .tracking(0.7).padding(.horizontal, 11).frame(height: 35)
@@ -732,11 +732,30 @@ final class ViewSnapshotTests: XCTestCase {
             }
             return render(explorer, size: NSSize(width: 300, height: height), settle: 2) {
                 model.listing != nil && !model.isLoading && (commit == nil || model.commitFiles != nil)
+                    && (tab == 1 || history.graph != nil)
             }
         }
         try assertSnapshot(snapshot(), named: "repository-history")
         try assertSnapshot(snapshot(commit: head), named: "repository-commit")
         try assertSnapshot(snapshot(tab: 1, height: 420), named: "repository-branches")
+        try skipIfRecorded()
+    }
+
+    /// The graph at the narrowest width of the sidebar and at the one it starts with, in a dark and a light theme.
+    func testHistoryGraph() throws {
+        let restoreClock = fixClock()
+        defer { restoreClock() }
+        for (state, reading) in HistoryFixture.pictures {
+            for width in [200, 244] {
+                for id in [WoolooTheme.fallbackID, "catppuccin-latte"] {
+                    let theme = try XCTUnwrap(WoolooTheme.named(id))
+                    let model = HistoryFixture.model(reading).model
+                    let panel = HistoryFixture.panel(model)
+                    try assertSnapshot(render(panel, size: NSSize(width: width, height: 640), settle: 2, theme: theme) { model.graph != nil },
+                                       named: "history-\(state)-\(width)-\(theme.isDark ? "dark" : "light")")
+                }
+            }
+        }
         try skipIfRecorded()
     }
 
