@@ -325,12 +325,40 @@ final class HerdrNotifierTests: XCTestCase {
         XCTAssertEqual(sounds.played, 1)
         for _ in 0..<3 { notifier.process(session: tea, selectedPaneID: nil, contextID: core) }
         XCTAssertEqual(sounds.played, 1, "the same question, reported again")
+        look(notifier)
         notifier.process(session: cat, selectedPaneID: nil, contextID: core)
         XCTAssertEqual(sounds.played, 2, "another question")
         // The same words as a permission are another wait too.
+        look(notifier)
         notifier.process(session: coreSession("blocked", kind: "permission", msg: "answer: Cat or dog? (Cat · Dog)"), selectedPaneID: nil, contextID: core)
         XCTAssertEqual(sounds.played, 3)
         XCTAssertEqual(notifier.attention(for: "t1", contextID: core), .request)
+    }
+
+    /// The person comes to the pane and leaves again.
+    private func look(_ notifier: HerdrNotifier) {
+        notifier.isAppActive = { true }
+        notifier.acknowledge(paneID: "t1", contextID: core)
+        notifier.isAppActive = { false }
+    }
+
+    /// A program may rewrite its message while it waits ("asks again in 10 s"): one alert for each visit, not one each time.
+    func testAProgramThatKeepsChangingItsWordsAlertsOnceForEachVisit() throws {
+        let notifier = HerdrNotifier()
+        defer { notifier.reset() }
+        let sounds = listen(to: notifier)
+        notifier.isAppActive = { false }
+        notifier.process(session: coreSession("working"), selectedPaneID: nil, contextID: core)
+        for left in (0..<10).reversed() {
+            notifier.process(session: coreSession("blocked", kind: "question", msg: "Continue? \(left) s"), selectedPaneID: nil, contextID: core)
+        }
+        XCTAssertEqual(sounds.played, 1)
+        XCTAssertEqual(notifier.attention(for: "t1", contextID: core), .request)
+        look(notifier)
+        for left in 20..<30 {
+            notifier.process(session: coreSession("blocked", kind: "question", msg: "Continue? \(left) s"), selectedPaneID: nil, contextID: core)
+        }
+        XCTAssertEqual(sounds.played, 2)
     }
 
     /// What is not known proves no other question: a report without words, and the same words after it.
@@ -346,6 +374,7 @@ final class HerdrNotifierTests: XCTestCase {
         }
         XCTAssertEqual(sounds.played, 1)
         // The words of the first are remembered through the report without them.
+        look(notifier)
         notifier.process(session: coreSession("blocked"), selectedPaneID: nil, contextID: core)
         notifier.process(session: coreSession("blocked", kind: "question", msg: "answer: Cat or dog?"), selectedPaneID: nil, contextID: core)
         XCTAssertEqual(sounds.played, 2)

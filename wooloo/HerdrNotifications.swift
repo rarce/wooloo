@@ -358,8 +358,10 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
             guard let previous = statuses[paneKey] else { continue }
             let finishedAnotherTurn = previous == .done && status == .done
                 && (nextProgress[paneKey] ?? 0) > (previousProgress[paneKey] ?? .max)
-            // Two questions of one turn, or an approval after another: only the words tell them apart.
-            let asksAnother = previous == .blocked && status == .blocked
+            // Two questions of one turn, or an approval after another: only the words tell them apart. While the mark of the one
+            // before is still there the person has not come yet, and a program that keeps changing its words must not go on
+            // alerting: so one alert for each visit.
+            let asksAnother = attention[paneKey] != .request && previous == .blocked && status == .blocked
                 && agent.question?.isKnownToDiffer(from: previousQuestions[paneKey]) == true
             if asksAnother, seenWaiting[paneKey] != nil {
                 seenWaiting[paneKey] = isWatching(agent, selectedPaneID: selectedPaneID, contextID: contextID)
