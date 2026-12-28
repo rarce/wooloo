@@ -153,12 +153,19 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
     /// is still unseen (done, then done again) alerts too. TUI progress only rises with a
     /// state change, which already alerts.
     private var progresses: [String: UInt64] = [:]
+    /// What each blocked agent asks, as far as it was said since it is blocked: a turn can bring one question right after
+    /// another, with no other state between them (#497).
+    private var questions: [String: AgentQuestion] = [:]
     private var hasBaseline = false
     /// Questions the person has seen and that still wait: a reconnect's baseline must not mark them again (#497). Kept
     /// through the loss of a destination's connection, and forgotten once the agent stops being blocked.
-    /// The agent's `progress` (its turn) when the person saw the question: a new question in a new turn, asked while the
-    /// connection was down, is marked again. The limit: a second question within the same turn is not.
-    private var seenWaiting: [String: UInt64] = [:]
+    /// The agent's `progress` (its turn) and question when the person saw it: a new question, asked while the connection was
+    /// down, is marked again. The limit: one within the same turn whose words are not known is not.
+    private var seenWaiting: [String: Seen] = [:]
+    private struct Seen {
+        let progress: UInt64
+        let question: AgentQuestion?
+    }
     /// The windows that show a herdr-core context, in the order they attached. Each has a store of its own for the one
     /// session, and their snapshots are the same facts a moment apart: only the first one feeds `process`, so a skew
     /// between them gives no double alert and no cleared mark, and the one that detaches does not wipe the others' marks.
@@ -192,6 +199,7 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
     func reset() {
         statuses = [:]
         progresses = [:]
+        questions = [:]
         hasBaseline = false
         seenWaiting = [:]
         feeders = [:]
@@ -303,14 +311,22 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
         }
         var next: [String: AgentState] = [:]
         var nextProgress: [String: UInt64] = [:]
+        let previousQuestions = questions
+        var nextQuestions: [String: AgentQuestion] = [:]
         for agent in session.agents {
-            next[key(agent.paneID, context: contextID)] = agent.state
-            nextProgress[key(agent.paneID, context: contextID)] = agent.progress
+            let paneKey = key(agent.paneID, context: contextID)
+            next[paneKey] = agent.state
+            nextProgress[paneKey] = agent.progress
+            // A report that says less than an earlier one leaves what that one said.
+            if agent.state.needsYou {
+                nextQuestions[paneKey] = agent.question?.filled(from: previousQuestions[paneKey]) ?? previousQuestions[paneKey]
+            }
         }
         let previousProgress = progresses
         let scoped = statusScopes[contextID] ?? []
         defer {
-            for id in scoped { statuses[id] = nil; progresses[id] = nil }
+            for id in scoped { statuses[id] = nil; progresses[id] = nil; questions[id] = nil }
+            questions.merge(nextQuestions) { _, new in new }
             statuses.merge(next) { _, new in new }
             progresses.merge(nextProgress) { _, new in new }
             hasBaseline = true
@@ -342,7 +358,14 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
             guard let previous = statuses[paneKey] else { continue }
             let finishedAnotherTurn = previous == .done && status == .done
                 && (nextProgress[paneKey] ?? 0) > (previousProgress[paneKey] ?? .max)
-            guard previous != status || finishedAnotherTurn else { continue }
+            // Two questions of one turn, or an approval after another: only the words tell them apart.
+            let asksAnother = previous == .blocked && status == .blocked
+                && agent.question?.isKnownToDiffer(from: previousQuestions[paneKey]) == true
+            if asksAnother, seenWaiting[paneKey] != nil {
+                seenWaiting[paneKey] = isWatching(agent, selectedPaneID: selectedPaneID, contextID: contextID)
+                    ? Seen(progress: agent.progress, question: agent.question) : nil
+            }
+            guard previous != status || finishedAnotherTurn || asksAnother else { continue }
             let kind: HerdrAlertKind
             switch status {
             case .blocked: kind = .request
@@ -361,7 +384,10 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
         var marked = false
         for agent in session.agents where agent.state.needsYou {
             let paneKey = key(agent.paneID, context: contextID)
-            guard attention[paneKey] != .request, seenWaiting[paneKey] != agent.progress,
+            let wasSeen = seenWaiting[paneKey].map {
+                $0.progress == agent.progress && agent.question?.isKnownToDiffer(from: $0.question) != true
+            } ?? false
+            guard attention[paneKey] != .request, !wasSeen,
                   !isWatching(agent, selectedPaneID: selectedPaneID, contextID: contextID) else { continue }
             attention[paneKey] = .request
             marked = true
@@ -383,7 +409,7 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
         guard let paneID, isAppActive() else { return }
         let id = key(paneID, context: contextID)
         guard let kind = attention[id] else { return }
-        if kind == .request { seenWaiting[id] = progresses[id] ?? 0 }
+        if kind == .request { seenWaiting[id] = Seen(progress: progresses[id] ?? 0, question: questions[id]) }
         attention[id] = nil
         updateDockBadge()
     }
@@ -399,7 +425,7 @@ final class HerdrNotifier: NSObject, ObservableObject, UNUserNotificationCenterD
 
     func forget(contextID: String) {
         let scoped = statusScopes.removeValue(forKey: contextID) ?? []
-        for id in scoped { statuses[id] = nil; progresses[id] = nil; attention[id] = nil; seenWaiting[id] = nil }
+        for id in scoped { statuses[id] = nil; progresses[id] = nil; questions[id] = nil; attention[id] = nil; seenWaiting[id] = nil }
         contextBaselines.remove(contextID)
         contextEpochs[contextID] = UUID()
         toasts.removeAll { $0.contextID == contextID }

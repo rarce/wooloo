@@ -600,7 +600,8 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                                                  agentStatus: state, stateLabels: nil, tokens: nil,
                                                  stateChangeSeq: terminal.turn ?? 0,
                                                  pinned: terminal.labels["herdr.pinned"] == "1",
-                                                 processID: terminal.foreground?.pid))
+                                                 processID: terminal.foreground?.pid,
+                                                 question: state == "blocked" ? AgentQuestion(kind: status.kind, text: status.msg) : nil))
                     }
                 }
             }
