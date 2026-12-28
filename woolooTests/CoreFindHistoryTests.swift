@@ -1635,6 +1635,8 @@ final class CoreFindHistoryTests: XCTestCase {
     func testAPastePutsOffTheHistory() async throws {
         let h = Harness(remote: true).typing()
         try await h.hasScreen()
+        // The screen shows a moment before the pane takes text, while core's events are caught up with.
+        try await h.eventually("the pane takes text") { h.presentation.pasteNow("a note", to: "t1", bracketedOnly: false) == .sent }
         var last = Date()
         for _ in 0..<8 {
             XCTAssertEqual(h.presentation.pasteNow("a note", to: "t1", bracketedOnly: false), .sent)
