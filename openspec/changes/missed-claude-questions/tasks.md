@@ -9,6 +9,10 @@
 
 - [x] 2.1 `HerdrNotifier` alerts again when the question is known to be another; the seen question keeps its words. Tests.
 
+- [x] 2.2 From the review: only the event stream looks, and commands apply what it knows (D8); a resize is no other question
+  (D6); a refused or slow pane does not keep the others from being read, within 1.5 s in all (D3); one alert for each visit
+  (D9). Tests, the window's with a pool and a fake server as the app runs.
+
 ## 3. Close
 
 - [ ] 3.1 The checks on a Mac listed in the pull request. Then archive.
