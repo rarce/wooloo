@@ -175,15 +175,15 @@ final class WorkspaceHistoryModel: ObservableObject {
 
     /// Asks for what the marks need, a little at a time. A graph that comes meanwhile doesn't start it again: the answers are
     /// about commits, so they stay true, and the next question is of the newer graph. Without an answer there is no mark, and
-    /// no other try until the repository changes.
+    /// no other try until the repository changes; that one is for less, and what fails alone is given up.
     private func findMerged(at location: WorkspaceFileLocation) {
         guard merging == nil else { return }
         merging = Task { [weak self, readPatches] in
             while let search = self?.search, let question = self.flatMap({ search.question($0.patches) }) {
                 let answer = await readPatches(location, question)
                 guard !Task.isCancelled, let self, let newest = self.search else { return }
-                if let answer { self.patches.merge(answer) }
-                let isStuck = newest.question(self.patches) == question
+                self.patches.take(answer, to: question)
+                let isStuck = answer == nil || newest.question(self.patches) == question
                 let marks = newest.marks(self.patches, meanwhile: isStuck ? [:] : self.merged)
                 if marks != self.merged {
                     self.mark(marks)

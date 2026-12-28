@@ -121,23 +121,20 @@ extension WorkspaceFiles {
 
     // MARK: Merged branches
 
-    /// The answers to `question`: one for each thing it asks, though it may be that it could not be read. The patches stay on
-    /// the host.
+    /// The answers to `question`: one for each thing it asks, though it may be that it could not be read. Those that there was
+    /// no time for are missing, and then it `isLate`. The patches stay on the host.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func historyPatches(_ question: HistoryMerged.Question, at location: WorkspaceFileLocation) throws -> HistoryPatches {
-        func lines(_ name: String, _ lines: [String]) -> String { "\(name)=\(quote(lines.joined(separator: "\n")))\n" }
-        let values = lines("commits", question.commits.map { "\($0.id) \($0.parent)" })
-            + lines("branches", question.branches.map { "\($0.branch.from) \($0.branch.tip) \($0.known ?? "-")" })
-            + lines("pairs", question.pairs.map { "\($0.span.start) \($0.span.tip) \($0.commit)" })
-            + lines("landings", question.landings.map { "\($0.commit) \($0.top)" })
-        let section = GitSection([], limit: 1_000_000, script: historyPlaces + values + historyPatchScript, usesGit: true)
+        let section = GitSection([], limit: 1_000_000, script: historyPatchScript(question), usesGit: true)
         let output = String(decoding: try gitBatch(location, [section])[0].get(), as: UTF8.self)
 
         var patches = HistoryPatches()
         func patch(_ word: String) -> HistoryPatches.Patch { word == "unread" ? .unread : .id(word) }
-        for commit in question.commits { patches.commits[commit.id] = HistoryPatches.Patch.none }
         var isWhole = false
-        for line in output.split(separator: "\n") {
+        var lines = output.split(separator: "\n")
+        // The one it was writing then may be cut.
+        if let late = lines.lastIndex(of: "late"), late > 0 { lines.remove(at: late - 1) }
+        for line in lines {
             let words = line.split(separator: " ").map(String.init)
             switch (words.first, words.count) {
             case ("commit", 3): patches.commits[words[1]] = patch(words[2])
@@ -147,27 +144,88 @@ extension WorkspaceFiles {
             case ("span", 4): patches.spans[.init(start: words[1], tip: words[2])] = patch(words[3])
             case ("pair", 5): patches.pairs[.init(span: .init(start: words[1], tip: words[2]), commit: words[3])] = .init(rawValue: words[4])
             case ("landing", 4): patches.landings[.init(commit: words[1], top: words[2])] = .init(rawValue: words[3])
+            case ("late", 1): patches.isLate = true
             case ("end", 1): isWhole = true
             default: break
             }
         }
         guard isWhole else { throw HistoryParser.Problem.incomplete }
+        // Git says nothing of a commit that changes nothing.
+        if !patches.isLate {
+            for commit in question.commits where patches.commits[commit.id] == nil { patches.commits[commit.id] = HistoryPatches.Patch.none }
+        }
         return patches
     }
 
-    /// `git merge-tree` writes what it merges, so its objects go to a folder of their own that ends with the script. It needs
-    /// Git 2.40; an older one answers "unread". A merge must not run the drivers of the person's configuration either: they
-    /// fail here, which is a conflict.
-    private static let historyPatchScript = #"""
-        nl='
-        '
+    /// `seconds` is less than the time `gitBatch` gives: over SSH that only ends the connection, and nothing here would stop.
+    static func historyPatchScript(_ question: HistoryMerged.Question, seconds: Int = 8) -> String {
+        func lines(_ name: String, _ lines: [String]) -> String { "\(name)=\(quote(lines.joined(separator: "\n")))\n" }
+        return historyPlaces + "nl='\n'\nseconds=\(seconds)\n"
+            + lines("commits", question.commits.map { "\($0.id) \($0.parent)" })
+            + lines("branches", question.branches.map { "\($0.branch.from) \($0.branch.tip) \($0.known ?? "-")" })
+            + lines("pairs", question.pairs.map { "\($0.span.start) \($0.span.tip) \($0.commit)" })
+            + lines("landings", question.landings.map { "\($0.commit) \($0.top)" })
+            + historyWork + historyWatch
+    }
+
+    /// Runs `work` in the background, since a shell runs its traps only when the command it waits for ends. Whatever ends the
+    /// script, it stops the commands that still run and removes their folder.
+    private static let historyWatch = #"""
+
+        scratch= worker= late=
+        cleanup() {
+            trap '' HUP INT PIPE TERM USR1
+            running=$({ ps -A -o pid= -o ppid= 2>/dev/null || ps -o pid= -o ppid= 2>/dev/null; } | awk -v root=$$ '
+                { parent[$1] = $2 }
+                END {
+                    for (id in parent) {
+                        next_id = parent[id]
+                        for (n = 0; n < 64 && next_id != root && (next_id in parent); n++) next_id = parent[next_id]
+                        if (next_id == root) print id
+                    }
+                }')
+            kill -9 $running $worker 2>/dev/null
+            for try in 1 2 3; do
+                [ -n "$scratch" ] && [ -e "$scratch" ] || break
+                rm -rf "$scratch" 2>/dev/null
+            done
+        }
+        trap cleanup EXIT
+        trap '' INT
+        trap 'exit 1' HUP PIPE TERM
+        trap 'late=1' USR1
+        # What a script left that was killed itself. No script lasts an hour, and the name has the process it belongs to.
+        find "${TMPDIR:-/tmp}/" -maxdepth 1 -type d -name 'wooloo-history.*' -user "$(id -u)" -mmin +60 2>/dev/null |
+            while IFS= read -r old; do
+                owner=${old##*/wooloo-history.}
+                owner=${owner%%.*}
+                case $owner in ''|*[!0-9]*) continue ;; esac
+                kill -0 "$owner" 2>/dev/null || rm -rf "$old"
+            done
+        scratch=$(mktemp -d "${TMPDIR:-/tmp}/wooloo-history.$$.XXXXXX") || exit 1
+        work &
+        worker=$!
+        { sleep "$seconds"; kill -USR1 $$; } >/dev/null 2>&1 &
+        wait "$worker"
+        code=$?
+        if [ -n "$late" ]; then
+            cleanup
+            printf '\nlate\nend\n'
+            exit 0
+        fi
+        [ "$code" = 0 ] || exit 1
+        echo end
+        """#
+
+    /// `git merge-tree` writes what it merges, so its objects go to a folder of their own. It needs Git 2.40; an older one
+    /// answers "unread". A merge must not run the drivers of the person's configuration either: they fail here, which is a
+    /// conflict.
+    private static let historyWork = #"""
+        work() {
         cd "${places%"$nl"*}" || exit 1
         # A partial clone reads only what it has.
         export GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none
         objects=$(git rev-parse --git-path objects) && objects=$(cd "$objects" && pwd -P) || exit 1
-        scratch=$(mktemp -d "${TMPDIR:-/tmp}/wooloo-history.XXXXXX") || exit 1
-        trap 'rm -rf "$scratch"' EXIT
-        trap 'exit 1' HUP INT PIPE TERM
         mkdir "$scratch/objects" || exit 1
         # Quoted, since a colon would end the path.
         escaped=$(printf '%s' "$objects" | sed 's/[\\"]/\\&/g')
@@ -183,7 +241,7 @@ extension WorkspaceFiles {
         while IFS= read -r key; do configure "$key" false; done < "$scratch/drivers"
         configure merge.default text
         configure merge.renormalize false
-        configure merge.renames true
+        configure merge.renameLimit 7000
         configure merge.directoryRenames conflict
         export GIT_CONFIG_COUNT="$count"
 
@@ -195,66 +253,29 @@ extension WorkspaceFiles {
             { plain --stdin || : > "$scratch/failed"; } | git patch-id --stable > "$scratch/ids"
             [ ! -e "$scratch/failed" ] && cat "$scratch/ids"
         }
-        merge() { git merge-tree --write-tree --no-messages --name-only --merge-base="$1" "$2" "$3" 2>/dev/null; }
+        # Whether to follow renames, the common ancestor and both sides.
+        merge() { git -c merge.renames="$1" merge-tree --write-tree --no-messages --merge-base="$2" "$3" "$4" 2>/dev/null; }
 
         # Whether merging the branch onto the parent of the commit gives the commit's files.
         is_squash() (
             parent=$(git rev-parse --verify --quiet "$3^1") || return 2
             tree=$(git rev-parse --verify --quiet "$3^{tree}") || return 2
-            merged=$(merge "$1" "$parent" "$2")
+            merged=$(merge true "$1" "$parent" "$2")
             case $? in 0) [ "$merged" = "$tree" ] ;; 1) return 1 ;; *) return 2 ;; esac
         )
 
-        # Whether the commit's change is still in the newest commit of the base. Making it once more must change nothing.
-        # Where later work touched the same lines Git can't say so, and the lines decide: none of those that the commit took
-        # out may be back, and in a file where it only added, some of them must be left.
+        # Whether the commit's change is still in the newest commit of the base: making it once more changes nothing. A
+        # conflict is a no, since lines that changed since don't tell what became of the change. Of a file that was moved, a
+        # merge can take the wrong thing either way: following renames, another file like it, which has the change; without,
+        # that it is gone, as the commit wanted. So both have to agree.
         is_there() (
             [ "$1" != "$2" ] || return 0
             parent=$(git rev-parse --verify --quiet "$1^1") || return 2
             tree=$(git rev-parse --verify --quiet "$2^{tree}") || return 2
-            merge "$parent" "$2" "$1" > "$scratch/merge"
-            case $? in
-                0) [ "$(cat "$scratch/merge")" = "$tree" ]; return ;;
-                1) ;;
-                *) return 2 ;;
-            esac
-            sed 1d "$scratch/merge" | sort -u > "$scratch/conflicts"
-            git diff-tree -r --name-only --no-renames "$(sed -n 1p "$scratch/merge")" "$tree" > "$scratch/changes" || return 2
-            sort -u "$scratch/changes" | comm -23 - "$scratch/conflicts" > "$scratch/others"
-            [ ! -s "$scratch/others" ] || return 1
-
-            names=$(git -c core.quotePath=false diff-tree -r --name-only --no-renames "$parent" "$1") || return 2
-            # A name that Git has to quote can't be passed back.
-            case "$nl$names" in *"$nl\""*) return 2 ;; esac
-            plain "$parent" "$1" > "$scratch/own" || return 2
-            commit=$1 top=$2
-            set -f
-            IFS=$nl
-            set -- $names
-            unset IFS
-            GIT_LITERAL_PATHSPECS=1
-            export GIT_LITERAL_PATHSPECS
-            plain "$commit" "$top" -- "$@" > "$scratch/later" || return 2
-            awk '
-                /^diff --git / { file = $0; if (later) touched[file] = 1; inside = 0; next }
-                /^@@/ { inside = 1; next }
-                !inside { next }
-                # Braces and blank lines are everywhere.
-                substr($0, 2) !~ /[^[:punct:][:space:]]/ { next }
-                { key = file SUBSEP substr($0, 2); isAdded = substr($0, 1, 1) == "+" }
-                !later { files[key] = file; net[key] += isAdded ? 1 : -1; next }
-                isAdded { came[key]++; next }
-                { went[key]++ }
-                END {
-                    for (key in net) {
-                        file = files[key]
-                        if (net[key] < 0) { replaced[file] = 1; if (key in came) gone = 1 }
-                        if (net[key] > 0) { added[file] = 1; if (went[key] < net[key]) left[file] = 1 }
-                    }
-                    for (file in added) if (!(file in replaced) && !(file in left)) gone = 1
-                    for (file in touched) if (!(file in added) && !(file in replaced)) gone = 1
-                    exit gone
-                }' "$scratch/own" later=1 "$scratch/later"
+            for renames in false true; do
+                merged=$(merge "$renames" "$parent" "$2" "$1")
+                case $? in 0) [ "$merged" = "$tree" ] || return 1 ;; 1) return 1 ;; *) return 2 ;; esac
+            done
         )
         verdict() { case $1 in 0) echo yes ;; 1) echo no ;; *) echo unread ;; esac; }
 
@@ -286,6 +307,7 @@ extension WorkspaceFiles {
             is_there "$commit" "$top"
             echo "landing $commit $top $(verdict $?)"
         done
-        echo end
+        return 0
+        }
         """#
 }

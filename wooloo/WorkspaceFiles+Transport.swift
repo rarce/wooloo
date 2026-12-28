@@ -186,6 +186,17 @@ extension WorkspaceFiles {
 
     private static let processTimeouts = DispatchQueue(label: "dev.wooloo.process-timeouts")
 
+    /// A process gets the signal mask of the thread that starts it. A thread that came from a dispatch queue can block them
+    /// all, and then the command never sees the SIGTERM of a timeout, nor a shell in `wait` that its job ended.
+    private static func withSignals<T>(_ body: () throws -> T) rethrows -> T {
+        var none = sigset_t()
+        var old = sigset_t()
+        sigemptyset(&none)
+        pthread_sigmask(SIG_SETMASK, &none, &old)
+        defer { pthread_sigmask(SIG_SETMASK, &old, nil) }
+        return try body()
+    }
+
     /// Runs a process and returns its output. `label` names it in the process log, for
     /// example `git status`, and `remote` marks commands sent over SSH.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking, or BlockingWork.run for work on this Mac")
@@ -221,7 +232,7 @@ extension WorkspaceFiles {
         // it ends, often 60–140 ms after the process exited (docs/perf/README.md).
         let exited = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in exited.signal() }
-        try process.run()
+        try withSignals { try process.run() }
         // Drained on its own thread, so a command that writes a lot to stderr cannot stall on a full pipe.
         // A thread, not a global queue: callers block here on Swift's cooperative threads, and once they
         // reach the system's limit of threads for global queues, work queued there never runs and every

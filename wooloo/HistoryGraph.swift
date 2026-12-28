@@ -311,8 +311,10 @@ struct HistoryGraph: Equatable, Sendable {
                  work: [String: HistoryCommit]) -> (attach: HistoryGroup.Attach, isCut: Bool, behind: Int?) {
             // After a merge of the base the branch has what the base had then, so its newest one counts.
             let fork = (commits.flatMap(\.parents) + [next].compactMap { $0 }).compactMap { line[$0] }.min()
+            // What the branch merged beside the base may have brought newer commits of the base, so there is no number.
+            let isCounted = commits.allSatisfy { $0.parents.dropFirst().allSatisfy { line[$0] != nil } }
             // Another branch has this commit: a stack.
-            if let next, work[next] != nil { return (.commit(next), false, fork) }
+            if let next, work[next] != nil { return (.commit(next), false, isCounted ? fork : nil) }
             let entry = next.flatMap { merged[$0] }
             let isCut = next.map { reading.cuts.contains($0) && line[$0] == nil && entry == nil } ?? false
             var place = [fork, entry].compactMap { $0 }.min()
@@ -321,7 +323,7 @@ struct HistoryGraph: Equatable, Sendable {
                 place = min(place ?? dated, dated)
             }
             guard let place else { return (.none, isCut, nil) }
-            return (.main(place), isCut, place == fork ? fork : nil)
+            return (.main(place), isCut, isCounted && place == fork ? fork : nil)
         }
 
         /// Above the first commit of the base that is not newer: for a branch that left from inside a merge.

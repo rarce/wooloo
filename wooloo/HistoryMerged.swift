@@ -4,7 +4,7 @@ import Foundation
 ///
 /// The ids of `git patch-id` only find candidates. A mark needs two proofs:
 /// 1. Merging the branch where the commit landed gives that commit's files, to the byte.
-/// 2. The commit's change is still in the newest base.
+/// 2. The commit's change is still in the newest base, without a conflict: making it once more gives the base's files.
 ///
 /// What can't be read or is not clear gives no mark, and there is no "not merged".
 struct HistoryPatches: Equatable, Sendable {
@@ -49,6 +49,37 @@ struct HistoryPatches: Equatable, Sendable {
     var pairs: [Pair: Verdict] = [:]
     /// Whether the change of the commit is still there.
     var landings: [Landing: Verdict] = [:]
+    /// Whether there was no time for all of the question.
+    var isLate = false
+    /// Tips and commits that took too long by themselves. They are not asked for again.
+    private(set) var tooSlow: Set<String> = []
+    /// How many things of each kind the next question may have: fewer after one that took too long.
+    private(set) var size = HistoryMerged.chunk
+    /// The answers in time since then. After some, the next question may be larger again.
+    private var inTime = 0
+
+    /// Takes the answer to `question`, nil when there was none.
+    mutating func take(_ answer: HistoryPatches?, to question: HistoryMerged.Question) {
+        if let answer { merge(answer) }
+        guard answer?.isLate ?? true else {
+            inTime += 1
+            if inTime == 8 {
+                size = min(HistoryMerged.chunk, size * 8)
+                inTime = 0
+            }
+            return
+        }
+        inTime = 0
+        guard question.count == 1 else {
+            size = max(1, size / 8)
+            return
+        }
+        for commit in question.commits { commits[commit.id] = .unread }
+        for branch in question.branches { tooSlow.insert(branch.branch.tip) }
+        for pair in question.pairs { pairs[pair] = .unread }
+        for landing in question.landings { tooSlow.insert(landing.commit) }
+        size = HistoryMerged.chunk
+    }
 
     mutating func merge(_ other: HistoryPatches) {
         commits.merge(other.commits) { $1 }
@@ -60,6 +91,8 @@ struct HistoryPatches: Equatable, Sendable {
 
     /// What another host may be able to read.
     mutating func forgetUnread() {
+        tooSlow = []
+        size = HistoryMerged.chunk
         commits = commits.filter { $0.value != .unread }
         spans = spans.filter { $0.value != .unread }
         pairs = pairs.filter { $0.value != .unread }
@@ -76,7 +109,18 @@ struct HistoryMerged {
         var pairs: [HistoryPatches.Pair] = []
         var landings: [HistoryPatches.Landing] = []
 
-        var isEmpty: Bool { commits.isEmpty && branches.isEmpty && pairs.isEmpty && landings.isEmpty }
+        var count: Int { commits.count + branches.count + pairs.count + landings.count }
+
+        /// At most `size` of each kind, and of all of them when that is one.
+        func limited(to size: Int) -> Question {
+            var result = Question(commits: Array(commits.prefix(size)), branches: Array(branches.prefix(size)),
+                                  pairs: Array(pairs.prefix(size)), landings: Array(landings.prefix(size)))
+            guard size == 1 else { return result }
+            if !result.commits.isEmpty { result.branches = [] }
+            if !result.commits.isEmpty || !result.branches.isEmpty { result.pairs = [] }
+            if result.count > 1 { result.landings = [] }
+            return result
+        }
     }
 
     struct Commit: Equatable, Sendable {
@@ -154,8 +198,8 @@ struct HistoryMerged {
             }
         }
         // Every candidate looks at the same newest commits, so this drops only what another one needs further down.
-        question.commits = Array(question.commits.prefix(Self.chunk))
-        return question.isEmpty ? nil : question
+        question = question.limited(to: patches.size)
+        return question.count == 0 ? nil : question
     }
 
     /// Whether an answer about `branch` or `landing` is of use for this graph.
@@ -181,6 +225,7 @@ struct HistoryMerged {
             question.commits.append(Commit(id: commit.id, parent: commit.parents.first ?? ""))
             if question.commits.count == Self.chunk { break }
         }
+        guard !patches.tooSlow.contains(candidate.branch.tip) else { return .nothing }
         guard let start = patches.starts[candidate.branch] else {
             let known = patches.spans.keys.first { $0.tip == candidate.branch.tip }?.start
             question.branches = [Branch(branch: candidate.branch, known: known)]
@@ -203,6 +248,7 @@ struct HistoryMerged {
             case (.no, _): continue
             case (.unread, _), (.yes, .no), (.yes, .unread): return .nothing
             case (.yes, .yes): return .merged(HistoryMerge(commit: commit.id, number: commit.pullRequest))
+            case (_, nil) where patches.tooSlow.contains(commit.id): return .nothing
             case (.yes, nil): return .open(Question(landings: [landing]))
             // Both at once spares a round trip.
             case (nil, let known): return .open(Question(pairs: [pair], landings: known == nil ? [landing] : []))

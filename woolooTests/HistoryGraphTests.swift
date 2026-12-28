@@ -458,6 +458,20 @@ final class HistoryGraphTests: XCTestCase {
             """)
     }
 
+    /// Another branch that was merged into it may have had newer commits of the base.
+    func testABranchThatMergedAnotherSaysNoNumber() {
+        var repo = base("m6 m5 m4 m3 m2 m1")
+        repo.add("o1", on: "m5")
+        repo.add("a2 a1", on: "m1", merging: ["a2": "o1"])
+        repo.add("b2 b1", on: "m1", merging: ["b2": "m4"])
+        repo.add("s2 s1", on: "a2", merging: ["s2": "o1"])
+        repo.branches = [("a", "a2"), ("b", "b2"), ("s", "s2")]
+        let graph = HistoryGraph(repo.reading())
+        XCTAssertEqual(graph.groups.map(\.name).sorted(), ["a", "b", "s"])
+        XCTAssertEqual(graph.groups.filter { $0.behind != nil }.map(\.name), ["b"])
+        XCTAssertEqual(graph.groups.first { $0.name == "b" }?.behind, 2)
+    }
+
     func testABranchOlderThanThePageGoesLast() {
         var repo = base("m6 m5 m4 m3 m2 m1")
         repo.add("a", on: "m1")

@@ -155,22 +155,71 @@ final class HistoryMergedTests: XCTestCase {
         XCTAssertEqual(try marks(), [:])
     }
 
-    /// Lines that only the squash brought, taken out while others came beside them.
-    func testWhatWasOnlyAddedAndIsGone() throws {
-        try git("git switch -q -c topic && sed -i.bak 's/^line 10$/line 10\\\nadded/' a.txt && rm a.txt.bak && git commit -qam Added")
-        try squash("topic", "Added (#8)")
+    // What is undone and has work beside it is a conflict, which must not count as "still there".
+
+    func testARevertInAFileThatMovedWithWorkBesideIt() throws {
+        XCTAssertEqual(try afterTheSquash {
+            try git("mkdir src && git mv a.txt src/a.txt && git commit -qm Moved")
+            try git("git revert --no-edit squash >/dev/null && git diff --quiet squash~1:a.txt HEAD:src/a.txt")
+            XCTAssertEqual(try marks(), [:])
+            try git("sed -i.bak 's/^line 11$/eleven/' src/a.txt && rm src/a.txt.bak && git commit -qam Beside")
+        }, [:])
+    }
+
+    /// Of what the squash brought only a call, an import or nothing is left.
+    func testAPartTakenOutWithWorkBesideTheRest() throws {
+        for (file, rest) in [("call.txt", "call(helper)"), ("import.txt", "import helper")] {
+            try sandbox.write([file: "top\nplain()\nmiddle\n" + (1...12).map { "row \($0)\n" }.joined()], in: "repo")
+            try git("git add . && git commit -qm 'Add \(file)' && git switch -q -c \(file)-topic")
+            let isCall = file == "call.txt"
+            try git("""
+                awk '$0 == "plain()" { print "\(rest)"; \(isCall ? "next" : "") } { print } END { print "func helper()"; print "  body" }' \(file) > new
+                mv new \(file) && git commit -qam Helper
+                """)
+            try squash("\(file)-topic", "Helper (#8)")
+            XCTAssertEqual(try marks()["\(file)-topic"]?.number, 8)
+            try git("sed -i.bak '/func helper/d; /  body/d' \(file) && rm \(file).bak && git commit -qam 'No helper'")
+            XCTAssertNil(try marks()["\(file)-topic"])
+            try git("sed -i.bak 's/^middle$/centre/; s/^top$/first/' \(file) && rm \(file).bak && git commit -qam Beside")
+            XCTAssertNil(try marks()["\(file)-topic"], file)
+        }
+    }
+
+    func testAModeThatIsUndoneWithWorkBesideTheChange() throws {
+        try git("git switch -q -c topic && chmod +x a.txt")
+        try edit(10, "ten", "Ten")
+        try squash("topic", "Ten (#8)")
         XCTAssertEqual(try marks().keys.sorted(), ["topic"])
-        try git("sed -i.bak 's/^added$/something else/' a.txt && rm a.txt.bak && git commit -qam 'Another way'")
+        try git("chmod -x a.txt && git commit -qam 'Not to run'")
+        XCTAssertEqual(try marks(), [:])
+        try edit(11, "eleven", "Beside")
         XCTAssertEqual(try marks(), [:])
     }
 
-    /// Later work on the same lines doesn't undo it.
-    func testWorkThatGoesOnFromTheSquash() throws {
+    func testTheOldLineBackInOtherWords() throws {
+        for line in ["  line 10", "line  10", "line 10 // as before"] {
+            try git("git switch -q main; git branch -q -D topic 2>/dev/null || true; git switch -q -c topic")
+            try git("sed -i.bak 's/^.*line *10.*$/ten/' a.txt && rm a.txt.bak && git commit -qam Ten")
+            try squash("topic", "Ten (#8)")
+            try git("sed -i.bak 's|^ten$|\(line)|' a.txt && rm a.txt.bak && git commit -qam 'Old line'")
+            XCTAssertEqual(try marks(), [:], line)
+        }
+    }
+
+    /// A merge that follows renames finds the change in the copy, and one that doesn't finds the file gone, as wanted.
+    func testRenamesDoNotHideARevert() throws {
         XCTAssertEqual(try afterTheSquash {
-            try edit(11, "eleven", "The next line")
-            try git("sed -i.bak 's/^ten$/ten and more/' a.txt && rm a.txt.bak && git commit -qam 'The same line'")
-            try git("git mv a.txt c.txt && git commit -qm Moved && git mv c.txt a.txt && git commit -qm 'And back'")
-        }["topic"]?.number, 8)
+            try git("cp a.txt copy.txt && git add . && git commit -qm Copied && git revert --no-edit squash >/dev/null")
+            try git("""
+                git mv a.txt moved.txt
+                awk 'NR > 14 { $0 = "other " NR } { print }' moved.txt > new && mv new moved.txt && git commit -qam 'Moved and changed'
+                """)
+        }, [:])
+        try git("git switch -q -c gone && git rm -q b.txt && git commit -qm Gone")
+        try squash("gone", "Gone (#9)")
+        XCTAssertEqual(try marks()["gone"]?.number, 9)
+        try git("git revert --no-edit HEAD >/dev/null && mkdir kept && git mv b.txt kept/b.txt && git commit -qm Kept")
+        XCTAssertNil(try marks()["gone"])
     }
 
     /// The same line added to another of several equal blocks.
@@ -225,6 +274,175 @@ final class HistoryMergedTests: XCTestCase {
         XCTAssertFalse(questions.allSatisfy { $0.pairs.isEmpty })
         let after = try sandbox.sh("find .git -type f | sort | cksum; find . -name ran; ls \"${TMPDIR:-/tmp}\" | grep -c wooloo-history || true", in: "repo")
         XCTAssertEqual(before, after)
+    }
+
+    // MARK: Time
+
+    /// The script for `commits` with a stand-in for Git that writes its process id to `pids` and sleeps when `slow` matches its
+    /// arguments, in a temporary folder of its own.
+    private func start(_ commits: [String], slow: String, seconds: Int, output: Pipe = Pipe()) throws -> Process {
+        try sandbox.write(["tmp/keep": "", "slow-git": """
+            #!/bin/sh
+            input=
+            case "$*" in *--stdin*) input=$(cat) ;; esac
+            case "$* $input" in *\(slow)*) echo $$ >> '\(sandbox.path("pids"))'; exec sleep 30 ;; esac
+            [ -z "$input" ] || { printf '%s\\n' "$input" | git "$@"; exit; }
+            exec git "$@"
+            """], in: ".")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sandbox.path("slow-git"))
+        var question = HistoryMerged.Question()
+        question.commits = commits.map { .init(id: $0, parent: "") }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "git() { '\(sandbox.path("slow-git"))' \"$@\"; }\n" + WorkspaceFiles.historyPatchScript(question, seconds: seconds)]
+        process.currentDirectoryURL = URL(fileURLWithPath: sandbox.path("repo"))
+        process.environment = ProcessInfo.processInfo.environment.merging(["TMPDIR": sandbox.path("tmp")]) { $1 }
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        return process
+    }
+
+    private func folders() throws -> [String] {
+        try FileManager.default.contentsOfDirectory(atPath: sandbox.path("tmp")).filter { $0.hasPrefix("wooloo-history") }.sorted()
+    }
+
+    private func assertStopped(_ message: String) throws {
+        XCTAssertEqual(try folders(), [], message)
+        for pid in try sandbox.read("pids", in: ".").split(separator: "\n") {
+            // Its parent was stopped too, so nobody may have collected it yet: a "Z".
+            var state = ""
+            for _ in 0..<50 {
+                state = try sandbox.sh("ps -o stat= -p \(pid) || true", in: ".").trimmingCharacters(in: .whitespacesAndNewlines)
+                if state.isEmpty || state.hasPrefix("Z") { break }
+                usleep(20_000)
+            }
+            XCTAssertTrue(state.isEmpty || state.hasPrefix("Z"), "\(message): \(state)")
+        }
+    }
+
+    /// The app stops a command with SIGTERM, and with SIGKILL two seconds later.
+    func testStoppingItStopsGitAndRemovesItsFolder() throws {
+        for slow in ["diff-tree", "--git-path"] {
+            let process = try start([try head(of: "main")], slow: slow, seconds: 60)
+            for _ in 0..<500 where !FileManager.default.fileExists(atPath: sandbox.path("pids")) { usleep(20_000) }
+            XCTAssertEqual(try folders().count, 1, slow)
+            let start = Date()
+            process.terminate()
+            process.waitUntilExit()
+            XCTAssertLessThan(Date().timeIntervalSince(start), 1.8, slow)
+            try assertStopped(slow)
+            try sandbox.sh("rm pids", in: ".")
+        }
+    }
+
+    /// A thread that a dispatch queue started may block all signals, and what it starts gets that from it.
+    func testATimeoutReachesACommandWhereverItStarts() {
+        var all = sigset_t()
+        var old = sigset_t()
+        sigfillset(&all)
+        pthread_sigmask(SIG_SETMASK, &all, &old)
+        defer { pthread_sigmask(SIG_SETMASK, &old, nil) }
+        let start = Date()
+        let script = "sleep 20 >/dev/null 2>&1 & job=$!; trap 'kill $job; exit 7' TERM; wait"
+        XCTAssertThrowsError(try WorkspaceFiles.run("/bin/sh", ["-c", script], limit: 100, timeout: 0.2))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.8)
+    }
+
+    /// Over SSH nothing stops it, so it does so itself, and says that there was no time.
+    func testItEndsByItselfWhenGitIsSlow() throws {
+        let output = Pipe()
+        let process = try start([try head(of: "main")], slow: "diff-tree", seconds: 1, output: output)
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertEqual(text.split(separator: "\n"), ["late", "end"])
+        try assertStopped("late")
+    }
+
+    /// Only a script that was killed itself leaves its folder.
+    func testItRemovesOnlyFoldersNobodyUses() throws {
+        try sandbox.sh("""
+            mkdir -p tmp && cd tmp
+            sh -c 'echo $$' > ended
+            mkdir "wooloo-history.$(cat ended).aaaaaa" "wooloo-history.$(cat ended).recent" wooloo-history.\(getpid()).bbbbbb wooloo-history.other
+            touch -t 202001010000 "wooloo-history.$(cat ended).aaaaaa" wooloo-history.\(getpid()).bbbbbb wooloo-history.other
+            """, in: ".")
+        let process = try start([], slow: "nothing", seconds: 10)
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        let left = try folders()
+        XCTAssertEqual(left.filter { !$0.hasSuffix(".recent") }, ["wooloo-history.\(getpid()).bbbbbb", "wooloo-history.other"])
+        XCTAssertEqual(left.count, 3)
+    }
+
+    private func head(of branch: String) throws -> String {
+        try sandbox.sh("git rev-parse \(branch)", in: "repo").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// One slow commit is found in a few questions, and the others get their answers.
+    func testOneSlowCommitIsAskedForAlone() throws {
+        try git("git switch -q -c topic")
+        try edit(3, "three", "One")
+        try squash("topic", "Topic (#8)")
+        try git("for i in $(seq 1 60); do echo $i > n.txt; git add n.txt; git commit -qm \"Number $i\"; done")
+        let graph = HistoryGraph(try XCTUnwrap(WorkspaceFiles.history(at: sandbox.location("repo"))))
+        let search = HistoryMerged(graph)
+        for index in [0, 20, 49] {
+            let slow = graph.reading.main[index].id
+            var patches = HistoryPatches()
+            var late = 0, count = 0
+            while let question = search.question(patches), count < 60 {
+                count += 1
+                if question.commits.contains(where: { $0.id == slow }) {
+                    late += 1
+                    var answer = HistoryPatches()
+                    answer.isLate = true
+                    patches.take(answer, to: question)
+                } else {
+                    patches.take(try WorkspaceFiles.historyPatches(question, at: sandbox.location("repo")), to: question)
+                }
+            }
+            XCTAssertLessThan(late, 6, "\(index)")
+            XCTAssertLessThan(count, 25, "\(index)")
+            XCTAssertEqual(patches.commits[slow], .unread)
+            XCTAssertEqual(search.marks(patches).values.map(\.number), [8])
+        }
+    }
+
+    /// What is slow for a branch is not asked for again when the base moves on.
+    func testASlowBranchIsGivenUp() throws {
+        try git("git switch -q -c topic")
+        try edit(3, "three", "One")
+        try squash("topic", "Topic (#8)")
+        func read() throws -> HistoryMerged {
+            HistoryMerged(HistoryGraph(try XCTUnwrap(WorkspaceFiles.history(at: sandbox.location("repo")))))
+        }
+        for kind in [\HistoryMerged.Question.branches.count, \.pairs.count, \.landings.count] {
+            let search = try read()
+            var patches = HistoryPatches()
+            var late = 0
+            func ask(_ search: HistoryMerged) throws {
+                for _ in 0..<40 {
+                    guard let question = search.question(patches) else { return }
+                    let isSlow = question[keyPath: kind] > 0
+                    if isSlow { late += 1 }
+                    // Nor without any answer.
+                    patches.take(isSlow ? nil : try WorkspaceFiles.historyPatches(question, at: sandbox.location("repo")), to: question)
+                }
+                XCTFail("It asks for ever")
+            }
+            try ask(search)
+            XCTAssertTrue(1...4 ~= late, "\(late)")
+            XCTAssertEqual(search.marks(patches), [:])
+            late = 0
+            try edit(29, "main", "Main went on")
+            try ask(try read())
+            XCTAssertEqual(late, 0)
+            patches.forgetUnread()
+            XCTAssertNotNil(try read().question(patches))
+            try git("git reset -q --hard HEAD~1")
+        }
     }
 
     /// A patch that was in the base before the branch started is not this branch's merge.
