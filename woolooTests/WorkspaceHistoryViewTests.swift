@@ -177,7 +177,7 @@ final class WorkspaceHistoryViewTests: XCTestCase {
         XCTAssertGreaterThan(top + 300, CGFloat(index + 1) * rowHeight)
     }
 
-    /// TEMPORARY: prints the pictures in the test log, to be looked at without a Mac.
+    /// TEMPORARY: keeps the pictures in the result bundle, to be looked at without a Mac.
     func testPrintPictures() throws {
         let saved = WorkspaceCommit.now
         WorkspaceCommit.now = { HistoryFixture.now }
@@ -199,13 +199,15 @@ final class WorkspaceHistoryViewTests: XCTestCase {
                     settle(1.5)
                     let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
                     host.cacheDisplay(in: host.bounds, to: bitmap)
-                    let text = Array(try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).base64EncodedString())
-                    for start in stride(from: 0, to: text.count, by: 900) {
-                        print("PICTURE \(state)-\(width)-\(id) \(start) \(String(text[start..<min(start + 900, text.count)]))")
-                    }
+                    let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+                                                   uniformTypeIdentifier: "public.png")
+                    attachment.name = "\(state)-\(width)-\(id)"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
                     window.close()
                 }
             }
         }
+        XCTFail("TEMPORARY: a failure uploads the result bundle with the pictures")
     }
 }
