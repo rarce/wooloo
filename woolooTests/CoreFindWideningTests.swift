@@ -134,12 +134,12 @@ final class CoreFindWideningTests: XCTestCase {
 
     /// A pane whose picture is in and that is owed its history, last of the tab's by default.
     private func pane(_ id: String, picture: Bool = true, alternate: Bool = false, loading: Bool = false, received: Bool = false, owed: Bool = true,
-                      held: Int = 0,
+                      held: Int = 0, toSend: Bool = false,
                       _ change: (inout CoreHistoryDebt) -> Void = { _ in }) -> Pane {
         var debt = CoreHistoryDebt()
         change(&debt)
         return Pane(id: id, hasPicture: picture, isOnAlternateScreen: alternate, isLoading: loading, isReceived: received, held: held,
-                    debt: owed ? debt : nil)
+                    hasInputToSend: toSend, debt: owed ? debt : nil)
     }
 
     private func next(_ panes: [Pane], lastKey: TimeInterval = 0, received: Int = 0, slow: Bool = false, now: TimeInterval = 100) -> [String] {
@@ -162,6 +162,9 @@ final class CoreFindWideningTests: XCTestCase {
         // A key, whatever pane it went to.
         XCTAssertEqual(next([pane("a")], lastKey: 99.51), [])
         XCTAssertEqual(next([pane("a")], lastKey: 99.5), ["a:2000"])
+        // What was typed long ago and is not sent yet, in whatever pane: its echo is still to come.
+        XCTAssertEqual(next([pane("a", toSend: true)]), [])
+        XCTAssertEqual(next([pane("a"), pane("b", owed: false, toSend: true)]), [])
         // Output: an agent that redraws its status line does not hold it up, a build does.
         XCTAssertEqual(next([pane("a")], received: 64 * 1024 - 1), ["a:2000"])
         XCTAssertEqual(next([pane("a")], received: 64 * 1024), [])
@@ -180,6 +183,7 @@ final class CoreFindWideningTests: XCTestCase {
         let asked = pane("b") { $0.ask(deep: false) }
         XCTAssertEqual(next([pane("a", loading: true), asked, pane("c", picture: false)], lastKey: 100, received: 1 << 20), ["b:2000"])
         XCTAssertEqual(next([pane("a"), asked]), ["b:2000"], "and goes first")
+        XCTAssertEqual(next([pane("a", toSend: true) { $0.ask(deep: false) }]), ["a:2000"])
         XCTAssertEqual(next([pane("a", picture: false) { $0.ask(deep: false) }]), [])
         XCTAssertEqual(next([pane("a", alternate: true) { $0.ask(deep: true) }]), [])
         XCTAssertEqual(next([pane("a", loading: true) { $0.ask(deep: false) }]), [], "It is on its way")
