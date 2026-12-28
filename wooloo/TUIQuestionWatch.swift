@@ -68,7 +68,8 @@ final class TUIQuestionWatch: @unchecked Sendable {
             let look = last[agent.paneID].flatMap { $0.seq == agent.stateChangeSeq ? $0 : nil }
             if let look, look.next.map({ $0 > now() }) ?? true { kept[agent.paneID] = look } else { due.append((agent, look)) }
         }
-        // The one that has waited longest first, so a slow pane cannot keep the others from their turn.
+        // First the panes with no read yet since their agent stopped, then the one that has waited longest. A pane that did not
+        // get its read this time keeps its place, so on a slow line, where a round has time for one, each gets its turn.
         due = due.enumerated().sorted {
             let (left, right) = ($0.element.last?.next ?? .distantPast, $1.element.last?.next ?? .distantPast)
             return left == right ? $0.offset < $1.offset : left < right
@@ -76,10 +77,10 @@ final class TUIQuestionWatch: @unchecked Sendable {
         var stopped = false
         for (agent, last) in due {
             // What a screen that was not read says is unknown: an open question stays.
-            var unread = last ?? Look(seq: agent.stateChangeSeq)
+            var unread = last ?? Look(seq: agent.stateChangeSeq, next: .distantPast)
             let left = deadline.timeIntervalSince(now())
             guard !stopped, left > 0 else {
-                unread.next = now().addingTimeInterval(stopped ? Self.retryInterval : 0)
+                if stopped { unread.next = now().addingTimeInterval(Self.retryInterval) }
                 kept[agent.paneID] = unread
                 continue
             }
@@ -91,10 +92,8 @@ final class TUIQuestionWatch: @unchecked Sendable {
                     kept[agent.paneID] = unread
                 }
             } catch {
-                if left < Self.budget / 2, now() >= deadline {
-                    // It had little time: it goes first in the next round, with all of it.
-                    unread.next = now()
-                } else {
+                // One cut short because little time was left is no failure. A timeout can end a hair before its time.
+                if left >= Self.budget / 2 || deadline.timeIntervalSince(now()) >= 0.05 {
                     // The server is left alone for a while, and then this pane comes after the others.
                     stopped = true
                     unread.next = now().addingTimeInterval(Self.retryInterval + 0.01)

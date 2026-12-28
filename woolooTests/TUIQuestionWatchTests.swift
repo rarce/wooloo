@@ -45,6 +45,10 @@ final class TUIQuestionWatchTests: XCTestCase {
         watch.look(at: snapshot, until: clock.addingTimeInterval(TUIQuestionWatch.budget)) { pane, timeout in
             reads.append(pane)
             if hanging.contains(pane) {
+                clock.addTimeInterval(timeout - 0.001)
+                throw Unreadable()
+            }
+            guard cost <= timeout else {
                 clock.addTimeInterval(timeout)
                 throw Unreadable()
             }
@@ -161,7 +165,7 @@ final class TUIQuestionWatchTests: XCTestCase {
 
     /// Many agents behind a slow connection do not hold the snapshot: the rest are read right after it.
     func testReadsPastTheBudgetWaitForTheNextLook() throws {
-        cost = 0.8
+        cost = 0.7
         let panes = (1...5).map { "w1:p\($0)" }
         for pane in panes { screens[pane] = form("Red or blue?") }
         let all = try snapshot(panes.enumerated().map { ($0.element, "done", $0.offset + 1) })
@@ -222,7 +226,7 @@ final class TUIQuestionWatchTests: XCTestCase {
         let both = try snapshot([("w1:p1", "done", 3), ("w1:p2", "done", 4)])
         let start = clock
         XCTAssertEqual(resolve(both).agents.map(\.agentStatus), ["done", "done"])
-        XCTAssertEqual(clock.timeIntervalSince(start), TUIQuestionWatch.budget, accuracy: 0.001)
+        XCTAssertEqual(clock.timeIntervalSince(start), TUIQuestionWatch.budget, accuracy: 0.01)
         XCTAssertEqual(reads, ["w1:p1"])
         clock.addTimeInterval(TUIQuestionWatch.retryInterval + 1)
         XCTAssertEqual(resolve(both).agents.map(\.agentStatus), ["done", "blocked"])
@@ -237,10 +241,43 @@ final class TUIQuestionWatchTests: XCTestCase {
         let both = try snapshot([("w1:p1", "done", 3), ("w1:p2", "done", 4)])
         let start = clock
         _ = resolve(both)
-        XCTAssertEqual(clock.timeIntervalSince(start), TUIQuestionWatch.budget, accuracy: 0.001)
+        XCTAssertEqual(clock.timeIntervalSince(start), TUIQuestionWatch.budget, accuracy: 0.01)
         hanging = []
         screens["w1:p2"] = form("Red or blue?")
         XCTAssertEqual(status(resolve(both), "w1:p2"), "blocked")
         XCTAssertEqual(reads, ["w1:p1", "w1:p2", "w1:p2"])
+    }
+
+    /// The stream's rounds without any event: each starts when the next look is due.
+    private func rounds(_ count: Int, _ snapshot: HerdrSnapshot) -> HerdrSnapshot {
+        for _ in 0..<count {
+            clock = max(clock, watch.nextLook ?? clock)
+            _ = look(snapshot)
+        }
+        return watch.apply(to: snapshot)
+    }
+
+    /// A line so slow that a round has time for one read: the looks at the forms already open do not keep a new one from being
+    /// found, and those still end.
+    func testOpenFormsDoNotHideANewOneOnASlowLine() throws {
+        cost = 0.8
+        for pane in ["w1:p1", "w1:p2", "w1:p3", "w1:p4"] { screens[pane] = form("Red or blue?") }
+        let two = [("w1:p1", "done", 3), ("w1:p2", "done", 4)]
+        XCTAssertEqual(rounds(3, try snapshot(two)).agents.map(\.agentStatus), ["blocked", "blocked"])
+        let four = try snapshot(two + [("w1:p3", "done", 5), ("w1:p4", "done", 6)])
+        XCTAssertEqual(rounds(2, four).agents.map(\.agentStatus), ["blocked", "blocked", "blocked", "blocked"])
+        screens["w1:p1"] = prompt
+        screens["w1:p2"] = prompt
+        XCTAssertEqual(rounds(12, four).agents.map(\.agentStatus), ["done", "done", "blocked", "blocked"])
+    }
+
+    /// Panes that never answer had their turn: an open form is still looked at between them, and ends.
+    func testPanesThatNeverAnswerDoNotKeepAFormOpen() throws {
+        screens["w1:p3"] = form("Red or blue?")
+        XCTAssertEqual(status(resolve(try snapshot([("w1:p3", "done", 5)])), "w1:p3"), "blocked")
+        hanging = ["w1:p1", "w1:p2"]
+        screens["w1:p3"] = prompt
+        let all = try snapshot([("w1:p1", "done", 3), ("w1:p2", "done", 4), ("w1:p3", "done", 5)])
+        XCTAssertEqual(status(rounds(12, all), "w1:p3"), "done")
     }
 }
