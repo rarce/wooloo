@@ -1,0 +1,168 @@
+import Foundation
+
+/// The graph of Explorer > History for one Space at a time. It owns its reads, not the view's tasks: a refresh every few
+/// seconds must not cancel a read over a slow line before it ends.
+@MainActor
+final class WorkspaceHistoryModel: ObservableObject {
+    struct Request: Equatable, Sendable {
+        /// Of the graph on screen, when an equal repository would give the same one.
+        var signature: String?
+        var limit: Int
+    }
+
+    /// What a read brings: nil for the graph when nothing changed.
+    struct Answer: Sendable {
+        var graph: HistoryGraph?
+    }
+
+    @Published private(set) var graph: HistoryGraph?
+    @Published private(set) var rows: [HistoryRow] = []
+    /// Why the last read failed; the graph of the one before stays.
+    @Published private(set) var error: String?
+    @Published private(set) var isLoadingMore = false
+    @Published var selection: HistoryRowID?
+    private(set) var folds = HistoryFolds()
+
+    /// Replaced by tests, which answer when they want to.
+    private let read: @Sendable (WorkspaceFileLocation, Request) async -> Result<Answer, Error>
+    private var location: WorkspaceFileLocation?
+    private var limit = HistoryGraph.page
+    /// Counts the refreshes asked for; a read that ends after another one was asked is followed by one more.
+    private var requested = 0
+    private var worker: Task<Void, Never>?
+
+    init(read: @escaping @Sendable (WorkspaceFileLocation, Request) async -> Result<Answer, Error> = WorkspaceHistoryModel.read) {
+        self.read = read
+    }
+
+    /// Reads `location`, keeping what is on screen when it is the same Space. The refreshes that come while a read runs
+    /// share the next one.
+    @discardableResult
+    func refresh(at location: WorkspaceFileLocation?) -> Task<Void, Never>? {
+        if location?.identity != self.location?.identity { reset() }
+        self.location = location
+        guard let location else { return nil }
+        requested += 1
+        if let worker { return worker }
+        let task = Task { [weak self] in
+            while let self, !Task.isCancelled {
+                let served = self.requested
+                await self.load(location)
+                // Another Space's worker may have taken its place meanwhile.
+                guard !Task.isCancelled else { return }
+                if served == self.requested { self.worker = nil; return }
+            }
+        }
+        worker = task
+        return task
+    }
+
+    /// Reads one more page of the base.
+    @discardableResult
+    func showMore() -> Task<Void, Never>? {
+        guard let location, let graph, graph.hasMore, !isLoadingMore else { return nil }
+        limit = graph.reading.mainLimit + HistoryGraph.page
+        isLoadingMore = true
+        return refresh(at: location)
+    }
+
+    private func reset() {
+        worker?.cancel()
+        worker = nil
+        graph = nil
+        rows = []
+        error = nil
+        isLoadingMore = false
+        selection = nil
+        folds = HistoryFolds()
+        limit = HistoryGraph.page
+    }
+
+    private func load(_ location: WorkspaceFileLocation) async {
+        let start = TerminalPipelineMetrics.now()
+        let shown = graph?.reading
+        let request = Request(signature: shown?.mainLimit == limit ? shown?.signature : nil, limit: limit)
+        let result = await read(location, request)
+        guard !Task.isCancelled else { return }
+        switch result {
+        case .success(let answer):
+            if error != nil { error = nil }
+            if let graph = answer.graph {
+                self.graph = graph
+                rebuild()
+            }
+        case .failure(let failure):
+            // The page that failed is not asked for again by itself.
+            limit = shown?.mainLimit ?? limit
+            error = failure.localizedDescription
+        }
+        if isLoadingMore { isLoadingMore = false }
+        TerminalPipelineMetrics.spanShown("history", start: start, detail: location.isLocal ? "local" : "ssh")
+    }
+
+    private func rebuild() {
+        rows = graph?.rows(folds: folds) ?? []
+        if let selection, !rows.contains(where: { $0.id == selection }) { self.selection = nil }
+    }
+
+    // MARK: Folds and keyboard
+
+    func toggle(_ row: HistoryRow) {
+        guard let isFolded = row.isFolded else { return }
+        setFolded(row, !isFolded)
+    }
+
+    func setFolded(_ row: HistoryRow, _ isFolded: Bool) {
+        guard row.isFolded != nil, row.isFolded != isFolded else { return }
+        folds.set(row, folded: isFolded)
+        rebuild()
+    }
+
+    /// Up and down.
+    func move(by offset: Int) {
+        selection = HistoryNavigation.row(from: selection, by: offset, in: rows) ?? selection
+    }
+
+    /// Left folds what the selected row belongs to, or goes to its header; right opens it.
+    func fold(_ isFolded: Bool) {
+        switch HistoryNavigation.fold(isFolded, at: selection, in: rows) {
+        case .fold(let row): setFolded(row, isFolded)
+        case .select(let id): selection = id
+        case nil: break
+        }
+    }
+
+    var selectedRow: HistoryRow? { selection.flatMap { id in rows.first { $0.id == id } } }
+
+    // MARK: The read
+
+    nonisolated static func read(_ location: WorkspaceFileLocation, _ request: Request) async -> Result<Answer, Error> {
+        await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
+            Result {
+                let crew = HistoryCrew.read(at: location)
+                let reading = try WorkspaceFiles.history(since: request.signature, crewBase: crew.base, limit: request.limit, at: location)
+                return Answer(graph: reading.map(HistoryGraph.init))
+            }
+        }
+    }
+}
+
+/// What the Space's crew says about its worktrees. Only on this Mac, where its manifest is.
+struct HistoryCrew: Equatable, Sendable {
+    /// The branch the roles' worktrees start from, which goes before the repository's own base, as in Review.
+    var base: String?
+    /// The worktree of each role, by canonical path.
+    var roles: [String: String] = [:]
+
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func read(at location: WorkspaceFileLocation) -> HistoryCrew {
+        guard location.isLocal, case .success(let manifest)? = try? CrewManifest.readBlocking(root: location.root),
+              let worktrees = manifest.worktrees, !manifest.roles.isEmpty else { return HistoryCrew() }
+        var crew = HistoryCrew(base: "\(worktrees.remote)/\(worktrees.branch)")
+        for role in manifest.roles {
+            guard let path = manifest.worktreePath(role.name) else { continue }
+            crew.roles[ReviewWorktrees.normalized(WorkspaceFileWatcher.canonicalPath(path))] = role.name
+        }
+        return crew
+    }
+}
