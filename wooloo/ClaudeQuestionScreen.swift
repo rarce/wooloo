@@ -12,9 +12,13 @@ struct AgentQuestion: Hashable, Sendable {
     func isKnownToDiffer(from other: AgentQuestion?) -> Bool {
         guard let other else { return false }
         if let kind, let theirs = other.kind, kind != theirs { return true }
-        if let text, let theirs = other.text, text != theirs { return true }
+        if let text, let theirs = other.text, Self.unspaced(text) != Self.unspaced(theirs) { return true }
         return false
     }
+
+    /// The words without their spaces: a screen breaks a long path, or Japanese, inside a word, so where its lines join says
+    /// nothing about the question.
+    private static func unspaced(_ text: String) -> String { text.filter { !$0.isWhitespace } }
 
     /// This question, with what only an earlier report of it said.
     func filled(from earlier: AgentQuestion?) -> AgentQuestion {

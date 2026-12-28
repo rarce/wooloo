@@ -13,7 +13,8 @@ final class ClaudeQuestionScreenTests: XCTestCase {
 
     func testEveryFormOfTheQuestionIsRecognised() throws {
         for name in ["multiple", "named-single", "named-multiple", "two-questions", "named-two", "named-two-second", "named-review",
-                     "narrow-wrapped-keys", "named-short-no-header", "named-long", "short-scrolled", "typing-an-answer", "plan-mode"] {
+                     "narrow-wrapped-keys", "named-short-no-header", "named-long", "short-scrolled", "typing-an-answer", "plan-mode",
+                     "japanese-wide", "japanese-medium", "japanese-narrow"] {
             XCTAssertEqual(try question(name)?.kind, "question", name)
         }
     }
@@ -40,6 +41,17 @@ final class ClaudeQuestionScreenTests: XCTestCase {
         for name in ["two-questions", "named-two", "named-two-second", "named-review", "named-short-no-header"] {
             XCTAssertNil(try question(name)?.text, name)
         }
+    }
+
+    /// Claude breaks Japanese and long paths inside a word: one question at three widths is still one question.
+    func testAResizeMakesNoOtherQuestion() throws {
+        let widths = try ["japanese-wide", "japanese-medium", "japanese-narrow"].map { try XCTUnwrap(question($0)) }
+        for (one, other) in zip(widths, widths.dropFirst() + widths.prefix(1)) {
+            XCTAssertNotNil(one.text)
+            XCTAssertNotEqual(one.text, other.text, "the lines join in another place")
+            XCTAssertFalse(one.isKnownToDiffer(from: other))
+        }
+        XCTAssertTrue(widths[0].isKnownToDiffer(from: AgentQuestion(kind: "question", text: "DB どのデータベースを使いますか？")))
     }
 
     /// The form typed or pasted into the prompt, with the status line hidden: the prompt's own mark is what gives it away.
