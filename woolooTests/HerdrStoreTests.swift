@@ -1904,6 +1904,67 @@ final class HerdrStoreTests: XCTestCase {
                      "A pane actually visible in the key window remains watched")
     }
 
+    private final class SometimesKeyWindow: NSWindow {
+        var isKey = false
+        override var isKeyWindow: Bool { isKey }
+    }
+
+    /// A question that came while Settings had the keyboard is seen once the person comes back to the window, so the next one
+    /// alerts (#497). A mark whose pane is not in view, or in an app that is not active, stays.
+    func testComingBackToTheWindowSeesTheQuestionInView() async throws {
+        state.update { $0.panes.removeAll { $0["pane_id"] as? String == "w1:p2" } }
+        let config = try TemporaryHerdrConfig("[ui.toast]\ndelivery = \"off\"\n")
+        defer { config.restore() }
+        let endpoint = try FakeSurfaceEndpoint(path: store.clientSocketPath,
+            afterHello: [SurfaceModel(width: 80, height: 24).surfaceFrame()])
+        defer { endpoint.stop() }
+        let notifier = HerdrNotifier()
+        var isActive = true, showsTerminal = true
+        notifier.isAppActive = { isActive }
+        // The pool feeds its own notifier, so only this test's snapshots reach this one.
+        let destinations = HerdrDestinations(store: store, notifier: notifier, pool: HerdrMetadataPool(notifier: HerdrNotifier()))
+        destinations.isTerminalVisible = { showsTerminal }
+        let window = SometimesKeyWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+        destinations.nativeWindow = window
+        destinations.start()
+        defer { destinations.stop(); notifier.reset() }
+        await waitUntil("initial surface ready") { store.inputReady && store.surface?.focusedPaneID == "w1:p1" }
+
+        func process(_ status: String, _ question: String? = nil) throws {
+            let result = try XCTUnwrap(state.lock.withLock { state.snapshot()["result"] as? [String: Any] })
+            var object = try XCTUnwrap(result["snapshot"] as? [String: Any])
+            object["agents"] = [["pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "claude", "agent_status": status]]
+            let snapshot = try JSONDecoder().decode(HerdrSnapshot.self, from: JSONSerialization.data(withJSONObject: object))
+            notifier.process(question.map { snapshot.asking(["w1:p1": AgentQuestion(kind: "question", text: $0)]) } ?? snapshot,
+                             selectedPaneID: nil, contextID: store.contextID)
+        }
+        func attention() -> HerdrAlertKind? { notifier.attention(for: "w1:p1", contextID: store.contextID) }
+        func staysMarked(_ why: String) async throws {
+            destinations.becameFrontmost()
+            try await Task.sleep(nanoseconds: 200_000_000)
+            XCTAssertEqual(attention(), .request, why)
+        }
+
+        try process("working")
+        try process("done", "A?")
+        XCTAssertEqual(attention(), .request)
+        try await staysMarked("another window has the keyboard")
+        window.isKey = true
+        isActive = false
+        try await staysMarked("the app is not active")
+        isActive = true
+        destinations.becameFrontmost()
+        await waitUntil("seen") { attention() == nil }
+
+        // Answered, and the person leaves: the next question comes with no other state between.
+        window.isKey = false
+        try process("done", "B?")
+        XCTAssertEqual(attention(), .request, "the second question alerts")
+        window.isKey = true
+        showsTerminal = false
+        try await staysMarked("a document is in front of the terminal")
+    }
+
     func testPassiveDestinationSubscribesWithoutTerminalOrPanePolling() async throws {
         state.update { $0.panes.removeAll { $0["pane_id"] as? String == "w1:p2" } }
         let endpoint = try FakeSurfaceEndpoint(path: store.clientSocketPath,
