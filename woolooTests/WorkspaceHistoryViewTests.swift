@@ -176,38 +176,4 @@ final class WorkspaceHistoryViewTests: XCTestCase {
         XCTAssertLessThanOrEqual(top, CGFloat(index) * rowHeight + 4 + rowHeight / 2)
         XCTAssertGreaterThan(top + 300, CGFloat(index + 1) * rowHeight)
     }
-
-    /// TEMPORARY: keeps the pictures in the result bundle, to be looked at without a Mac.
-    func testPrintPictures() throws {
-        let saved = WorkspaceCommit.now
-        WorkspaceCommit.now = { HistoryFixture.now }
-        defer { WorkspaceCommit.now = saved }
-        for (state, reading) in HistoryFixture.pictures {
-            for width in [200, 244] {
-                for id in [WoolooTheme.fallbackID, "catppuccin-latte"] {
-                    let theme = try XCTUnwrap(WoolooTheme.named(id))
-                    let model = HistoryFixture.model(reading).model
-                    let size = NSSize(width: width, height: 640)
-                    let host = NSHostingView(rootView: HistoryFixture.panel(model).environment(\.woolooTheme, theme)
-                        .environment(\.woolooTypography, WoolooTypography()).preferredColorScheme(theme.colorScheme)
-                        .frame(width: size.width, height: size.height))
-                    host.frame = NSRect(origin: .zero, size: size)
-                    let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
-                    window.isReleasedWhenClosed = false
-                    window.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
-                    window.contentView = host
-                    settle(1.5)
-                    let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
-                    host.cacheDisplay(in: host.bounds, to: bitmap)
-                    let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
-                                                   uniformTypeIdentifier: "public.png")
-                    attachment.name = "\(state)-\(width)-\(id)"
-                    attachment.lifetime = .keepAlways
-                    add(attachment)
-                    window.close()
-                }
-            }
-        }
-        XCTFail("TEMPORARY: a failure uploads the result bundle with the pictures")
-    }
 }
