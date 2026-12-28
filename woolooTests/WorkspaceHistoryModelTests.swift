@@ -214,7 +214,7 @@ final class WorkspaceHistoryModelTests: XCTestCase {
     }
 
     /// `m1` is the squash of `topic`, which left from `m2`; `extra` commits came after it.
-    /// `read` is how much of the base was read, `tip` a commit after `t2`, and `lower` a branch at `t1`.
+    /// `read` is how much of the base was read, `tip` one of `t1`, `t2` and `t3`, and `lower` a branch at `t1`.
     private func squashed(extra: Int = 0, read: Int = 200, tip: String = "t2", squash: String = "m1", lower: Bool = false) -> HistoryGraph {
         func commit(_ id: String, _ parent: String?, _ date: Int) -> HistoryCommit {
             HistoryCommit(id: id, shortHash: id, parents: parent.map { [$0] } ?? [], subject: id, author: "Ada", date: Date(timeIntervalSince1970: Double(date)))
@@ -226,7 +226,8 @@ final class WorkspaceHistoryModelTests: XCTestCase {
         reading.main = (0..<extra).map { commit("n\(extra - $0)", $0 == extra - 1 ? squash : "n\(extra - $0 - 1)", 2_000 - $0) }
             + [commit(squash, "m2", 1_000), commit("m2", nil, 900)]
         reading.main = Array(reading.main.prefix(read))
-        reading.work = (tip == "t2" ? [] : [commit(tip, "t2", 1_100)]) + [commit("t2", "t1", 960), commit("t1", "m2", 950)]
+        reading.work = (tip == "t3" ? [commit("t3", "t2", 1_100)] : []) + (tip == "t1" ? [] : [commit("t2", "t1", 960)])
+            + [commit("t1", "m2", 950)]
         reading.branches = [HistoryBranch(name: Data("topic".utf8), head: tip, hasUpstream: false)]
             + (lower ? [HistoryBranch(name: Data("lower".utf8), head: "t1", hasUpstream: false)] : [])
         reading.branchCount = reading.branches.count
@@ -266,12 +267,14 @@ final class WorkspaceHistoryModelTests: XCTestCase {
         XCTAssertEqual(patches.questions.count, 2)
     }
 
-    func testAMarkGoesWhenTheBranchMovesOn() async {
-        let patches = Patches()
-        let model = await landedModel(patches)
-        await show(squashed(tip: "t3"), in: model)
-        XCTAssertEqual(model.landed, [:])
-        XCTAssertEqual(isFolded(model), false)
+    func testAMarkGoesWhenTheBranchMoves() async {
+        for tip in ["t3", "t1"] {
+            let patches = Patches()
+            let model = await landedModel(patches)
+            await show(squashed(tip: tip), in: model)
+            XCTAssertEqual(model.landed, [:], tip)
+            XCTAssertEqual(isFolded(model), false, tip)
+        }
     }
 
     /// The base was rewritten.

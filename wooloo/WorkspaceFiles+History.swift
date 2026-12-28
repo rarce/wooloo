@@ -239,9 +239,8 @@ extension WorkspaceFiles {
         while IFS= read -r key; do configure "$key" false; done < "$scratch/drivers"
         configure merge.default text
         configure merge.renormalize false
-        configure merge.renames true
-        configure merge.renameLimit 7000
-        configure merge.directoryRenames conflict
+        # A candidate has the branch's paths, so a rename on the base has nothing to tell.
+        configure merge.renames false
         export GIT_CONFIG_COUNT="$count"
 
         # Without context: a line changed beside the branch's must not hide its squash, and the proof comes later.
