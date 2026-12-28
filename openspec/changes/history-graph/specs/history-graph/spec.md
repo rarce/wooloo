@@ -39,12 +39,24 @@ state SHALL NOT need a read of the repository. A click SHALL open Review Changes
 ### Requirement: Merged only with proof
 
 A branch SHALL say "Merged" only when merging it gives the files of one commit that landed on the base after the branch
-left, and that commit's change is still in the newest base. History SHALL NOT say that a branch is not merged. What can't be
-read or decided SHALL give no mark.
+left, and making that commit's change again on the newest base gives the newest base's files without a conflict. History
+SHALL NOT say that a branch is not merged. What can't be read or decided SHALL give no mark.
 
 #### Scenario: A squash merge
 - **WHEN** a pull request was squashed as "Title (#588)"
 - **THEN** its branch says "Merged #588" and is folded.
+
+#### Scenario: Later work on the same lines
+- **WHEN** a commit of the base changes the lines that the squash changed, or the ones beside them
+- **THEN** the branch has no mark, whether or not the squash was undone.
+
+#### Scenario: A revert in a file that moved
+- **WHEN** the squash is reverted after its file was moved or copied
+- **THEN** the branch has no mark.
+
+#### Scenario: Git is slow
+- **WHEN** Git takes longer than the search may, or the search is stopped
+- **THEN** Git ends and no temporary folder stays, and what is slow by itself is not asked for again and again.
 
 #### Scenario: More commits, or a revert
 - **WHEN** the branch gets another commit, or the squash is reverted on the base, in part, with other work or after the lines

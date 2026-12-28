@@ -40,15 +40,18 @@ session panes, crew manifest  ──▶ HistoryAgents ──▶ names and states
 **Merged needs two proofs.** This repository squashes, so ancestry can't tell. `git patch-id` finds candidates among the 200 newest commits of the base that landed since the branch left. Then:
 
 1. *It is the squash:* merging the branch where the commit landed gives that commit's files, to the byte (`git merge-tree`). Comparing patches is not enough: the same line added to another of several equal blocks has the same patch.
-2. *It is still there:* making the commit's change once more on the newest base changes nothing. Where later work touched the same lines Git can't say, and the lines decide: none that the commit took out may be back, and in a file where it only added, some must be left. A revert, whole or in part, alone or with other work, fails this. Comparing with the patch of a revert does not find them all, because the lines around it may have changed.
+2. *It is still there:* making the commit's change once more on the newest base merges without a conflict and gives the newest base's files, modes included. A conflict is a no. It means that later work touched those lines or the ones beside them, and the lines don't tell whether the change is still there: a rule that compared them was wrong for a revert in a moved file and for a function taken out while its call stayed. The merge is made twice, following renames and not, and both have to agree. Following them, a copy of the file that has the change can pass for a file that was reverted and moved; not following them, a file that was deleted, restored and moved looks deleted.
 
 The first is asked once for each pair, the second again with each new commit on the base; the mark stays meanwhile. What can't be read counts as unknown, and there is no "not merged": without both proofs there is just no mark. `merge-tree` writes objects, so they go to a temporary folder that ends with the script, and the merge drivers of the person's configuration don't run.
+
+**The search can be stopped.** Git runs in the background of its script, since a shell runs a trap only when the command it waits for ends. A signal kills Git and removes the folder. The script also stops itself after 8 s, because nothing else would over SSH, and says that it is late. Then the next question is for fewer things, down to one; one that is late alone is given up until another Space is shown.
 
 ## Limits
 
 - 200 commits of the base at first and with each Show Older Commits; 100 of each branch.
-- "↓" counts a merge on the base as one, and there is none for a branch that left from inside such a merge.
+- "↓" counts a merge on the base as one, and there is none for a branch that left from inside such a merge, nor for one that merged another branch, which may have had newer commits of the base.
 - Clones apart are not seen, only the worktrees of one repository.
-- A branch that was squashed with changes made during the merge, or that got commits afterwards, has no mark. One can also lose it when later work takes out part of what it brought.
+- A branch that was squashed with changes made during the merge, or that got commits afterwards, has no mark.
+- A branch loses its mark once later work touches the same lines or the next ones. In this repository all of the last 100 pull requests had it when they were merged, and with the `main` of 2026-12-28 21 still do: 5 of the last 10, 11 of the last 30.
 - "Merged" needs Git 2.40 on the Space's host, and History, like the rest of wooloo's worktrees, Git 2.36.
 - herdr-core panes that run on another host name no branch.
