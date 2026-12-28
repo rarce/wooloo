@@ -464,8 +464,8 @@ final class HistoryGraphTests: XCTestCase {
         repo.add("o1", on: "m5")
         repo.add("a2 a1", on: "m1", merging: ["a2": "o1"])
         repo.add("b2 b1", on: "m1", merging: ["b2": "m4"])
-        repo.add("s2 s1", on: "a2", merging: ["s2": "o1"])
-        repo.branches = [("a", "a2"), ("b", "b2"), ("s", "s2")]
+        repo.add("s3 s2 s1", on: "a2", merging: ["s3": "m4", "s2": "o1"])
+        repo.branches = [("a", "a2"), ("b", "b2"), ("s", "s3")]
         let graph = HistoryGraph(repo.reading())
         XCTAssertEqual(graph.groups.map(\.name).sorted(), ["a", "b", "s"])
         XCTAssertEqual(graph.groups.filter { $0.behind != nil }.map(\.name), ["b"])
