@@ -46,8 +46,8 @@ final class WorkspaceHistoryModel: ObservableObject {
     /// Reads the patches, apart from the graph's reads, which don't wait for it.
     private(set) var merging: Task<Void, Never>?
 
-    init(read: @escaping @Sendable (WorkspaceFileLocation, Request) async -> Result<Answer, Error> = WorkspaceHistoryModel.read,
-         readPatches: @escaping @Sendable (WorkspaceFileLocation, HistoryMerged.Question) async -> HistoryPatches? = WorkspaceHistoryModel.readPatches) {
+    init(read: @escaping @Sendable (WorkspaceFileLocation, Request) async -> Result<Answer, Error> = { await WorkspaceHistoryModel.read($0, $1) },
+         readPatches: @escaping @Sendable (WorkspaceFileLocation, HistoryMerged.Question) async -> HistoryPatches? = { await WorkspaceHistoryModel.readPatches($0, $1) }) {
         self.read = read
         self.readPatches = readPatches
     }
@@ -187,9 +187,10 @@ final class WorkspaceHistoryModel: ObservableObject {
         guard location.isLocal else {
             return Dictionary(uniqueKeysWithValues: folders.map { ($0, ReviewWorktrees.normalized($0)) })
         }
-        return (try? await WorkspaceFiles.blocking(at: location) {
+        let found: [String: String]? = await WorkspaceFiles.blocking(at: location) {
             Dictionary(uniqueKeysWithValues: folders.map { ($0, ReviewWorktrees.normalized(WorkspaceFileWatcher.canonicalPath($0))) })
-        }) ?? [:]
+        }
+        return found ?? [:]
     }
 
     // MARK: Folds and keyboard

@@ -5,7 +5,8 @@ import XCTest
 @MainActor
 final class WorkspaceHistoryModelTests: XCTestCase {
     /// Reads that wait until the test answers them, in order.
-    private actor Reads {
+    @MainActor
+    private final class Reads {
         private(set) var requests: [(location: String, request: WorkspaceHistoryModel.Request)] = []
         private var waiting: [CheckedContinuation<Result<WorkspaceHistoryModel.Answer, Error>, Never>] = []
 
@@ -46,7 +47,7 @@ final class WorkspaceHistoryModelTests: XCTestCase {
     }
 
     private func waitForReads(_ count: Int) async {
-        for _ in 0..<10_000 { if await reads.requests.count >= count { return }; await Task.yield() }
+        for _ in 0..<10_000 { if reads.requests.count >= count { return }; await Task.yield() }
         XCTFail("Nothing was read")
     }
 
@@ -67,7 +68,7 @@ final class WorkspaceHistoryModelTests: XCTestCase {
         await second?.value
         XCTAssertEqual(model.rows.first?.isFolded, true)
         XCTAssertEqual(model.selection, header.id)
-        let requests = await reads.requests
+        let requests = reads.requests
         XCTAssertEqual(requests.map(\.request.signature), [nil, "1"])
 
         // Nothing changed: the graph stays.
@@ -84,7 +85,7 @@ final class WorkspaceHistoryModelTests: XCTestCase {
         await answer(graph("1"))
         await answer(graph("2"))
         await worker?.value
-        let requests = await reads.requests
+        let requests = reads.requests
         XCTAssertEqual(requests.count, 2)
         XCTAssertEqual(model.graph?.reading.signature, "2")
     }
@@ -134,7 +135,7 @@ final class WorkspaceHistoryModelTests: XCTestCase {
         let last = model.refresh(at: space("a"))
         await answer(nil)
         await last?.value
-        let requests = await reads.requests
+        let requests = reads.requests
         XCTAssertEqual(requests.map(\.request), [.init(signature: nil, limit: 200), .init(signature: nil, limit: 400),
                                                  .init(signature: "1", limit: 400)])
     }

@@ -109,7 +109,7 @@ final class WorkspaceHistoryViewTests: XCTestCase {
     private var window: NSWindow!
     private let rowHeight = WoolooTypography().metric(23)
 
-    override func tearDown() { window?.close() }
+    override func tearDown() async throws { window?.close() }
 
     private func show(_ model: WorkspaceHistoryModel) throws -> NSScrollView {
         let host = NSHostingView(rootView: Host(model: model).frame(width: 244, height: 300))

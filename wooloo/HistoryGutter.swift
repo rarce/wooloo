@@ -15,7 +15,7 @@ struct HistoryGutter: View {
     @Environment(\.woolooTheme) private var theme
 
     /// Deeper lanes are drawn over the last one; the header names the branch below.
-    static let maximumLanes = 4
+    nonisolated static let maximumLanes = 4
 
     var body: some View {
         let lane = Self.lane(typography)
