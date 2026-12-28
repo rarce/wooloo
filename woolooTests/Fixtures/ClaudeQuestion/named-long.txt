@@ -1,0 +1,38 @@
+
+
+─────────────────────────────────────────────────────────
+  Ask · Storage
+
+  │ Which of these storage engines should the new
+  │ reporting service use when it is first deployed to
+  │ the staging environment, and why would that be the
+  │ best choice for the team?
+  ❯ 1. Postgres
+       A full client-server relational database that
+       handles concurrent writes, transactions, and
+       access control well. It is the most common
+       production choice, so staging matches what
+       production will run and the team avoids a
+       migration later.
+    2. SQLite
+       An embedded, file-based database with zero setup
+       and no separate server process. It makes
+       staging quick to stand up and easy to reset, but
+       it has limited write concurrency and weaker
+       support for multi-instance deployments.
+    3. DuckDB
+       An embedded analytical database built for fast
+       columnar scans and aggregations over large
+       datasets. It suits reporting workloads well, but
+       it is single-writer and less proven as a shared
+       serving database.
+    4. Parquet files
+       Columnar files stored in object storage that are
+       cheap, portable, and easy to share between
+       tools. They are read-only in practice, so they
+       fit archived or batch-published reports better
+       than a service that needs live updates.
+    5. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel
+──────────────────────────────────────────────── narrow ─

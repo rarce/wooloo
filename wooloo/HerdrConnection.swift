@@ -181,6 +181,14 @@ enum HerdrSocket {
         return try JSONDecoder().decode(PaneReadResponse.self, from: data).result.read.text
     }
 
+    /// The text at the end of a pane's screen, which is what Herdr finds an agent's state in: a pane scrolled back reads the
+    /// same.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
+    static func screenEnd(path: String, paneID: String) throws -> String {
+        let data = try request(path: path, method: "pane.read", params: ["pane_id": paneID, "source": "detection"])
+        return try JSONDecoder().decode(PaneReadResponse.self, from: data).result.read.text
+    }
+
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
     static func sendInput(path: String, paneID: String, text: String? = nil, keys: [String] = []) throws {
         var params: [String: Any] = ["pane_id": paneID]
@@ -253,6 +261,11 @@ final class HerdrEventStream {
     private var fd: Int32 = -1
     private var cancelled = false
 
+    /// The questions Herdr does not notice, looked for in its snapshots before they are delivered (#497).
+    private let questions: TUIQuestionWatch
+
+    init(questions: TUIQuestionWatch = TUIQuestionWatch()) { self.questions = questions }
+
     private static let eventTypes = [
         "workspace.created", "workspace.updated", "workspace.metadata_updated",
         "workspace.renamed", "workspace.moved", "workspace.reordered", "workspace.closed",
@@ -276,6 +289,14 @@ final class HerdrEventStream {
     /// As `run(path:onSnapshot:)`, with each snapshot's `HerdrSnapshotOrder`, taken before its read.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
     func run(path: String, onSnapshot: (HerdrSnapshot, UInt64) -> Void) throws {
+        do { try follow(path: path, onSnapshot: onSnapshot) } catch {
+            questions.reset()
+            throw error
+        }
+    }
+
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
+    private func follow(path: String, onSnapshot: (HerdrSnapshot, UInt64) -> Void) throws {
         let beforeSubscription = try HerdrSocket.snapshot(path: path)
         let subscribedPaneIDs = Set(beforeSubscription.panes.map(\.paneID))
         let connectedFD = try HerdrSocket.open(path: path)
@@ -310,17 +331,24 @@ final class HerdrEventStream {
         // The subscription is active before the initial snapshot, so events that
         // arrive during the snapshot remain queued on this connection.
         let initialOrder = HerdrSnapshotOrder.next()
-        let initialSnapshot = try HerdrSocket.snapshot(path: path)
-        onSnapshot(initialSnapshot, initialOrder)
-        if Set(initialSnapshot.panes.map(\.paneID)) != subscribedPaneIDs { return }
+        var reported = try HerdrSocket.snapshot(path: path)
+        var delivered = questions.resolve(reported, path: path)
+        onSnapshot(delivered, initialOrder)
+        if Set(reported.panes.map(\.paneID)) != subscribedPaneIDs { return }
         while !isCancelled {
-            guard let line = try readLine(from: connectedFD) else { continue }
-            guard let object = try JSONSerialization.jsonObject(with: line) as? [String: Any],
-                  object["event"] is String else { continue }
+            if let line = try readLine(from: connectedFD, until: questions.nextLook) {
+                guard let object = try JSONSerialization.jsonObject(with: line) as? [String: Any],
+                      object["event"] is String else { continue }
+            } else {
+                // No event: a screen was due for another look, which matters only when it says something else.
+                if isCancelled { return }
+                guard questions.resolve(reported, path: path) != delivered else { continue }
+            }
             let order = HerdrSnapshotOrder.next()
-            let updated = try HerdrSocket.snapshot(path: path)
-            onSnapshot(updated, order)
-            if Set(updated.panes.map(\.paneID)) != subscribedPaneIDs { return }
+            reported = try HerdrSocket.snapshot(path: path)
+            delivered = questions.resolve(reported, path: path)
+            onSnapshot(delivered, order)
+            if Set(reported.panes.map(\.paneID)) != subscribedPaneIDs { return }
         }
     }
 
@@ -330,10 +358,19 @@ final class HerdrEventStream {
         return cancelled
     }
 
-    private func readLine(from fd: Int32) throws -> Data? {
+    /// The next line; nil once cancelled, or when `deadline` passes before a line starts.
+    private func readLine(from fd: Int32, until deadline: Date? = nil) throws -> Data? {
         var line = Data()
         var byte: UInt8 = 0
         while !isCancelled {
+            if line.isEmpty, let deadline {
+                let left = deadline.timeIntervalSinceNow
+                var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                if poll(&descriptor, 1, Int32((min(max(left, 0), 1) * 1000).rounded(.up))) == 0 {
+                    if left <= 1 { return nil }
+                    continue
+                }
+            }
             let count = Darwin.read(fd, &byte, 1)
             if count == 1 {
                 if byte == 0x0A { return line }
@@ -525,6 +562,7 @@ final class HerdrStore: ObservableObject {
     @Published private(set) var agentViewState: HerdrAgentViewState?
     @Published private var agentPrioritySort = false
     private var agentPresentation = HerdrAgentPresentation()
+    private let tuiQuestions = TUIQuestionWatch()
     var selectedWorkspaceID: String? {
         get { selectedWorkspaceValue }
         set {
@@ -1313,7 +1351,8 @@ final class HerdrStore: ObservableObject {
     func visibleAgents(inSelectedSpaceOnly spaceOnly: Bool, followHerdrView: Bool = true) -> [WoolooAgent] {
         if let state = agentViewState, state.label != nil || state.view != nil {
             return state.agents(workspaceID: selectedWorkspaceID, tabID: selectedTabID,
-                                spaceOnly: spaceOnly, followView: followHerdrView, prioritySort: agentPrioritySort)
+                                spaceOnly: spaceOnly, followView: followHerdrView, prioritySort: agentPrioritySort,
+                                asking: snapshot?.agents.filter { $0.question != nil } ?? [])
                 .map(\.woolooAgent)
         }
         let agents = (session?.agents ?? []).filter { !spaceOnly || $0.spaceID == selectedWorkspaceID }
@@ -1918,7 +1957,7 @@ final class HerdrStore: ObservableObject {
     /// be set up; panes then show their text.
     var presentationProvider: (any TerminalPresentationProvider)? { backendKind == .tui ? tuiBackend : coreBackend }
     private var tuiBackend: TUISessionBackend {
-        TUISessionBackend(socketPath: socketPath, surfacePath: clientSocketPath)
+        TUISessionBackend(socketPath: socketPath, surfacePath: clientSocketPath, questions: tuiQuestions)
     }
 
     private func performAction(_ command: SessionCommand) {

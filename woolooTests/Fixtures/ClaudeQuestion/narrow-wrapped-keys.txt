@@ -1,0 +1,33 @@
+ ▝▝   ▝▝   Claude Ultra
+           /…/scratchpad/pr
+           oj1
+
+
+❯ Call AskUserQuestion
+  once: 'Which colour do
+  you like best?' header
+  Colour, options Red,
+  Blue, multiSelect true,
+  with short descriptions.
+
+
+───────────────────────────
+  Ask · Colour
+
+  │ Which colour do you
+  │ like best?
+  ❯ 1. [ ] Red
+           A warm, bold
+           colour that
+           stands out
+    2. [ ] Blue
+           A cool, calm
+           colour often
+           linked to
+           trust
+    3. [ ] Type something
+           else
+       Submit
+
+  space to toggle · esc
+  to cancel

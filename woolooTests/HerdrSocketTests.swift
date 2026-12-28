@@ -167,6 +167,49 @@ final class HerdrEventStreamTests: XCTestCase {
         XCTAssertEqual(snapshots(), ["first", "renamed", "renamed"])
     }
 
+    /// Herdr says `done` while a form waits, and says nothing when Esc closes it (#497): the stream shows the agent blocked
+    /// from its first snapshot, and at rest again without any event.
+    func testAQuestionHerdrMissedIsShownUntilItCloses() throws {
+        let asking = try FakeHerdrServer { [unowned self] method, params in
+            lock.lock()
+            defer { lock.unlock() }
+            switch method {
+            case "session.snapshot":
+                return ["result": ["snapshot": [
+                    "workspaces": [["workspace_id": "w1", "label": "a", "agent_status": "done"]],
+                    "tabs": [["tab_id": "w1:t1", "workspace_id": "w1", "label": "1", "agent_status": "done"]],
+                    "panes": [["pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent_status": "done"]],
+                    "agents": [["pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "claude", "agent_status": "done",
+                                "state_change_seq": 3] as [String: Any]],
+                    "layouts": [] as [Any]
+                ] as [String: Any]]]
+            case "pane.read":
+                XCTAssertEqual(params["source"] as? String, "detection")
+                return ["result": ["read": ["text": label]]]
+            default: return ["error": ["message": "unexpected"]]
+            }
+        }
+        defer { asking.stop() }
+        let rule = String(repeating: "─", count: 40)
+        update(label: "\(rule)\n  Ask · Color\n\n  Red or blue?\n  ❯ 1. [ ] Red\n\n  space to toggle · esc to cancel\n")
+        let watch = TUIQuestionWatch()
+        let stream = HerdrEventStream(questions: watch)
+        let finished = expectation(description: "stream returned")
+        let seen = NSLock()
+        var states: [String?] = []
+        Thread.detachNewThread { [path = asking.path] in
+            _ = try? stream.run(path: path) { snapshot in seen.withLock { states.append(snapshot.agents.first?.agentStatus) } }
+            finished.fulfill()
+        }
+        waitUntil { seen.withLock { states } == ["blocked"] }
+        // A snapshot read after a command shares what the stream knows.
+        XCTAssertEqual(try TUISessionBackend(socketPath: asking.path, questions: watch).snapshot().agents.first?.agentStatus, "blocked")
+        update(label: "\(rule)\n❯\n\(rule)\n  ? for shortcuts\n")
+        waitUntil { seen.withLock { states } == ["blocked", "done"] }
+        stream.cancel()
+        wait(for: [finished], timeout: 3)
+    }
+
     func testCancelEndsTheStream() {
         let stream = HerdrEventStream()
         let (snapshots, finished) = start(stream)

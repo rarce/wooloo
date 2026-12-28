@@ -251,6 +251,26 @@ final class HerdrAgentViewTests: XCTestCase {
         withExtendedLifetime(subscription) {}
     }
 
+    /// A view lists the agents of Herdr's own projection: a question Herdr missed (#497) reaches it from the snapshot, before
+    /// the view filters, and only for the moment both talk about.
+    func testAViewShowsTheQuestionHerdrMissed() throws {
+        let state = try AgentViewFixture.state([
+            AgentViewFixture.agent("w1:p1", status: "done", sequence: 3), AgentViewFixture.agent("w1:p2", status: "idle", sequence: 4),
+            AgentViewFixture.agent("w1:p3", status: "working", sequence: 5), AgentViewFixture.agent("w1:p4", status: "done", sequence: 7),
+        ], view: AgentViewFixture.view(filter: ["op": "eq", "field": "status", "value": "blocked"]))
+        func asking(_ pane: String, _ sequence: UInt64) throws -> HerdrAgent {
+            var agent = try JSONDecoder().decode(HerdrAgent.self, from: AgentViewFixture.data(
+                AgentViewFixture.agent(pane, status: "blocked", sequence: sequence)))
+            agent.question = AgentQuestion(kind: "question", text: "Red or blue?")
+            return agent
+        }
+        let known = try [asking("w1:p1", 3), asking("w1:p3", 5), asking("w1:p4", 6)]
+        XCTAssertEqual(state.agents(workspaceID: nil, tabID: nil, spaceOnly: false, followView: true).map(\.paneID), [])
+        let listed = state.agents(workspaceID: nil, tabID: nil, spaceOnly: false, followView: true, asking: known)
+        XCTAssertEqual(listed.map(\.paneID), ["w1:p1"], "p3 works by now and p4 has moved on")
+        XCTAssertEqual(listed.first?.question?.text, "Red or blue?")
+    }
+
     @MainActor
     func testStoreKeepsSelectionAndDoesNotPublishRevisionOnlyChanges() throws {
         let store = HerdrStore()
