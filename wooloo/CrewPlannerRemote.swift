@@ -233,7 +233,8 @@ extension CrewPlanner {
         /// whether that machine has another name now. Nil when it is known to be a copy.
         var mayBeOn: String?
 
-        private var seen: String { "\(machine) has a terminal that says it is \(role) (\(address))" }
+        /// An address that isn't a plain one is the machine's own text, and is not shown.
+        private var seen: String { "\(machine) has a terminal that says it is \(role)" + (CrewRemoteMessaging.isPlainAddress(address) ? " (\(address))" : "") }
 
         /// Of a terminal that another core started, or may have: no command that ends it, since it may be the working role of another Mac.
         private var notOurs: String? {
@@ -264,15 +265,16 @@ extension CrewPlanner {
         private var whyHere: String {
             "\(seen) with the conversation that \(role) would resume, and \(CrewHosts.file) does not place \(role) there, so its role is left as it is. "
                 + "Start a new conversation for \(role), or close that terminal on \(machine) (its conversation stays there), or take \(machine) out of "
-                + "herdr-core with \(CrewMachines.advised("machine rm \(machine)", session: session)), which only suspends the access it has until it is added again"
+                + "herdr-core with \(CrewMachines.advised("machine rm \(CrewPlanner.shellWord(machine))", session: session)), which only suspends the access it has until it is added again"
         }
 
         /// What is said when it holds nothing back.
         var warning: String {
             if let unsure { return unsure }
             if let notOurs { return "\(seen). \(notOurs), so it does not count as \(role) here and wooloo leaves it alone" }
+            let end = CrewMachines.advised("kill", terminal: address, session: session).map { "(\($0) on this Mac ends it)" } ?? "on \(machine)"
             return "\(seen), and \(CrewHosts.file) does not place \(role) there. It does not count as \(role): if its agent still runs there, close it "
-                + "(\(CrewMachines.advised("kill \(address)", session: session)) on this Mac ends it), or two agents work as \(role)"
+                + "\(end), or two agents work as \(role)"
         }
     }
 
@@ -377,4 +379,15 @@ extension CrewMachines {
 
     /// The same command bare, for a line of its own that is copied whole.
     static func command(_ words: String, session: String) -> String { "env -u HC_SOCKET HC_SESSION=\(CrewPlanner.shellWord(session)) hc \(words)" }
+
+    /// `hc` with `verb` on the terminal at `address`, as `command` gives it. Nil when the address isn't a plain one: a machine writes part of it, and it
+    /// would run in a shell of this Mac.
+    static func command(_ verb: String, terminal address: String, session: String) -> String? {
+        CrewRemoteMessaging.isPlainAddress(address) ? command("\(verb) \(address)", session: session) : nil
+    }
+
+    /// The same between backquotes.
+    static func advised(_ verb: String, terminal address: String, session: String) -> String? {
+        command(verb, terminal: address, session: session).map { "`\($0)`" }
+    }
 }

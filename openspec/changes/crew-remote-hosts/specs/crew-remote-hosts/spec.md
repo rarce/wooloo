@@ -7,7 +7,7 @@ local state in Git's common directory and never in a versioned file, with at mos
 
 #### Scenario: Place a remote role
 - **WHEN** the user assigns a connected machine and an absolute root to a role
-- **THEN** wooloo shows what the grant allows (a process of the account on the machine can type into the hub as the person and read its screen, scrollback and record (with the conversation's id), and keeps that access through restarts of the core and of the lead in the same terminal; removing the machine only suspends it; it ends only when the hub's terminal is replaced, which Revoke does and closing the lead's tab does by deleting its record), requires confirmation, and Bring Up plans the role there.
+- **THEN** wooloo shows what the grant allows (a process of the account on the machine can type into the hub as the person, and so run commands on this Mac, and read its screen, scrollback and record (with the conversation's id), and keeps that access through restarts of the core and of the lead in the same terminal; removing the machine only suspends it; it ends only when the hub's terminal is replaced, which Revoke does and closing the lead's tab does by deleting its record), requires confirmation, and Bring Up plans the role there.
 
 #### Scenario: No machines
 - **WHEN** core lists no machine and the crew places no role on one

@@ -692,7 +692,9 @@ extension CrewLauncher {
             let current = try restartFacts(pane: pane, name: name)
             let verdict = CrewRestart.verdict(current, draft: draft)
             let far = CrewPlanner.machine(of: pane), turn = far == nil ? nil : try facts(of: pane, for: name).turn
-            let look = far.map { "look at its terminal on \($0) (\(CrewMachines.advised("attach \(pane)", session: session)))" } ?? "check its tab"
+            let look = far.map { machine in
+                "look at its terminal on \(machine)" + (CrewMachines.advised("attach", terminal: pane, session: session).map { " (\($0))" } ?? "")
+            } ?? "check its tab"
             if let outcome = said(verdict) { return outcome }
             guard case .ready(let sendIf) = verdict else { return .leftAlone("not ready") }
             try checkCancelled()
@@ -1061,7 +1063,7 @@ extension CrewLauncher {
         func failureMessage(_ error: Error, terminals: () throws -> [CrewPlanTerminal]) -> String {
             var message = Self.describe(error)
             while message.hasSuffix(".") { message.removeLast() }
-            guard let read = try? terminals() else { return message + "." }
+            guard let read = try? terminals() else { return message + "." + (exposedHub(remote.hub, in: nil).map { " " + $0 } ?? "") }
             let onMachines = rolesOnMachines(listed: read)
             let state = CrewPlanner.state(space: place, terminals: CrewPlanner.crewTerminals(read, crew: crew) + onMachines.up)
             let names = Set(state.agents.compactMap(\.name))
@@ -1071,6 +1073,7 @@ extension CrewLauncher {
             }
             let unread = onMachines.unread.map { " Whether \($0.role) is up on \($0.machine) could not be read." }.joined()
             return message + (up.isEmpty && !unread.isEmpty ? ". Up now on this Mac: none" : ". Up now: " + (up.isEmpty ? "none" : up.joined(separator: ", "))) + "." + unread
+                + (exposedHub(remote.hub, in: read + onMachines.up).map { " " + $0 } ?? "")
         }
     }
 
@@ -1100,6 +1103,9 @@ extension CrewLauncher.Run {
         var hubCores: [String: String?] = [:]
         /// A role's hub as its machine names it (`parent` read on the machine), validated, by role.
         var hubNames: [String: String] = [:]
+        /// The machines that this start's runs gave access to the hub's terminal, and those whose run failed, which may have it.
+        var granted: Set<String> = []
+        var mayHaveAccess: Set<String> = []
         /// The roles whose replacement was given up (what runs there changed or is busy): their other steps are not run.
         var abandoned: Set<String> = []
         /// The roles whose tab this start has still to make, on this Mac or on a machine (`checkPlacements`).
@@ -1112,6 +1118,39 @@ extension CrewLauncher.Run {
     }
 
     func isRemote(_ role: String) -> Bool { remote.hosts.machine(of: role) != nil }
+
+    /// What to say when a start or a restart leaves the terminal of `hub` without Claude while a machine has access to it: what a program there types is then
+    /// run as a command. A role's terminal is made before the lead is resumed, so "Up now: none" says nothing of it. Nil when Claude is in front, or when no machine
+    /// is known to have access. `terminals` is nil when they could not be read.
+    func exposedHub(_ hub: String?, in terminals: [CrewPlanTerminal]?) -> String? {
+        guard let hub else { return nil }
+        let found = CrewPlanner.liveHubs(in: terminals ?? [], crew: crew, hubRole: hub).first { $0.label("crew.tab") == hub }
+        if terminals != nil, found == nil { return nil }
+        let there: String
+        switch found.map({ CrewStarHealth.hub($0.hubRead) }) ?? .unknown {
+        case .agent, .ended: return nil
+        case .shell: there = "\(hub)’s terminal is at a shell, not Claude"
+        case .other(let program): there = "\(hub)’s terminal has \(program) in front, not Claude"
+        case .unknown: there = "What runs in \(hub)’s terminal could not be read"
+        }
+        var sure = remote.granted
+        if let found {
+            let identity = CrewStarHealth.Identity(address: found.address, core: found.label("crew.core"))
+            for terminal in terminals ?? [] {
+                guard let machine = CrewPlanner.machine(of: terminal.address), CrewHosts.validMachine(machine),
+                      CrewRemoteMessaging.claimedHub(by: terminal.labels)?.matches(identity) == true else { continue }
+                sure.insert(machine)
+            }
+        }
+        let names = sure.sorted(), others = remote.mayHaveAccess.subtracting(sure).sorted()
+        // The mark says that a machine was given access, and a machine that doesn't answer is not in the list.
+        guard !names.isEmpty || !others.isEmpty || found?.labels[CrewRemoteHub.markLabel] != nil else { return nil }
+        let who: String
+        if names.count == 1 { who = "\(names[0]) already has access to it" } else if !names.isEmpty {
+            who = "\(names.joined(separator: ", ")) already have access to it"
+        } else { who = "\(others.isEmpty ? "a machine" : others.joined(separator: ", ")) may already have access to it" }
+        return "\(there), and \(who): what a program there types is run on this Mac as a command. Start Claude in it again, or press Revoke to end the access."
+    }
 
     /// Something the start has to say beyond the plan's own warnings.
     func addWarning(_ message: String) { warnings.append(message) }
@@ -1219,14 +1258,21 @@ extension CrewLauncher.Run {
             if let used = CrewRemoteHub.inFront(of: now) ?? inUse(now) { return giveUp(used) }
         }
         if now.state == "live" {
-            let facts: CrewRestart.Facts
+            var facts: CrewRestart.Facts
             do { facts = try restartFacts(pane: address, name: role) } catch { return giveUp("it could not be read again (\(Self.describe(error)))") }
             if facts.claudeInFront {
                 let screen: String
                 do { screen = try connection.call("terminal.read", ["terminal": address, "lines": 0], as: CoreReadResult.self).text } catch {
                     return giveUp("its prompt could not be read (\(Self.describe(error)))")
                 }
-                switch CrewRestart.verdict(facts, draft: PromptDraft.read(screen)) {
+                var draft = PromptDraft.read(screen)
+                // As in a restart: what Claude suggests after a turn is no draft, and a paint that can't be read leaves it one. It takes a moment, so what
+                // runs there is read again.
+                if draft == .text, paintedPromptHoldsOnlySuggestion(address) {
+                    draft = .empty
+                    do { facts = try restartFacts(pane: address, name: role) } catch { return giveUp("it could not be read again (\(Self.describe(error)))") }
+                }
+                switch CrewRestart.verdict(facts, draft: draft) {
                 case .ready, .notRunning: break
                 case .busy(let why), .refused(let why): return giveUp(why)
                 }
@@ -1303,6 +1349,7 @@ extension CrewLauncher.Run {
             throw CrewLauncher.Failure("could not create tab \"\(label)\" on \(machine): \(remote.server.isEmpty ? "the hub's core" : "its core") "
                 + "gave no id, so nothing was started there")
         }
+        try checkMachine(machine, is: machineCore, for: label)
         // Who launches it and where, before anything runs: a start that fails after the run leaves a live role, which must not be taken for
         // another session's, nor for one that never ran. Without the note no run is sent. The start holds the project's lock.
         do {
@@ -1321,6 +1368,7 @@ extension CrewLauncher.Run {
         let core = try markHub(hubAddress, before: label, on: machine)
         // The last moment: this run is what gives the machine access.
         try checkNoRevoke()
+        try checkMachine(machine, is: machineCore, for: label)
         let instance = tools.hex(8)
         let terminal = CrewRemoteLaunch.Terminal(machine: machine, hub: hubAddress, root: cwd, instance: instance, hubCore: core,
                                                  server: remote.server, session: session,
@@ -1328,7 +1376,10 @@ extension CrewLauncher.Run {
         let address: String
         do {
             address = try connection.call("terminal.run", CrewRemoteLaunch.runParameters(terminal), as: CoreTerminal.self).address
+            remote.granted.insert(machine)
         } catch {
+            // A run that failed half way may have given it.
+            remote.mayHaveAccess.insert(machine)
             throw CrewLauncher.Failure("could not create tab \"\(label)\" on \(machine): \(Self.describe(error))")
         }
         guard address.hasPrefix(machine + "/") else {
@@ -1337,6 +1388,16 @@ extension CrewLauncher.Run {
         // The hub as this machine's core names it goes in the prompt: read now, validated, from the role's own terminal.
         remote.hubNames[label] = try readHubName(of: address, role: label, on: machine)
         return address
+    }
+
+    /// Refuses a machine that isn't the one the plan read, by the id of its core: its name may lead to another by now, and the access was accepted for that one.
+    private func checkMachine(_ machine: String, is core: String, for label: String) throws {
+        func no(_ why: String) -> CrewLauncher.Failure {
+            CrewLauncher.Failure("could not create tab \"\(label)\" on \(machine): \(why), so nothing was started there. Preview it again")
+        }
+        guard let machines = try? CrewMachines.list(on: connection) else { throw no("herdr-core's machines could not be read again") }
+        guard let now = machines.first(where: { $0.name == machine }) else { throw no("it is no longer among herdr-core's machines") }
+        guard now.id == core else { throw no("it is not the machine it was when the plan was read") }
     }
 
     /// Labels the hub's own terminal with `crew.remote` on its own core (a machine cannot label it), once per start, and reads the
@@ -1428,6 +1489,7 @@ extension CrewLauncher.Run {
 extension CrewLauncher {
     /// How the core of `machine` names the hub of the terminal `address` there; the failure is why it can't be told.
     static func hubName(of address: String, on machine: String, connection: CoreConnection) -> Result<String, Failure> {
+        guard CrewRemoteMessaging.isPlainAddress(address) else { return .failure(Failure("the address of its terminal is not a machine name and a terminal id")) }
         let line = CrewMachines.posix("hc --json get \(address.dropFirst(machine.count + 1))")
         do {
             let answer = try CrewMachines.exec(on: connection, machine: machine, line: line)

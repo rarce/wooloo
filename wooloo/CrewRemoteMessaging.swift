@@ -19,6 +19,14 @@ enum CrewRemoteMessaging {
         id.utf8.first == UInt8(ascii: "t") && 2...20 ~= id.utf8.count && id.utf8.dropFirst().allSatisfy { UInt8(ascii: "0")...UInt8(ascii: "9") ~= $0 }
     }
 
+    /// Whether `address` is `tN`, or `machine/tN` with a machine's plain name. The rest of a terminal's address on a machine is that machine's word, and only one
+    /// of this form goes in a command that a person copies.
+    static func isPlainAddress(_ address: String) -> Bool {
+        guard address.contains("/") else { return isTerminalID(address) }
+        guard let machine = machine(of: address) else { return false }
+        return CrewHosts.validMachine(machine) && isTerminalID(address.dropFirst(machine.utf8.count + 1))
+    }
+
     /// Whether the instance and conversation that a terminal on a machine is labelled with are what a launch gives it: hexadecimal, and a UUID.
     static func isIdentity(instance: String, conversation: String) -> Bool {
         1...64 ~= instance.utf8.count && instance.utf8.allSatisfy { Character(UnicodeScalar($0)).isHexDigit }

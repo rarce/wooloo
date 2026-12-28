@@ -14,7 +14,8 @@ struct CrewRosterStar: Equatable, Sendable {
         /// What a person should know; nil when it runs and reaches the hub.
         var line: String?
         var isWarning = false
-        /// Claude can be restarted there: the terminal is the role's, this core started it, and it reaches the hub. When not, `line` says what to do.
+        /// Claude can be restarted there: the terminal is the role's, this core started it, it reaches the hub, and what is in front of the hub doesn't hold back
+        /// its start. When not, `line` says what to do, except when the list doesn't say what is in front of the hub: that is no warning, and it passes.
         var canRestart = false
     }
 
@@ -35,7 +36,7 @@ struct CrewRosterStar: Equatable, Sendable {
             case mayBeTheRole
         }
         var origin: Origin = .ours
-        /// The command of a terminal of this Mac that ends it; nil unless it is known to be a copy.
+        /// The command of a terminal of this Mac that ends it; nil unless it is known to be a copy, at a plain address.
         var endCommand: String?
 
         var line: String {
@@ -91,12 +92,13 @@ struct CrewRosterStar: Equatable, Sendable {
             case .anotherSession, .unsaid: .unproved
             }
             star.copies[role] = Copy(machine: claim.machine, address: claim.address, origin: origin,
-                                     endCommand: origin == .ours ? CrewMachines.command("kill \(claim.address)", session: here.session) : nil)
+                                     endCommand: origin == .ours ? CrewMachines.command("kill", terminal: claim.address, session: here.session) : nil)
         }
         star.writerProblem = writer.flatMap { writerProblem($0, in: hosts) }
         guard !hosts.isEmpty else { return star }
         let hubRole = hosts.hubRole(writer: writer ?? "", roles: roles)
         let chosen = CrewStarHealth.chosenHub(in: terminals.map(\.star), crew: crew, hubRole: hubRole)
+        let front = CrewPlanner.hubFront(crew: crew, hubRole: hubRole, in: input)
         for role in roles {
             guard let machine = hosts.machine(of: role), let placement = hosts.placement(on: machine) else { continue }
             var place = Place(machine: machine)
@@ -106,15 +108,15 @@ struct CrewRosterStar: Equatable, Sendable {
                 if let there = own.first(where: { CrewPlanner.machine(of: $0.address) == now && $0.label("crew.tab").map { CrewBoardText.same($0, role) } == true
                     && CrewPlanner.origin(of: $0, hosts: hosts, here: here) == .here }) {
                     place.address = there.address
-                    place.openCommand = CrewMachines.command("attach \(there.address)", session: here.session)
+                    place.openCommand = CrewMachines.command("attach", terminal: there.address, session: here.session)
                 }
                 (place.line, place.isWarning) = ("\(machine) is now called \(now): \(CrewMachines.renamedAdvice(role, now: now))", true)
             } else if let there = own.first(where: { CrewPlanner.placedRole(of: $0, hosts: hosts) == role }) {
                 place.address = there.address
-                place.openCommand = CrewMachines.command("attach \(there.address)", session: here.session)
+                place.openCommand = CrewMachines.command("attach", terminal: there.address, session: here.session)
                 let caution = caution(about: there, placement: placement, hosts: hosts, chosen: chosen, terminals: terminals, here: here)
                 place.line = caution.map { words($0, role: role, hub: hubRole ?? "the lead", hasHub: chosen != nil) }
-                place.canRestart = allowsRestart(caution)
+                place.canRestart = allowsRestart(caution, front: front)
                 place.isWarning = place.line != nil
             } else {
                 (place.line, place.isWarning) = unseen(on: machine, placement: placement, in: known)
@@ -173,10 +175,12 @@ struct CrewRosterStar: Equatable, Sendable {
         return CrewRemoteMessaging.caution(origin: origin, placedSession: placement.session, claimed: claimed, hub: hub, chosen: chosen)
     }
 
-    /// A lead that isn't running Claude now doesn't cut the role's way to it. With any other caution the role stays as it is: what helps is a start of the
-    /// crew, or the session that launched the role.
-    static func allowsRestart(_ caution: CrewRemoteMessaging.Caution?) -> Bool {
-        switch caution {
+    /// A lead at a shell doesn't cut the role's way to it. With any other caution the role stays as it is: what helps is a start of the crew, or the session
+    /// that launched the role. `front` is what the plan that resumes the role after `/exit` reads of the lead, by the same rule (`HubFront.doubt`): one that would
+    /// leave the role alone then must refuse now.
+    static func allowsRestart(_ caution: CrewRemoteMessaging.Caution?, front: CrewPlanner.HubFront?) -> Bool {
+        guard front?.doubt == nil else { return false }
+        return switch caution {
         case nil, .hubNotClaude: true
         case .cannotReach, .anotherSession, .anotherCore, .unknown: false
         }

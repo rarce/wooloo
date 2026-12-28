@@ -60,6 +60,32 @@ final class CrewRosterStarTests: XCTestCase {
         XCTAssertEqual(try line([lead(), dev(hub: "a/b")]), "Could not check whether it reaches lead")
     }
 
+    /// The plan that resumes the role after `/exit` leaves it alone then, so its restart isn't offered. A list that says nothing of what is in front is still no warning.
+    func testARestartIsNotOfferedWhenTheLeadsTerminalHasAnotherProgramOrCannotBeTold() throws {
+        let editor = try XCTUnwrap(star([lead(argv: ["vim", "notes"]), dev()]).places["dev"])
+        XCTAssertEqual(editor.line, "lead isn’t running Claude (vim is in front), so it gets no answer")
+        XCTAssertFalse(editor.canRestart)
+        let untold = try XCTUnwrap(star([lead(front: nil), dev()]).places["dev"])
+        XCTAssertNil(untold.line)
+        XCTAssertFalse(untold.canRestart)
+        XCTAssertEqual(try star([lead(front: 10, argv: ["zsh"]), dev()]).places["dev"]?.canRestart, true)
+    }
+
+    /// The other machine writes what follows its name in an address, and the commands are pasted in a shell of this Mac.
+    func testNoCommandHoldsWhatAMachineWroteAsAnAddress() throws {
+        for id in ["t9; echo PWNED > /tmp/pwned #", "t9$(id)", "t9\nid", "t", "x9", "t9/t1", "../t9", ""] {
+            let copy = try star([lead(), dev(), dev("old-box/" + id)]).copies["dev"]
+            XCTAssertEqual(copy?.origin, .ours, id)
+            XCTAssertNil(copy?.endCommand, id)
+            let place = try star([lead(), dev("build-box/" + id)]).places["dev"]
+            XCTAssertNil(place?.openCommand, id)
+            XCTAssertNil(CrewMachines.command("kill", terminal: "old-box/" + id, session: "main"), id)
+        }
+        for address in ["old box/t9", "t9; id", "old-box", "/t9", ""] { XCTAssertNil(CrewMachines.advised("rm", terminal: address, session: "main"), address) }
+        XCTAssertEqual(CrewMachines.advised("rm", terminal: "t9", session: "main"), "`env -u HC_SOCKET HC_SESSION=main hc rm t9`")
+        XCTAssertEqual(CrewMachines.command("kill", terminal: "box~1a2b/t9", session: "main"), "env -u HC_SOCKET HC_SESSION=main hc kill box~1a2b/t9")
+    }
+
     func testARoleWithNoTerminalInTheListIsNeverSaidToBeStopped() throws {
         func place(_ machines: [CrewMachines.Machine]?, _ hosts: CrewHosts? = nil) throws -> CrewRosterStar.Place {
             try XCTUnwrap(star([lead()], hosts: hosts, machines: .some(machines)).places["dev"])

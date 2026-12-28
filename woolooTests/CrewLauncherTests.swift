@@ -5216,6 +5216,14 @@ final class CrewLauncherRevokeTests: CrewLauncherTestCase {
             { h in h.core.update { core in core.terminals.firstIndex { $0.address == "build-box/t2" }.map { core.relabel($0, values) } } }
         }
         func machines(_ list: [[String: Any]]) -> Change { { h in h.core.update { $0.machines = list } } }
+        func front(_ process: [String: Any]?) -> Change {
+            { h in
+                h.core.update {
+                    $0.facts["t1"]?["foreground"] = process
+                    $0.facts["t1"]?["status"] = nil
+                }
+            }
+        }
         var held: CrewSendLock?
         let cases: [(String, Change, String)] = [
             ("working", fact("status", ["app": "claude-code", "state": "working"]), "working"),
@@ -5231,6 +5239,8 @@ final class CrewLauncherRevokeTests: CrewLauncherTestCase {
             ("a message", { h in held = try CrewSendLock(commonDirectory: h.common, role: "fx-dev", wait: 0) }, "a message to it is still being sent; ask again"),
             ("lead anew", { h in h.core.update { core in core.terminals.firstIndex { $0.address == "t1" }.map { core.relabel($0, ["crew.core": "anew"]) } } },
              "fx-lead has a new terminal since: start the crew again so that fx-dev can reach it"),
+            ("vim in the lead's tab", front(["pid": 4242, "argv": ["vim", "notes"]]), "fx-lead isn’t running Claude (vim is in front), so it gets no answer"),
+            ("the lead not told", front(nil), "what runs in fx-lead’s terminal is not known; ask again"),
             ("another session", label([CrewStarHealth.serverLabel: "", CrewStarHealth.sessionLabel: "other"]), "started from another session, so it answers to fx-lead in that session"),
             ("another core", label([CrewStarHealth.serverLabel: "core-of-another-mac"]), "started by another herdr-core, which may be on another Mac"),
             ("silent", answers("nothing"), "build-box did not answer"),
@@ -5247,6 +5257,10 @@ final class CrewLauncherRevokeTests: CrewLauncherTestCase {
             held?.release()
             held = nil
         }
+        // A lead at a shell is no obstacle.
+        let atShell = try farOnAnOlderClaude()
+        atShell.core.update { $0.type("/exit", into: "t1") }
+        XCTAssertEqual(try atShell.restart(["fx-dev"]).entries.map(\.outcome), [.restarted(.init(2, 1, 70))])
         // With no file that can be read nothing says where it runs, and "not running" would be a guess.
         let lost = try farOnAnOlderClaude()
         edit(lost, to: "{")
@@ -5375,6 +5389,134 @@ final class CrewLauncherRevokeTests: CrewLauncherTestCase {
         guard case .failed(let why)? = report.entries.first?.outcome else { return XCTFail("\(report.lines)") }
         XCTAssertTrue(why.hasPrefix("herdr-core could not say whether /exit was typed"), why)
         onlyExit(h, "a suggestion")
+    }
+
+    // MARK: A machine that has access to a lead that is at a shell
+
+    private static let atAShell = "fx-lead’s terminal is at a shell, not Claude, and build-box already has access to it: what a program there types is run on this Mac "
+        + "as a command. Start Claude in it again, or press Revoke to end the access."
+
+    /// The role's new terminal is made before the lead is resumed, and it is what gives the machine access.
+    func testAStartThatLeavesTheLeadAtAShellNamesTheMachinesThatHaveAccessToIt() throws {
+        // After a Revoke.
+        let h = try remoteStarted(), session = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+        h.screen("fx-dev", Self.emptyPrompt)
+        h.core.update { $0.lostConversations = [session] }
+        XCTAssertThrowsError(try revoke(h, confirmed: try revocation(h).ends.confirmation)) {
+            let text = $0.localizedDescription
+            XCTAssertTrue(text.contains(". Up now: none. " + Self.atAShell), text)
+        }
+        XCTAssertEqual(remoteRuns(h), 2, "the machine has access to the new terminal")
+
+        // Bring Up, with a new terminal on the machine, and with the one that was there.
+        let (again, _, _) = try remoteWithoutHub(.idle), lead = try XCTUnwrap(CrewPlanSessions.read(path: again.common + "/" + CrewPlanSessions.file)["fx-lead"]?.session)
+        again.core.update { $0.lostConversations = [lead] }
+        XCTAssertThrowsError(try startRemote(again, try planAgain(again))) {
+            XCTAssertTrue($0.localizedDescription.hasSuffix(Self.atAShell), $0.localizedDescription)
+        }
+        let there = try remoteStarted(), old = try XCTUnwrap(there.labels("fx-lead")?["crew.session"])
+        there.core.update { core in
+            core.type("/exit", into: "t1")
+            core.lostConversations = [old]
+        }
+        XCTAssertThrowsError(try startRemote(there, try planAgain(there))) {
+            XCTAssertTrue($0.localizedDescription.hasSuffix(Self.atAShell), $0.localizedDescription)
+        }
+        XCTAssertEqual(remoteRuns(there), 1)
+
+        // A first start that stops between the two: the machine can't say how it names the lead.
+        let first = try remoteHarness()
+        first.core.update { $0.machineExec = { params in
+            (params["line"] as? String ?? "").contains("hc --version") ? (0, "hc=1\nclaude=1\nroot=/home/ci/wooloo\n", "") : (1, "", "")
+        } }
+        XCTAssertThrowsError(try startRemote(first, try first.plan())) {
+            XCTAssertTrue($0.localizedDescription.hasSuffix(Self.atAShell), $0.localizedDescription)
+        }
+    }
+
+    /// A cancel takes no access back either.
+    func testARevokeCancelledOnceAMachineHasAccessAgainSaysSo() throws {
+        var h = try remoteStarted()
+        let cancellation = ProcessCancellation()
+        h.cancellation = cancellation
+        h.screen("fx-dev", Self.emptyPrompt)
+        let confirmed = try revocation(h).ends.confirmation
+        h.core.update { $0.onCall = { method, params in
+            if method == "terminal.run", params["on"] != nil { cancellation.cancel() }
+        } }
+        XCTAssertThrowsError(try revoke(h, confirmed: confirmed)) {
+            let text = $0.localizedDescription
+            XCTAssertTrue(text.contains("The crew did not start again: the start was cancelled. " + Self.atAShell), text)
+        }
+        XCTAssertEqual(remoteRuns(h), 2)
+    }
+
+    func testARestartOfTheLeadThatEndsAtAShellNamesTheMachinesThatHaveAccessToIt() throws {
+        let h = try remoteStarted(), session = try XCTUnwrap(h.labels("fx-lead")?["crew.session"])
+        h.screen("fx-lead", Self.emptyPrompt)
+        h.core.update { $0.lostConversations = [session] }
+        h.tools.conversationSaved = { _ in true }
+        let report = try h.restart(["fx-lead"])
+        XCTAssertEqual(report.entries.map(\.outcome), [.couldNotResume(session)])
+        XCTAssertEqual(report.warnings.last, Self.atAShell)
+        // Of a crew of this Mac nothing is said.
+        let local = try harness()
+        _ = try local.previewAndStart()
+        let own = try XCTUnwrap(local.labels("fx-lead")?["crew.session"])
+        local.screen("fx-lead", Self.emptyPrompt)
+        local.core.update { $0.lostConversations = [own] }
+        local.tools.conversationSaved = { _ in true }
+        let said = try local.restart(["fx-lead"])
+        XCTAssertEqual(said.entries.map(\.outcome), [.couldNotResume(own)])
+        XCTAssertFalse(said.warnings.contains { $0.contains("access") }, "\(said.warnings)")
+    }
+
+    /// The access was accepted for the machine that the plan read, and its name may lead to another by the time the terminal is made.
+    func testAMachineThatIsAnotherSinceThePlanGetsNoTerminal() throws {
+        let ways: [(String, [[String: Any]], String)] = [
+            ("another", [["name": "build-box", "state": "connected", "version": "0.1.23", "id": "core-new"]], "it is not the machine it was when the plan was read"),
+            ("gone", [], "it is no longer among herdr-core's machines"),
+        ]
+        for (what, list, why) in ways {
+            // As the lead's terminal is made, and at the last moment, as it is marked.
+            for method in ["terminal.run", "terminal.label"] {
+                let h = try remoteHarness(), plan = try h.plan()
+                h.core.update { core in core.onCall = { [unowned core] called, params in
+                    guard called == method, method == "terminal.run" || (params["labels"] as? [String: String])?["crew.remote"] != nil else { return }
+                    core.machines = list
+                } }
+                XCTAssertThrowsError(try startRemote(h, plan), what) {
+                    XCTAssertTrue($0.localizedDescription.hasPrefix("could not create tab \"fx-dev\" on build-box: \(why), so nothing was started there."), $0.localizedDescription)
+                }
+                XCTAssertEqual(remoteRuns(h), 0, "\(what) \(method)")
+            }
+        }
+    }
+
+    /// Claude's suggestion after a turn doesn't keep an idle role on a hub that ended. What can't be told still does.
+    func testASuggestionDoesNotHoldBackTheReplacementOfARole() throws {
+        let suggestion = try Data(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/PromptDraft/styled-suggestion.vt"))
+        let (h, role, session) = try remoteWithoutHub(.idle)
+        h.screen("fx-dev", Self.prompt(typed: "yes"))
+        h.core.update {
+            $0.facts[role]?["cols"] = 200
+            $0.facts[role]?["rows"] = 120
+            $0.initialPaint = suggestion
+        }
+        let reply = try startRemote(h, try planAgain(h))
+        XCTAssertFalse(reply.warnings.contains { $0.hasPrefix("fx-dev: left alone") }, "\(reply.warnings)")
+        XCTAssertNotEqual(liveAddress(h, "fx-dev"), role)
+        XCTAssertEqual(h.labels("fx-dev")?["crew.session"], session)
+    }
+
+    func testAPromptWhosePaintCannotBeReadHoldsBackTheReplacementOfARole() throws {
+        let (h, role, _) = try remoteWithoutHub(.idle)
+        h.screen("fx-dev", Self.prompt(typed: "yes"))
+        h.core.update { $0.refusedAttaches = [role] }
+        let reply = try startRemote(h, try planAgain(h))
+        XCTAssertTrue(reply.warnings.contains { $0.hasPrefix("fx-dev: left alone: has a draft") }, "\(reply.warnings)")
+        XCTAssertEqual(liveAddress(h, "fx-dev"), role)
     }
 
     // MARK: Messages on their way (4.1g)

@@ -271,7 +271,10 @@ enum CrewLauncher {
         do {
             try run.execute(preview.plan)
         } catch is CancellationError {
-            throw CancellationError()
+            // A machine may have been given access to a lead that was not resumed yet, which no cancel takes back.
+            guard !run.remote.granted.isEmpty || !run.remote.mayHaveAccess.isEmpty,
+                  let exposed = run.exposedHub(run.remote.hub, in: try? CrewPlanTerminal.read(on: connection, crew: crew)) else { throw CancellationError() }
+            throw Failure("the start was cancelled. \(exposed)")
         } catch {
             throw Failure(run.failureMessage(error, terminals: { try CrewPlanTerminal.read(on: connection, crew: crew) }))
         }

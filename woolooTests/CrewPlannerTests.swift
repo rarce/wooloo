@@ -993,6 +993,14 @@ final class CrewPlannerTests: XCTestCase {
     private let onlyAClaim = "build-box has a terminal that says it is fx-dev (build-box/t9), and wooloo-crew-hosts.json does not place fx-dev there. "
         + "It does not count as fx-dev: if its agent still runs there, close it (`env -u HC_SOCKET HC_SESSION=main hc kill build-box/t9` on this Mac ends it), or two agents work as fx-dev"
 
+    /// What a machine writes as its terminal's address is in no command of the plan's text.
+    func testAClaimWithAnAddressThatIsNotPlainGivesNoCommand() {
+        let claim = CrewPlanner.Claim(role: "fx-dev", machine: "evil-box", address: "evil-box/t9; echo PWNED > /tmp/pwned #", sameConversation: false, origin: .here, session: "main")
+        XCTAssertEqual(claim.warning, "evil-box has a terminal that says it is fx-dev, and wooloo-crew-hosts.json does not place fx-dev there. "
+            + "It does not count as fx-dev: if its agent still runs there, close it on evil-box, or two agents work as fx-dev")
+        XCTAssertFalse(claim.why.contains("PWNED"), claim.why)
+    }
+
     /// A file edited by hand can place the lead, or every role, on a machine: the plan says so once, whether the lead runs or not, and changes no step for it.
     func testAHostsFileThatLeavesNoLeadOnThisMacIsSaid() throws {
         let (_, crew, text, manifest) = try base()

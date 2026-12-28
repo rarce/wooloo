@@ -151,6 +151,11 @@ extension CrewLauncher {
         // nothing of a role on a machine, whose pid may be another program's here: it is never started anew.
         run.readsItsConversations = far == nil && tools.conversationRuns(conversation, terminal.foreground?.pid)
         if let stopped = try run.exitClaude(name: role, pane: terminal.address) { return (stopped, run.warnings) }
+        // A role left stopped here may be the lead: a machine that has access to its terminal types to a shell then.
+        func left(_ outcome: CrewRestart.Outcome) -> (CrewRestart.Outcome, [String]) {
+            let exposed = far == nil ? run.exposedHub(role, in: try? CrewPlanTerminal.read(on: connection, crew: crew)) : nil
+            return (outcome, run.warnings + (exposed.map { [$0] } ?? []))
+        }
 
         // The shell is back: the role is stopped, and whatever happens now ends with it stopped. Anything that goes
         // wrong, a cancel included, says so and points to Bring Up, which resumes it.
@@ -161,7 +166,7 @@ extension CrewLauncher {
             let observed = far.map { CrewPlanner.fromHere(read, hosts: placedHosts, here: $0.here) } ?? read
             // Core leaves out of its list, with no error, the terminals of a machine that doesn't answer.
             if let machine, !observed.contains(where: { $0.address == terminal.address && !$0.unread }) {
-                return (.stopped("\(machine) stopped answering"), run.warnings)
+                return left(.stopped("\(machine) stopped answering"))
             }
             var claude = CrewClaudeOptions.none
             let preview = try words {
@@ -175,10 +180,10 @@ extension CrewLauncher {
             // The options file may have changed during the wait (a pull, an edit, a branch switch): what relaunches must
             // be what was accepted, which the plan was not made from before the exit.
             guard claude.fingerprint == environment.claude.fingerprint else {
-                return (.stopped("its Claude options changed during the restart; press Bring Up to confirm them"), run.warnings)
+                return left(.stopped("its Claude options changed during the restart; press Bring Up to confirm them"))
             }
             do { try acceptance.authorizeRestart(claude, crew: crew) } catch {
-                return (.stopped(Run.describe(error)), run.warnings)
+                return left(.stopped(Run.describe(error)))
             }
             run.claude = claude
             // As the file is now; one that broke during the wait does not leave the role stopped: what it said before the exit is used.
@@ -191,17 +196,17 @@ extension CrewLauncher {
             }
             if let hubRemote { run.remote = hubRemote }
             let plan = preview.plan.restricted(to: [role])
-            guard CrewRestart.firstNotResumed(plan, roles: [role: conversation]) == nil else { return (.notAResume, run.warnings) }
+            guard CrewRestart.firstNotResumed(plan, roles: [role: conversation]) == nil else { return left(.notAResume) }
             do {
                 try run.preflight(plan)
                 try run.execute(plan)
             } catch let failure as Restart.CouldNotResume {
-                return (.couldNotResume(failure.session), run.warnings)
+                return left(.couldNotResume(failure.session))
             }
         } catch is CancellationError {
-            return (.stopped("cancelled"), run.warnings)
+            return left(.stopped("cancelled"))
         } catch {
-            return (.stopped(Run.describe(error)), run.warnings)
+            return left(.stopped(Run.describe(error)))
         }
         // Resumed: what is read after it only tells the version it runs on.
         let after = (try? CrewPlanTerminal.read(on: connection, crew: crew, machines: Set(placedHosts.machines.keys))) ?? []
@@ -256,7 +261,11 @@ extension CrewLauncher {
             let hub = CrewRemotePlan.hubRole(hosts: hosts, writer: manifest.board.writer, roles: roles)
             let chosen = CrewStarHealth.chosenHub(in: all.map(\.star), crew: crew, hubRole: hub)
             let caution = CrewRosterStar.caution(about: terminal, placement: placement, hosts: hosts, chosen: chosen, terminals: all, here: here)
-            if let caution, !CrewRosterStar.allowsRestart(caution) {
+            let ours = CrewPlanner.fromHere(all, hosts: hosts, here: here)
+            let front = CrewPlanner.hubFront(crew: crew, hubRole: hub, in: .init(here: here, hosts: hosts, facts: .init(machines: machines, hubVersion: nil, hub: .absent),
+                                                                                 terminals: ours))
+            if !CrewRosterStar.allowsRestart(caution, front: front) {
+                guard let caution else { return no("what runs in \(hub ?? "the lead")’s terminal is not known; ask again") }
                 let words = CrewRosterStar.words(caution, role: role, hub: hub ?? "the lead", hasHub: chosen != nil)
                 // It follows a colon here, and only a role's name keeps its first letter.
                 return no(hub.map { words.hasPrefix($0) } == true ? words : words.prefix(1).lowercased() + words.dropFirst())
@@ -284,7 +293,7 @@ extension CrewLauncher {
             remote.hubNames[role] = name
             remote.known = [terminal.address]
             keepsLock = true
-            return .success(Far(here: here, terminal: terminal, terminals: CrewPlanner.fromHere(all, hosts: hosts, here: here), machines: machines,
+            return .success(Far(here: here, terminal: terminal, terminals: ours, machines: machines,
                                 statuses: CrewRemoteFacts.hubStatuses(of: [terminal], crew: crew, machines: [machine], on: connection), remote: remote, lock: lock))
         }
     }

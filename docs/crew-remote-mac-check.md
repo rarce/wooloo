@@ -96,6 +96,7 @@ Check 12 needs no step: herdr-core reaches the other machine only with your `ssh
 - [ ] **5.3** `cut_after_exit build-box/tN`, and restart `dev` in the app. See: Terminal says `build-box: off`; the app says that `dev` may be stopped and that Bring Up resumes it. `line build-box on`, wait for the state to come back, and **Start Crew…**. See: `dev` in the same conversation. (If `dev` was back before the line was cut, say so and go on.)
 - [ ] **5.4** **Restart Idle Roles**, if it is there. See: it counts and restarts roles of this Mac only.
 - [ ] **5.5** Does Claude ask anything on `/exit` on that machine, for example because of a hook of yours? If so, restart `dev` and see that wooloo types nothing into the question.
+- [ ] **5.6** Exit the lead's Claude (`/exit` in its tab), open `vim` there and look at `dev`. See: its row says that vim is in front of the lead, and its menu has no restart. Quit `vim`, which leaves the lead at its shell. See: the restart is there again, and works. Then **Start Crew…** brings the lead back.
 
 ## 6. The lead's terminal changes
 

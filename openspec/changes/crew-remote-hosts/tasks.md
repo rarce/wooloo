@@ -174,6 +174,10 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
   - *Deferred, on purpose: saying that a newer Claude is installed on a machine.* The Crew tab asks no machine, so it can't compare, and "Restart Idle Roles" is for this Mac's roles.
     The cost of having it: one command (`claude --version`) on every connected machine with a role, when the tab opens and every 5 minutes. Nothing done here would have to change.
 
+- [ ] 5.9 (from the review of PR 6, a follow-up) **Start the lead before the terminals on the machines.** A start makes every new terminal first, and a role's terminal is what gives
+  its machine access to the lead's (`caller`). When the lead's conversation then can't be resumed, the lead is at a shell with that access given. Today the failure of a Revoke's
+  start, of Bring Up and of a restart says so and names the machines (`Run.exposedHub`). The order would close it: the lead's tab and Claude, then the terminals on machines.
+
 - [x] 5.5 (`CrewRevokeWords.removing`, in the Revoke sheet, PR 4, and in the picker, PR 5) Remove Machine: the confirmation says that removing a machine **suspends** its access to the hub's terminal,
   that adding it again restores it with no new launch, and that the only revocation is replacing the hub's terminal
   (Revoke, task 2.2), not restarting it.

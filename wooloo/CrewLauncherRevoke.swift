@@ -745,8 +745,13 @@ extension CrewLauncher {
         }
         private var notEnded: String {
             alive.sorted { $0.key < $1.key }.map { " \($0.key) could not be ended (\($0.value)), so the machines may still reach it." }.joined()
-                + unsure.sorted { $0.key < $1.key }.map { " \($0.key) was told to end, but wooloo could not read whether it did (\($0.value)): the machines may still reach it. "
-                    + "\(CrewMachines.advised("kill \($0.key)", session: here.session)) and \(CrewMachines.advised("rm \($0.key)", session: here.session)) in a terminal of this Mac end it." }.joined() + othersNow + markedNow + keptNow
+                + unsure.sorted { $0.key < $1.key }.map { notTold($0.key, $0.value) }.joined() + othersNow + markedNow + keptNow
+        }
+        private func notTold(_ address: String, _ why: String) -> String {
+            let said = " \(address) was told to end, but wooloo could not read whether it did (\(why)): the machines may still reach it."
+            guard let kill = CrewMachines.advised("kill", terminal: address, session: here.session),
+                  let remove = CrewMachines.advised("rm", terminal: address, session: here.session) else { return said }
+            return said + " \(kill) and \(remove) in a terminal of this Mac end it."
         }
         private var hasDoneNothing: Bool { ended.isEmpty && removed.isEmpty && alive.isEmpty && unsure.isEmpty }
         var openMessagesNow: String { openMessages.map { " \($0)." }.joined() }
