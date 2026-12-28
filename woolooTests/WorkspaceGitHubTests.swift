@@ -111,6 +111,51 @@ final class WorkspaceGitHubTests: XCTestCase {
         XCTAssertFalse(model.isLoading)
     }
 
+    /// The section takes half the column only for rows to list; a sign-in, an error or nothing open takes what it says (#585).
+    func testOnlyAListTakesRoomFromTheFiles() async {
+        let fixture = GitHubReadFixture()
+        let model = WorkspaceGitHubModel(loadRepository: { _ in await fixture.repository },
+                                         loadItems: { location, kind, _ in try await fixture.read(location, kind: kind) })
+        let location = WorkspaceFileLocation(machine: nil, session: "s", workspaceID: "w", workspaceLabel: "w", root: "/one")
+        XCTAssertFalse(model.needsRoom, "nothing is known yet")
+        await model.load(location, kind: .issues)
+        XCTAssertTrue(model.needsRoom)
+        // An error over earlier rows still lists them; a list with nothing in it does not.
+        await fixture.fail()
+        await model.load(location, kind: .issues, refresh: true)
+        XCTAssertNotNil(model.error)
+        XCTAssertTrue(model.needsRoom)
+        await model.load(location, kind: .prs)
+        XCTAssertNil(model.items)
+        XCTAssertFalse(model.needsRoom, "only the error to show")
+        await model.load(location, kind: .issues)
+        model.showsDetail = true
+        let closed = GitHubReadFixture()
+        await closed.closeAll()
+        let empty = WorkspaceGitHubModel(loadRepository: { _ in await closed.repository },
+                                         loadItems: { location, kind, _ in try await closed.read(location, kind: kind) })
+        await empty.load(location, kind: .issues)
+        XCTAssertEqual(empty.items, [])
+        XCTAssertFalse(empty.needsRoom)
+        empty.showsDetail = true
+        XCTAssertTrue(empty.needsRoom, "an open issue is read in the same room as before")
+    }
+
+    func testTheSectionsHeightFollowsWhatItShows() {
+        func panel(applies: Bool = true, folded: Bool = false, room: Bool = false) -> GitHubPanelHeight {
+            GitHubPanelHeight(applies: applies, folded: folded, needsRoom: room)
+        }
+        XCTAssertEqual(panel(applies: false, room: true).height(in: 700, chosen: 300), 0)
+        XCTAssertNil(panel().height(in: 700, chosen: 300), "its content's own height")
+        XCTAssertNil(panel(folded: true, room: true).height(in: 700, chosen: nil))
+        let list = panel(room: true)
+        XCTAssertEqual(list.height(in: 700, chosen: nil), 350)
+        XCTAssertEqual(list.height(in: 700, chosen: 240), 240)
+        XCTAssertEqual(list.height(in: 700, chosen: 40), 160)
+        XCTAssertEqual(list.height(in: 700, chosen: 690), 510, "Explorer keeps its minimum")
+        XCTAssertEqual(list.height(in: 200, chosen: nil), 160)
+    }
+
     func testFailedNewContextNeverShowsPreviousSpacesResults() async {
         let fixture = GitHubReadFixture()
         let model = model(fixture)

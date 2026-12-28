@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 
 /// A Herdr surface laid out for Core Text. Every glyph is placed at its cell's origin, so
@@ -245,6 +246,10 @@ struct TerminalPaneView: NSViewRepresentable {
     var openFileLink: ((TerminalFileReference, String, WorkspaceTerminalPath) -> Void)? = nil
     /// Reads plain text from a pane's client scrollback (start inclusive, end column exclusive).
     var readSelectedText: ((String, UInt64, Int, Int, Int, Int) -> String?)? = nil
+    /// Told the rows of a pane's scrollback with text selected, or nil, when they change.
+    var onSelectionChanged: ((TerminalSelectedRows?) -> Void)? = nil
+    /// Asks for the older lines of a pane that may not have them yet.
+    var loadHistory: ((String) -> Void)? = nil
     /// Copy without a selection sends ⌘C to the program. herdr-core terminals tell programs
     /// they run in Ghostty, which does this, so Codex leaves the copying to ⌘C there.
     var forwardsCopyShortcut = false
@@ -279,6 +284,8 @@ struct TerminalPaneView: NSViewRepresentable {
         view.fileLinks = fileLinks
         view.openFileLink = openFileLink
         view.readSelectedText = readSelectedText
+        view.onSelectionChanged = onSelectionChanged
+        view.loadHistory = loadHistory
         view.forwardsCopyShortcut = forwardsCopyShortcut
         view.onPresentSurface = onPresentSurface
         view.sendPopupInput = sendPopupInput
@@ -334,6 +341,8 @@ struct TerminalPaneView: NSViewRepresentable {
         view.fileLinks = fileLinks
         view.openFileLink = openFileLink
         view.readSelectedText = readSelectedText
+        view.onSelectionChanged = onSelectionChanged
+        view.loadHistory = loadHistory
         view.forwardsCopyShortcut = forwardsCopyShortcut
         view.onPresentSurface = onPresentSurface
         view.sendPopupInput = sendPopupInput
@@ -1136,6 +1145,35 @@ struct TerminalScrollAccumulator {
     }
 }
 
+/// What an event does not say about its key, read from a keyboard layout.
+enum TerminalKeyboardLayout {
+    /// The data of the layout in use, which is the one under an input method. Main thread.
+    static func current() -> Data? { data(of: TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue()) }
+
+    static func data(of source: TISInputSource?) -> Data? {
+        guard let source, let pointer = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        return Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue() as Data
+    }
+
+    /// What the key types in `layout` with these Carbon modifiers, and whether it is a dead key that waits for another.
+    static func translate(_ keyCode: UInt16, modifiers: Int, in layout: Data, deadKeys: Bool = true) -> (text: String, isDead: Bool) {
+        var state: UInt32 = 0, length = 0, characters = [UniChar](repeating: 0, count: 8)
+        layout.withUnsafeBytes { bytes in
+            guard let header = bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return }
+            _ = UCKeyTranslate(header, keyCode, UInt16(kUCKeyActionDown), UInt32(modifiers >> 8), UInt32(LMGetKbdType()),
+                               deadKeys ? 0 : OptionBits(kUCKeyTranslateNoDeadKeysMask), &state, characters.count,
+                               &length, &characters)
+        }
+        return (String(utf16CodeUnits: characters, count: length), state != 0)
+    }
+
+    /// Whether `layout` has Latin letters: a key that types "a" or, on Vietnamese, only "c". Russian, Greek, Hebrew and
+    /// Arabic have neither, and there the control code is all that says which letter a ⌃ chord stands for.
+    static func typesLatin(_ layout: Data) -> Bool {
+        (UInt16(0)...50).contains { ["a", "c"].contains(translate($0, modifiers: 0, in: layout).text) }
+    }
+}
+
 /// The key-name subset supported by Herdr's semantic input codec. Command shortcuts and
 /// text/IME commits stay with AppKit; Ctrl/Option chords retain every supported modifier.
 enum TerminalKeyInput {
@@ -1152,7 +1190,7 @@ enum TerminalKeyInput {
         return "f\(scalar - 0xF703)"
     }
 
-    static func name(for event: NSEvent) -> String? {
+    static func name(for event: NSEvent, layout: () -> Data? = TerminalKeyboardLayout.current) -> String? {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard !modifiers.contains(.command) else { return nil }
         let key: String
@@ -1163,12 +1201,19 @@ enum TerminalKeyInput {
             // dead keys and symbols). Only Control turns printable keys into
             // terminal chords; Option still modifies special keys above.
             guard modifiers.contains(.control),
-                  event.characters?.isEmpty == false,
                   let characters = event.charactersIgnoringModifiers?.lowercased(),
-                  characters.unicodeScalars.count == 1,
                   let scalar = characters.unicodeScalars.first,
                   !CharacterSet.controlCharacters.contains(scalar),
                   !(0xF700...0xF8FF).contains(scalar.value) else { return nil }
+            let typed = event.characters ?? ""
+            if typed.isEmpty, isDead(event, in: layout()) { return nil }
+            if let control = latinKey(for: event, layout: layout) ?? accentKey(for: event, scalar, in: layout) {
+                let option = modifiers.contains(.option) ? "alt+" : ""
+                // Shift chose the accent or the symbol, but it is part of a chord on a letter.
+                let shift = ("a"..."z").contains(control) && modifiers.contains(.shift) ? "shift+" : ""
+                return "ctrl+" + option + shift + control
+            }
+            guard characters.unicodeScalars.count == 1 else { return nil }
             // AppKit's ignoring-modifiers text retains the layout's Shift-produced symbol
             // (e.g. ? or +). Do not replace it with a US key-code lookup or Option's glyph.
             key = characters
@@ -1178,6 +1223,53 @@ enum TerminalKeyInput {
         if modifiers.contains(.option) { parts.append("alt") }
         if modifiers.contains(.shift) { parts.append("shift") }
         return (parts + [key]).joined(separator: "+")
+    }
+
+    /// The key that a ⌃ chord stands for where the layout has no Latin letter for it: the one of the control code it gives,
+    /// as in Terminal (#581). ⌃С on Russian is ⌃C; and on a layout without Latin letters, any key: ⌃; on Greek is ⌃Q and
+    /// ⌃Х on Russian is ESC. With Shift an ASCII symbol is itself (⌃⇧ and the key of `]` on Arabic). Nil for a letter of a
+    /// Latin layout: German gives ⌃Ö the code of ⌃\, and Italian Pro gives ⌃Ò the one of Return.
+    static func latinKey(for event: NSEvent, layout: () -> Data? = TerminalKeyboardLayout.current) -> String? {
+        guard event.modifierFlags.contains(.control), let text = event.characters else { return nil }
+        return latinKey(for: event, underControl: text, layout: layout)
+    }
+
+    /// The same for a key pressed without ⌃, by what the layout gives with it.
+    static func latinKeyWithoutControl(for event: NSEvent, layout: () -> Data? = TerminalKeyboardLayout.current) -> String? {
+        guard let data = layout() else { return nil }
+        return latinKey(for: event, underControl: TerminalKeyboardLayout.translate(event.keyCode, modifiers: controlKey, in: data).text,
+                        layout: { data })
+    }
+
+    private static func latinKey(for event: NSEvent, underControl text: String, layout: () -> Data?) -> String? {
+        guard let key = event.charactersIgnoringModifiers?.lowercased().unicodeScalars.first, !("a"..."z").contains(key),
+              !CharacterSet.controlCharacters.contains(key), !(0xF700...0xF8FF).contains(key.value),
+              text.utf8.count == 1, let typed = text.unicodeScalars.first else { return nil }
+        // Some layouts give the letter itself, such as Ukrainian for ⌃⌥С.
+        let control = typed.properties.isAlphabetic ? typed.value & 0x1f : typed.value
+        guard (1..<0x20).contains(control), !key.isASCII || control <= 26 && !event.modifierFlags.contains(.shift) else { return nil }
+        let isOtherScript = control <= 26 && key.properties.isAlphabetic
+            && String(key).range(of: "\\p{Script=Latin}", options: .regularExpression) == nil
+        guard isOtherScript || layout().map({ !TerminalKeyboardLayout.typesLatin($0) }) == true else { return nil }
+        return String(UnicodeScalar(UInt8(control) + 0x40)).lowercased()
+    }
+
+    /// The key of the control code that the layout gives a chord on an accent, as in Terminal: ⌃´ on Latin American, where
+    /// a US keyboard has `[`, is ESC (#581). An accent that is ASCII (` ' ^) keeps its name, because programs bind those.
+    private static func accentKey(for event: NSEvent, _ key: Unicode.Scalar, in layout: () -> Data?) -> String? {
+        guard !key.isASCII, let typed = event.characters?.utf8, typed.count == 1, let control = typed.first,
+              (1..<0x20).contains(control), isDead(event, in: layout()) else { return nil }
+        return String(UnicodeScalar(control + 0x40)).lowercased()
+    }
+
+    /// `characters` is empty for a dead key, whose chord stays AppKit's, and also where the layout has no control
+    /// character for a key: ⌃- on Latin American, which the program must get (#574). Only the layout tells them apart.
+    /// Some keys are dead only with ⌃ or ⌃⌥ held, on Canadian CSA for example (#581).
+    private static func isDead(_ event: NSEvent, in layout: Data?) -> Bool {
+        guard let layout else { return false }
+        let shift = event.modifierFlags.contains(.shift) ? shiftKey : 0
+        let held = shift | controlKey | (event.modifierFlags.contains(.option) ? optionKey : 0)
+        return [shift, held].contains { TerminalKeyboardLayout.translate(event.keyCode, modifiers: $0, in: layout).isDead }
     }
 }
 
@@ -1237,6 +1329,8 @@ final class HerdrTerminalTextView: NSTextView {
     var fileLinks: TerminalFileLinks?
     var openFileLink: ((TerminalFileReference, String, WorkspaceTerminalPath) -> Void)?
     var readSelectedText: ((String, UInt64, Int, Int, Int, Int) -> String?)?
+    var onSelectionChanged: ((TerminalSelectedRows?) -> Void)?
+    var loadHistory: ((String) -> Void)?
     weak var dropOverlay: TerminalDropOverlayView?
     private var heldMouse: (paneID: String, button: UInt64)?
     private var scroll = TerminalScrollAccumulator()
@@ -1249,14 +1343,18 @@ final class HerdrTerminalTextView: NSTextView {
     /// The live selection lives in cell coordinates, so screen updates never move it.
     /// When `selectionScrollGeneration` is non-nil, these are pane-local absolute history
     /// coordinates `(row: absRow, column: 0...inner.width)`.
-    private var selectionAnchor: GridPoint?
-    private var selectionHead: GridPoint?
+    private var selectionAnchor: GridPoint? { didSet { reportSelection() } }
+    private var selectionHead: GridPoint? { didSet { reportSelection() } }
     /// Non-nil when the live selection tracks client-side scrollback (`herdr-core`).
-    private var selectionScrollGeneration: UInt64?
+    private var selectionScrollGeneration: UInt64? { didSet { reportSelection() } }
     /// The pane a selection began in; it stays inside that pane's content, as with split panes in
     /// Ghostty or iTerm2. Nil without panes, or while a popup holds the selection.
     private var selectionPaneID: String?
     private var isSelectingCells = false
+    /// The selection is what Select All made: older lines that come belong to it.
+    private var isEverythingSelected = false { didSet { reportSelection() } }
+    /// The drag that selects has asked for the lines above the first row.
+    private var dragAskedForHistory = false
     private nonisolated(unsafe) var dragAutoscrollTimer: Timer?
     private var lastDragLocationInWindow: NSPoint?
     /// The link under the pointer while Command is held, underlined until either changes.
@@ -1488,6 +1586,7 @@ final class HerdrTerminalTextView: NSTextView {
         }
         drawGraphics(in: dirtyRect, behindText: false)
         drawScrollbackIndicators(in: context, dirtyRect: dirtyRect)
+        drawHistoryNotices(in: context, dirtyRect: dirtyRect)
         if let surface, let popup = surface.popup, let geometry = popup.geometry(cols: surface.width, rows: surface.height) {
             context.saveGState()
             context.addRect(bounds)
@@ -1570,6 +1669,36 @@ final class HerdrTerminalTextView: NSTextView {
                       height: thumbHeight)
     }
 
+    private static let historyNotice = NSAttributedString(string: "Loading earlier output…", attributes: [
+        .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)])
+
+    /// Where a pane says that its older lines are on their way: over the middle of its first rows. Nil without room for it.
+    static func historyNoticeRect(in paneRect: NSRect) -> NSRect? {
+        let text = historyNotice.size()
+        let size = NSSize(width: ceil(text.width) + 16, height: ceil(text.height) + 4)
+        guard paneRect.width >= size.width + 8, paneRect.height >= size.height * 2 else { return nil }
+        return NSRect(x: (paneRect.midX - size.width / 2).rounded(), y: paneRect.minY + 3, width: size.width, height: size.height)
+    }
+
+    private func historyNoticeRects(for surface: HerdrSurface?) -> [String: NSRect] {
+        guard let surface else { return [:] }
+        return surface.paneScrollback.reduce(into: [:]) { rects, pane in
+            guard pane.value.isLoadingHistory, let cells = surface.paneInnerRects[pane.key], cells.width > 0, cells.height > 0 else { return }
+            rects[pane.key] = Self.historyNoticeRect(in: pixelRect(cells))
+        }
+    }
+
+    private func drawHistoryNotices(in context: CGContext, dirtyRect: NSRect) {
+        for rect in historyNoticeRects(for: surface).values where rect.intersects(dirtyRect) {
+            context.addPath(CGPath(roundedRect: rect, cornerWidth: 5, cornerHeight: 5, transform: nil))
+            context.setFillColor((theme.terminalBackground.blended(withFraction: 0.2, of: theme.terminalForeground) ?? theme.terminalBackground).cgColor)
+            context.fillPath()
+            let text = NSMutableAttributedString(attributedString: Self.historyNotice)
+            text.addAttribute(.foregroundColor, value: theme.terminalForeground, range: NSRange(location: 0, length: text.length))
+            text.draw(at: NSPoint(x: rect.minX + 8, y: rect.minY + 2))
+        }
+    }
+
     private func scrollbackIndicatorRects(for surface: HerdrSurface?) -> [String: NSRect] {
         guard let surface, !surface.paneScrollback.isEmpty else { return [:] }
         var rects: [String: NSRect] = [:]
@@ -1591,6 +1720,21 @@ final class HerdrTerminalTextView: NSTextView {
             context.addPath(CGPath(roundedRect: thumbRect, cornerWidth: radius, cornerHeight: radius, transform: nil))
             context.fillPath()
         }
+    }
+
+    private var reportedSelection: TerminalSelectedRows?
+
+    private func reportSelection() {
+        var selection: TerminalSelectedRows?
+        if let pane = selectionPaneID, let generation = selectionScrollGeneration, let selectionAnchor, let selectionHead,
+           selectionAnchor != selectionHead {
+            selection = TerminalSelectedRows(paneID: pane, generation: generation,
+                                             rows: min(selectionAnchor, selectionHead).row...max(selectionAnchor, selectionHead).row,
+                                             isAll: isEverythingSelected)
+        }
+        guard selection != reportedSelection else { return }
+        reportedSelection = selection
+        onSelectionChanged?(selection)
     }
 
     func clearTerminalSelection() {
@@ -1623,7 +1767,7 @@ final class HerdrTerminalTextView: NSTextView {
         let splitsChanged = self.surface?.splits != surface.splits
         let popupChanged = self.surface?.popup?.terminalID != surface.popup?.terminalID
         let previousScrollback = self.surface?.paneScrollback
-        let previousIndicators = scrollbackIndicatorRects(for: self.surface)
+        let previousIndicators = scrollbackIndicatorRects(for: self.surface), previousNotices = historyNoticeRects(for: self.surface)
         if let selectionPaneID, surface.paneInnerRects[selectionPaneID] != self.surface?.paneInnerRects[selectionPaneID] {
             // The pane closed or moved, so the selection no longer covers the text it was made on.
             clearTerminalSelection()
@@ -1640,14 +1784,33 @@ final class HerdrTerminalTextView: NSTextView {
         var selectionViewportMoved = false
         if let selectionPaneID, let generation = selectionScrollGeneration {
             let newScroll = surface.paneScrollback[selectionPaneID]
-            if newScroll == nil || newScroll?.generation != generation {
+            if let newScroll, newScroll.generation != generation, let move = newScroll.move, move.from == generation,
+               let anchor = selectionAnchor, let head = selectionHead,
+               isEverythingSelected || move.covers(min(anchor, head).row...max(anchor, head).row) {
+                // Another attachment took the pane's place: the selection stays on its text. Where that was not found, it goes.
+                // Everything stays everything.
+                func moved(_ point: GridPoint) -> GridPoint { GridPoint(row: move.row(point.row), column: point.column) }
+                if isEverythingSelected {
+                    let all = move.everything(to: (head.row, head.column), in: newScroll)
+                    selectionAnchor = GridPoint(row: all.start.row, column: all.start.column)
+                    selectionHead = GridPoint(row: all.end.row, column: all.end.column)
+                    // What was copied before had fewer lines.
+                    selectedSnapshot = nil
+                } else {
+                    selectionAnchor = moved(anchor)
+                    selectionHead = moved(head)
+                }
+                selectionScrollGeneration = newScroll.generation
+                selectionViewportMoved = true
+            }
+            if newScroll == nil || newScroll?.generation != selectionScrollGeneration {
                 clearTerminalSelection()
             } else if let anchor = selectionAnchor, let head = selectionHead, let newScroll {
                 let tail = max(anchor, head)
                 if tail.row < newScroll.minRow || (anchor != head && tail.row == newScroll.minRow && tail.column == 0) {
                     clearTerminalSelection()
                 } else {
-                    selectionViewportMoved = previousScrollback?[selectionPaneID]?.topRow != newScroll.topRow
+                    selectionViewportMoved = selectionViewportMoved || previousScrollback?[selectionPaneID]?.topRow != newScroll.topRow
                 }
             }
         }
@@ -1683,6 +1846,10 @@ final class HerdrTerminalTextView: NSTextView {
                     setNeedsDisplay(newRect.insetBy(dx: -2, dy: -2))
                 }
             }
+        }
+        let currentNotices = historyNoticeRects(for: surface)
+        if previousNotices != currentNotices {
+            for rect in Array(previousNotices.values) + Array(currentNotices.values) { setNeedsDisplay(rect.insetBy(dx: -2, dy: -2)) }
         }
         if selectionViewportMoved {
             if isSelectingCells, let location = lastDragLocationInWindow {
@@ -1878,6 +2045,12 @@ final class HerdrTerminalTextView: NSTextView {
         return surfacePos
     }
 
+    /// The panes of a core have a scrollback from their first picture on; those of the TUI never have one.
+    private func awaitsPicture(_ pane: String?) -> Bool {
+        guard let pane, let surface, surface.popup == nil, !surface.paneScrollback.isEmpty else { return false }
+        return surface.paneScrollback[pane] == nil
+    }
+
     private func beginCellSelection(with event: NSEvent, in grid: TerminalGrid) {
         window?.makeFirstResponder(self)
         guard grid.width > 0, grid.height > 0 else { return }
@@ -1895,10 +2068,12 @@ final class HerdrTerminalTextView: NSTextView {
             && !reportsMouse(at: event)
         selectionPaneID = pane
         selectionScrollGeneration = scrollback?.generation
+        isEverythingSelected = false
+        dragAskedForHistory = false
         selectedSnapshot = nil
         let bounds = selectionBounds
-        if pane != nil && bounds == nil {
-            // A pane without content cells has nothing to select.
+        if pane != nil && bounds == nil || awaitsPicture(pane) {
+            // A pane without content cells, or whose picture has not come, has nothing to select.
             selectionAnchor = nil
             selectionHead = nil
             selectionScrollGeneration = nil
@@ -2000,6 +2175,7 @@ final class HerdrTerminalTextView: NSTextView {
             stopDragAutoscroll()
             lastDragLocationInWindow = nil
             isSelectingCells = false
+            isEverythingSelected = false
             // The popup's content, or the focused pane's when the tab is split.
             selectionPaneID = surface?.popup == nil && surface?.paneInnerRects[paneID] != nil ? paneID : nil
             if let inner = selectionBounds,
@@ -2007,15 +2183,22 @@ final class HerdrTerminalTextView: NSTextView {
                let pane = selectionPaneID,
                let scrollback = surface?.paneScrollback[pane],
                scrollback.totalRows > 0 {
+                if !scrollback.isAlternateScreen { loadHistory?(pane) }
                 selectionScrollGeneration = scrollback.generation
                 selectionAnchor = GridPoint(row: scrollback.minRow, column: 0)
                 selectionHead = GridPoint(row: scrollback.minRow + scrollback.totalRows - 1,
                                           column: max(inner.width, scrollback.cols))
+                isEverythingSelected = true
                 selectedSnapshot = nil
                 needsDisplay = true
                 return
             }
             selectionScrollGeneration = nil
+            guard !awaitsPicture(selectionPaneID) else {
+                (selectionAnchor, selectionHead, selectedSnapshot) = (nil, nil, nil)
+                needsDisplay = true
+                return
+            }
             if let inner = selectionBounds {
                 selectionAnchor = GridPoint(row: inner.y, column: inner.x)
                 selectionHead = GridPoint(row: inner.y + inner.height - 1, column: inner.x + inner.width)
@@ -2342,7 +2525,11 @@ final class HerdrTerminalTextView: NSTextView {
         let kind: HerdrMouseEvent.Kind
         let overshoot: CGFloat
         if point.y < paneTop {
-            guard scrollback.topRow > scrollback.minRow else { return }
+            guard scrollback.topRow > scrollback.minRow else {
+                // Older lines may still be on the server, as for a scroll past the top. The drag goes on when they come.
+                if !dragAskedForHistory { dragAskedForHistory = true; loadHistory?(pane) }
+                return
+            }
             kind = .scrollUp
             overshoot = paneTop - point.y
         } else if point.y > paneBottom {

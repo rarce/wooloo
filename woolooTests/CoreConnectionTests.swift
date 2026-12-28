@@ -142,16 +142,22 @@ final class CoreConnectionTests: XCTestCase {
         let ended = expectation(description: "closed")
         var events: [CoreEvent] = []
         var lines = CoreEventLines()
+        let taken = Counter()
         connection.route(channel: channel, onData: { data in
+            taken.add(data.count)
             events += lines.append(data)
             if !events.isEmpty { received.fulfill() }
         }, onClose: { ended.fulfill() })
         server.emit(type: "created", terminal: "t2")
         wait(for: [received], timeout: 5)
+        // Before the end: a closed stream is not credited what it was still owed.
+        let deadline = Date().addingTimeInterval(5)
+        while core.lock.withLock({ server.credits[channel] ?? 0 }) < taken.value, Date() < deadline { usleep(2_000) }
+        XCTAssertGreaterThan(taken.value, 0)
+        XCTAssertEqual(core.lock.withLock { server.credits[channel] }, taken.value)
         server.closeChannel(channel)
         wait(for: [ended], timeout: 5)
         XCTAssertEqual(events.first?.type, "created")
-        XCTAssertGreaterThan(server.credits[channel] ?? 0, 0)
     }
 
     /// Core sends an attach's replay right after the reply, and the reader may handle it before
@@ -175,7 +181,7 @@ final class CoreConnectionTests: XCTestCase {
         connection.route(channel: probe.channel, onData: { _ in probed.fulfill() }, onClose: {})
         server.send(Data("p".utf8), on: probe.channel)
         wait(for: [probed], timeout: 5)
-        XCTAssertNil(server.credits[attached.channel], "Bytes nobody took yet are not credited, so Core holds the rest")
+        XCTAssertNil(core.lock.withLock { server.credits[attached.channel] }, "Bytes nobody took yet are not credited, so Core holds the rest")
 
         var received = Data()
         var order: [String] = []
@@ -188,8 +194,8 @@ final class CoreConnectionTests: XCTestCase {
         XCTAssertEqual(connection.presentationBytesReceived, 13)
         XCTAssertEqual(order, ["replay ", "100x30", "screen"], "A resize applies between the bytes around it")
         let deadline = Date().addingTimeInterval(5)
-        while (server.credits[attached.channel] ?? 0) < 13, Date() < deadline { usleep(10_000) }
-        XCTAssertEqual(server.credits[attached.channel], 13, "Handed-over bytes are credited")
+        while core.lock.withLock({ server.credits[attached.channel] ?? 0 }) < 13, Date() < deadline { usleep(10_000) }
+        XCTAssertEqual(core.lock.withLock { server.credits[attached.channel] }, 13, "Handed-over bytes are credited")
         server.send(Data(" new".utf8), on: attached.channel)
         wait(for: [more], timeout: 5)
         XCTAssertEqual(String(decoding: received, as: UTF8.self), "replay screen new")
@@ -239,6 +245,53 @@ final class CoreConnectionTests: XCTestCase {
         var received = Data()
         connection.route(channel: channel, onData: { received.append($0) }, onClose: {})
         XCTAssertTrue(received.isEmpty, "A closed stream's bytes are not kept for a route")
+    }
+
+    func testCallsThatWereBegunAreAnsweredInAnyOrder() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1"), CoreTerminal(address: "t2")]
+        core.heldReplies = ["terminal.attach"]
+        let server = core.connect(), connection = CoreConnection(transport: server)
+        try connection.open()
+        defer { connection.close() }
+        let told = ["t1", "t2", "t3"].map { XCTestExpectation(description: $0) }
+        let calls = try zip(["t1", "t2", "t1"], told).map { terminal, told in
+            try connection.begin("terminal.attach", ["terminal": terminal, "cols": 80, "rows": 24]) { told.fulfill() }
+        }
+        XCTAssertNil(try connection.take(calls[0], as: CoreAttachResult.self), "Not answered yet")
+        server.releaseReply(1)
+        wait(for: [told[1]], timeout: 5)
+        XCTAssertNil(try connection.take(calls[0], as: CoreAttachResult.self))
+        let (second, generation) = try XCTUnwrap(try connection.take(calls[1], as: CoreAttachResult.self))
+        XCTAssertEqual(second.terminal.address, "t2")
+        XCTAssertEqual(connection.channelGeneration(second.channel), generation)
+        server.releaseReply(0)
+        wait(for: [told[0]], timeout: 5)
+        XCTAssertEqual(try connection.take(calls[0], as: CoreAttachResult.self)?.result.terminal.address, "t1")
+        // The connection ends under the last one.
+        server.close()
+        wait(for: [told[2]], timeout: 5)
+        XCTAssertThrowsError(try connection.take(calls[2], as: CoreAttachResult.self)) { XCTAssertEqual($0 as? CoreProtocolError, .closed) }
+    }
+
+    /// As `open`, a call that was begun is given up after its time, and the stream that a late answer opens is closed.
+    func testACallThatWasBegunTimesOut() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        core.heldReplies = ["terminal.attach"]
+        let server = core.connect(), connection = CoreConnection(transport: server)
+        try connection.open()
+        defer { connection.close() }
+        let call = try connection.begin("terminal.attach", ["terminal": "t1", "cols": 80, "rows": 24], timeout: 0.05, onReply: {})
+        usleep(60_000)
+        XCTAssertThrowsError(try connection.take(call, as: CoreAttachResult.self)) {
+            XCTAssertEqual($0 as? CoreProtocolError, .timedOut("terminal.attach"))
+        }
+        let channel = try XCTUnwrap(server.attachChannels.first)
+        server.releaseReplies()
+        let deadline = Date().addingTimeInterval(5)
+        while !server.recordedFrames().contains(where: { $0.channel == channel && $0.kind == .close }), Date() < deadline { usleep(10_000) }
+        XCTAssertTrue(server.recordedFrames().contains { $0.channel == channel && $0.kind == .close })
     }
 
     /// A call that is not to be cancelled times out as it always did: nothing else is sent, and the
@@ -1052,6 +1105,49 @@ final class CoreConnectionTests: XCTestCase {
         watcher.cancel()
         wait(for: [stopped], timeout: 5)
         XCTAssertEqual(seen.snapshots.map { $0.tabs.map(\.tabID) }, [["tab-t1"], ["tab-t1", "tab-t2"]])
+    }
+
+    /// The thread that reads a transport may learn of its end long after `close()`. Nobody may take the connection for an
+    /// open one in between, and what waits on it still ends once.
+    func testAConnectionIsClosedAsSoonAsCloseReturns() throws {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        core.heldReplies = ["terminal.list"]
+        let transport = LateEndTransport(core.connect())
+        let connection = CoreConnection(transport: transport)
+        try connection.open()
+        defer { transport.letItEnd() }
+        let attached = try connection.call("terminal.attach", ["terminal": "t1"], as: CoreAttachResult.self)
+        let streamEnded = expectation(description: "the stream ended")
+        streamEnded.assertForOverFulfill = true
+        connection.route(channel: attached.channel, onData: { _ in }, onClose: {
+            connection.close() // from a callback, too
+            streamEnded.fulfill()
+        })
+        let callEnded = expectation(description: "the waiting call ended")
+        Thread {
+            do {
+                _ = try connection.callRaw("terminal.list", timeout: 30)
+                XCTFail("Nothing answered it")
+            } catch CoreProtocolError.closed {} catch { XCTFail("\(error)") }
+            callEnded.fulfill()
+        }.start()
+        let deadline = Date().addingTimeInterval(5)
+        while !core.lock.withLock({ core.calls.contains { $0.method == "terminal.list" } }), Date() < deadline { usleep(1_000) }
+
+        connection.close()
+        XCTAssertTrue(connection.isClosed)
+        connection.close()
+        XCTAssertThrowsError(try connection.callRaw("terminal.get", timeout: 30)) { error in
+            guard case CoreProtocolError.closed = error else { return XCTFail("\(error)") }
+        }
+        var lateRoute = 0
+        connection.route(channel: 99, onData: { _ in }, onClose: { lateRoute += 1 })
+        XCTAssertEqual(lateRoute, 1, "A stream routed on a closed connection ends at once")
+
+        transport.letItEnd()
+        wait(for: [streamEnded, callEnded], timeout: 5)
+        XCTAssertEqual(lateRoute, 1)
     }
 
     func testClosingTheEventSubscriptionDisconnectsTheWatcher() throws {
@@ -2150,4 +2246,360 @@ extension CoreConnectionTests {
         connection.retireInput(generation: secondGeneration)
         XCTAssertEqual(connection.retiredInputGenerationCount, 0)
     }
+}
+
+/// When and how a stream's bytes are credited back (#471). The fake core returns about one frame per read, as a real
+/// one's output comes, and answers `hasInput` from its queue, so nothing here depends on how fast the machine is.
+extension CoreConnectionTests {
+    private static let frame = 4096
+
+    /// A connection with `count` streams attached. Route them before sending.
+    private func streams(_ count: Int, window: Bool = false, transport: (FakeCoreServer) -> CoreTransport = { $0 }) throws
+        -> (core: FakeCore, server: FakeCoreServer, connection: CoreConnection, channels: [UInt32]) {
+        let core = FakeCore()
+        core.terminals = [CoreTerminal(address: "t1")]
+        let server = core.connect()
+        server.readLimit = CoreFrame.headerLength + Self.frame
+        server.enforcesWindow = window
+        let connection = CoreConnection(transport: transport(server))
+        try connection.open()
+        addTeardownBlock { connection.close() }
+        let channels = try (0..<count).map { _ in try attach(connection) }
+        return (core, server, connection, channels)
+    }
+
+    private func attach(_ connection: CoreConnection) throws -> UInt32 {
+        try connection.call("terminal.attach", ["terminal": "t1"], as: CoreAttachResult.self).channel
+    }
+
+    private func credited(_ core: FakeCore, _ server: FakeCoreServer, _ channel: UInt32) -> Int {
+        core.lock.withLock { server.credits[channel] ?? 0 }
+    }
+
+    /// Waits until `channel` was credited `bytes`, then checks with one more call that no more follows.
+    private func assertCredited(_ bytes: Int, _ core: FakeCore, _ server: FakeCoreServer, _ connection: CoreConnection, _ channel: UInt32,
+                                _ message: String = "", line: UInt = #line) throws {
+        let deadline = Date().addingTimeInterval(20)
+        while credited(core, server, channel) < bytes, Date() < deadline { usleep(2_000) }
+        _ = try attach(connection)
+        XCTAssertEqual(credited(core, server, channel), bytes, message, line: line)
+    }
+
+    func testABurstIsCreditedInFewFramesAndExactly() throws {
+        let (core, server, connection, channels) = try streams(1)
+        connection.route(channel: channels[0], onData: { _ in }, onClose: {})
+        // Ends below the threshold: the rest is owed once the stream goes quiet.
+        let burst = Array(repeating: Data(count: Self.frame), count: 1000) + [Data(count: 5)]
+        server.send(burst.map { (channels[0], $0) })
+        try assertCredited(1000 * Self.frame + 5, core, server, connection, channels[0])
+        let frames = core.lock.withLock { server.creditFrames }.map(\.bytes)
+        XCTAssertEqual(frames, Array(repeating: CoreConnection.creditThreshold, count: 125) + [5], "1001 DATA frames")
+    }
+
+    func testStreamsLongerThanTheWindowNeverStall() throws {
+        let window = CoreConnection.streamWindow
+        for (name, size, total) in [("small frames", 16, window + window / 4), ("large frames", 100_000, window * 6)] {
+            let (core, server, connection, channels) = try streams(1, window: true)
+            let taken = Counter()
+            connection.route(channel: channels[0], onData: { taken.add($0.count) }, onClose: {})
+            let count = total / size
+            server.send(Array(repeating: (channels[0], Data(count: size)), count: count))
+            try assertCredited(count * size, core, server, connection, channels[0], name)
+            XCTAssertEqual(taken.value, count * size, name)
+        }
+        let (core, server, connection, channels) = try streams(2, window: true)
+        for channel in channels { connection.route(channel: channel, onData: { _ in }, onClose: {}) }
+        server.send((0..<600).flatMap { index in channels.map { ($0, Data(count: index % 2 == 0 ? 100 : Self.frame)) } })
+        for channel in channels {
+            try assertCredited(300 * (100 + Self.frame), core, server, connection, channel, "two at once")
+        }
+    }
+
+    /// The quiet wait never comes while another stream goes on, so a small debt stays. The window is what lets its stream go on.
+    func testADebtHeldWhileAnotherStreamGoesOnDoesNotStallItsStream() throws {
+        let (core, server, connection, channels) = try streams(2, window: true)
+        let (quiet, busy) = (channels[0], channels[1])
+        let window = CoreConnection.streamWindow
+        let atTheEnd = Locked<Int?>(nil), taken = Counter()
+        connection.route(channel: quiet, onData: { _ in }, onClose: {})
+        connection.route(channel: busy, onData: { [weak self] data in
+            taken.add(data.count)
+            if taken.value == 3 * window, let self { atTheEnd.value = credited(core, server, quiet) }
+        }, onClose: {})
+        // What the quiet stream sends after the busy one's end is more than a whole window.
+        server.send([(quiet, Data(count: 1000))] + Array(repeating: (busy, Data(count: Self.frame)), count: 3 * window / Self.frame))
+        try assertCredited(3 * window, core, server, connection, busy)
+        XCTAssertEqual(atTheEnd.value, 0, "Held while the other stream went on")
+        server.send(Array(repeating: (quiet, Data(count: Self.frame)), count: window / Self.frame + 10))
+        try assertCredited(1000 + window + 10 * Self.frame, core, server, connection, quiet)
+    }
+
+    /// The same, with both sending at once: the debt is still there when its stream sends more than a window.
+    func testAStreamThatOwesALittleSendsMoreThanAWindowBesideABusyOne() throws {
+        let (core, server, connection, channels) = try streams(2, window: true)
+        for channel in channels { connection.route(channel: channel, onData: { _ in }, onClose: {}) }
+        let window = CoreConnection.streamWindow, frames = 2 * window / Self.frame
+        server.send([(channels[0], Data(count: 1000))]
+            + Array(repeating: (channels[1], Data(count: Self.frame)), count: frames)
+            + Array(repeating: (channels[0], Data(count: Self.frame)), count: frames))
+        try assertCredited(1000 + 2 * window, core, server, connection, channels[0])
+        try assertCredited(2 * window, core, server, connection, channels[1])
+        let first = core.lock.withLock { server.creditFrames }.first { $0.channel == channels[0] }
+        XCTAssertGreaterThanOrEqual(first?.bytes ?? 0, CoreConnection.creditThreshold, "Its first credit is not the small debt alone")
+    }
+
+    /// #561: a second stream that nobody sees leaves the line to the one shown. After the window that Core sends without credit,
+    /// it never has more than `streamWindow - heldBack` on the way, and nothing stalls or is lost.
+    func testAStreamHeldBackNeverHasMoreThanASmallPartOnTheWay() throws {
+        let (core, server, connection, channels) = try streams(2, window: true)
+        let (shown, second) = (channels[0], channels[1])
+        let window = CoreConnection.streamWindow, small = window - CoreConnection.heldBack, total = 6 * window
+        XCTAssertEqual(small, 64 * 1024)
+        connection.holdBack(channel: second, generation: connection.channelGeneration(second))
+        let taken = Counter(), mostAhead = Locked(0)
+        connection.route(channel: shown, onData: { _ in }, onClose: {})
+        connection.route(channel: second, onData: { [weak self] data in
+            taken.add(data.count)
+            guard let self else { return }
+            // What Core may still send past what came: its window, and all it was credited.
+            let ahead = window + credited(core, server, second) - taken.value
+            if taken.value > window { mostAhead.value = max(mostAhead.value, ahead) }
+        }, onClose: {})
+        server.send(Array(repeating: (second, Data(count: Self.frame)), count: total / Self.frame))
+        try assertCredited(total - CoreConnection.heldBack, core, server, connection, second, "All but what is held back")
+        XCTAssertEqual(taken.value, total, "Nothing stalls")
+        XCTAssertLessThanOrEqual(mostAhead.value, small)
+        XCTAssertGreaterThan(mostAhead.value, 0)
+
+        // Shown now: it is an ordinary stream, and the credit in the end is what it brought.
+        connection.payHeldBack(channel: second, generation: connection.channelGeneration(second))
+        try assertCredited(total, core, server, connection, second)
+        server.send(Array(repeating: (second, Data(count: Self.frame)), count: 2 * window / Self.frame))
+        try assertCredited(total + 2 * window, core, server, connection, second, "Nothing is held back after that")
+        connection.payHeldBack(channel: second, generation: connection.channelGeneration(second))
+        try assertCredited(total + 2 * window, core, server, connection, second, "Nor paid twice")
+    }
+
+    /// The history may be shorter than what is held back, and come before the stream is routed.
+    func testAShortStreamHeldBackIsPaidWhatItBrought() throws {
+        let (core, server, connection, channels) = try streams(1, window: true)
+        let generation = connection.channelGeneration(channels[0])
+        server.send(Data(count: 50_000), on: channels[0])
+        _ = try attach(connection)
+        connection.holdBack(channel: channels[0], generation: generation)
+        connection.route(channel: channels[0], onData: { _ in }, onClose: {})
+        try assertCredited(0, core, server, connection, channels[0])
+        connection.payHeldBack(channel: channels[0], generation: generation)
+        XCTAssertEqual(credited(core, server, channels[0]), 50_000, "Paid at once")
+        server.send(Data(count: 7), on: channels[0])
+        try assertCredited(50_007, core, server, connection, channels[0])
+    }
+
+    /// The stream is dropped before it is shown, and Core gives its number to another.
+    func testWhatWasHeldBackIsNotPaidToAnotherStream() throws {
+        let (core, server, connection, channels) = try streams(1)
+        let old = connection.channelGeneration(channels[0])
+        connection.holdBack(channel: channels[0], generation: old)
+        connection.route(channel: channels[0], onData: { _ in }, onClose: {})
+        server.send(Data(count: 1000), on: channels[0])
+        _ = try attach(connection)
+        connection.discard(channel: channels[0], ifActiveGeneration: old)
+        core.lock.withLock { server.recycledChannel = channels[0] }
+        XCTAssertEqual(try attach(connection), channels[0])
+        connection.route(channel: channels[0], onData: { _ in }, onClose: {})
+        connection.payHeldBack(channel: channels[0], generation: old)
+        server.send(Data(count: 5), on: channels[0])
+        try assertCredited(5, core, server, connection, channels[0])
+        // Nor is the new one held back for the old one.
+        connection.holdBack(channel: channels[0], generation: old)
+        server.send(Data(count: 6), on: channels[0])
+        try assertCredited(11, core, server, connection, channels[0])
+    }
+
+    /// Runs `body` while the reader is inside a handler that took `held` bytes of `channels[1]`, with 1000 bytes of
+    /// `channels[0]` handed over and not credited yet.
+    private func whileOwed(_ streams: (core: FakeCore, server: FakeCoreServer, connection: CoreConnection, channels: [UInt32]),
+                           held: Int = 1, _ body: (_ leave: DispatchSemaphore) throws -> Void) throws {
+        let (core, server, connection, channels) = streams
+        let entered = DispatchSemaphore(value: 0), leave = DispatchSemaphore(value: 0)
+        connection.route(channel: channels[0], onData: { _ in }, onClose: {})
+        connection.route(channel: channels[1], onData: { _ in entered.signal(); leave.wait() }, onClose: {})
+        defer { leave.signal() }
+        server.send([(channels[0], Data(count: 1000)), (channels[1], Data(count: held))])
+        XCTAssertEqual(entered.wait(timeout: .now() + 10), .success)
+        XCTAssertEqual(credited(core, server, channels[0]), 0, "Owed, not credited yet")
+        try body(leave)
+    }
+
+    func testCreditOwedToAClosedStreamIsDropped() throws {
+        let closings: [(String, (CoreConnection, UInt32) throws -> Void)] = [
+            ("discard", { $0.discard(channel: $1) }),
+            ("close", { try $0.send(CoreFrame(channel: $1, kind: .close, payload: Data())) }),
+            ("close of a generation", {
+                try $0.send(CoreFrame(channel: $1, kind: .close, payload: Data()), ifActiveGeneration: XCTUnwrap($0.channelGeneration($1)))
+            }),
+        ]
+        for (name, close) in closings {
+            let streams = try streams(2)
+            try whileOwed(streams) { _ in try close(streams.connection, streams.channels[0]) }
+            try assertCredited(1, streams.core, streams.server, streams.connection, streams.channels[1], name)
+            XCTAssertEqual(credited(streams.core, streams.server, streams.channels[0]), 0, name)
+        }
+        // From the core's side, with its CLOSE right behind the bytes.
+        let streams = try streams(2)
+        let closed = expectation(description: "closed")
+        streams.connection.route(channel: streams.channels[0], onData: { [server = streams.server, channel = streams.channels[0]] _ in
+            server.closeChannel(channel)
+        }, onClose: { closed.fulfill() })
+        streams.server.send(Data(count: 1000), on: streams.channels[0])
+        wait(for: [closed], timeout: 10)
+        _ = try attach(streams.connection)
+        XCTAssertEqual(credited(streams.core, streams.server, streams.channels[0]), 0, "closed by the core")
+    }
+
+    func testARecycledChannelIsNotCreditedForItsPredecessor() throws {
+        let streams = try streams(2)
+        let (core, server, connection, channels) = streams
+        let attached = expectation(description: "attached again")
+        try whileOwed(streams) { leave in
+            connection.discard(channel: channels[0])
+            core.lock.withLock { server.recycledChannel = channels[0] }
+            Thread.detachNewThread { [self] in
+                guard (try? attach(connection)) == channels[0] else { return }
+                connection.route(channel: channels[0], onData: { _ in }, onClose: {})
+                server.send(Data(count: 5), on: channels[0])
+                attached.fulfill()
+                leave.signal()
+            }
+            let deadline = Date().addingTimeInterval(10)
+            while core.lock.withLock({ server.recycledChannel != nil }), Date() < deadline { usleep(2_000) }
+            // Holds the reader once more, behind the attach's answer: the connection is never quiet, so the old
+            // debt is still there when the new stream's bytes are taken.
+            server.send(Data(count: 1), on: channels[1])
+        }
+        wait(for: [attached], timeout: 10)
+        try assertCredited(5, core, server, connection, channels[0])
+    }
+
+    /// #561: whoever opened a stream learns late that it ended, when its number may be another stream's.
+    func testAStreamIsKnownByTheGenerationItsReplyBrought() throws {
+        let (core, server, connection, channels) = try streams(1)
+        func open() throws -> (channel: UInt32, generation: UUID?) {
+            let opened = try connection.open("terminal.attach", ["terminal": "t1", "cols": 80, "rows": 24], as: CoreAttachResult.self)
+            return (opened.result.channel, opened.generation)
+        }
+        let first = try open()
+        XCTAssertNotEqual(first.channel, channels[0])
+        server.send(Data("old".utf8), on: first.channel)
+        server.closeChannel(first.channel)
+        core.lock.withLock { server.recycledChannel = first.channel }
+        let second = try open()
+        XCTAssertEqual(second.channel, first.channel)
+        XCTAssertNotEqual(second.generation, first.generation)
+        server.send(Data("new".utf8), on: second.channel)
+        _ = try attach(connection)
+        // The first one's owner gets nothing that is not its own, and closes nothing.
+        var ended = false
+        connection.route(channel: first.channel, ifActiveGeneration: first.generation, onData: { XCTFail("\($0)") }, onClose: { ended = true })
+        XCTAssertTrue(ended)
+        ended = false
+        connection.discard(channel: first.channel, ifActiveGeneration: first.generation)
+        var received = Data()
+        connection.route(channel: second.channel, ifActiveGeneration: second.generation, onData: { received += $0 }, onClose: { ended = true })
+        XCTAssertEqual(String(decoding: received, as: UTF8.self), "new")
+        XCTAssertFalse(ended)
+        XCTAssertFalse(server.recordedFrames().contains { $0.kind == .close && $0.channel == second.channel })
+    }
+
+    /// `route` hands these over on its caller's thread, while the reader already waits for more.
+    func testBytesBeforeTheRouteAreCreditedExactlyOnceTaken() throws {
+        let (core, server, connection, channels) = try streams(1)
+        let size = CoreConnection.creditThreshold + 7000
+        server.send(Data(count: size), on: channels[0])
+        server.sendResize(cols: 90, rows: 20, on: channels[0])
+        server.send(Data(count: 300), on: channels[0])
+        _ = try attach(connection)
+        XCTAssertEqual(credited(core, server, channels[0]), 0, "Nobody took them yet")
+        var creditedBefore: [Int] = []
+        connection.route(channel: channels[0], onData: { [weak self] _ in
+            if let self { creditedBefore.append(credited(core, server, channels[0])) }
+        }, onClose: {})
+        XCTAssertEqual(creditedBefore, [0, size], "Each only after it was taken")
+        XCTAssertEqual(credited(core, server, channels[0]), size + 300, "Credited by the time route returns")
+        try assertCredited(size + 300, core, server, connection, channels[0])
+    }
+
+    /// One reader serves every stream: while a handler holds it, what the others are owed waits, and nothing is lost.
+    func testASlowHandlerDoesNotLoseOrStallAnotherStreamsCredit() throws {
+        let streams = try streams(2, window: true)
+        let (core, server, connection, channels) = streams
+        let held = CoreConnection.creditThreshold + 1
+        try whileOwed(streams, held: held) { _ in
+            server.send(Array(repeating: (channels[0], Data(count: Self.frame)), count: 100))
+            XCTAssertEqual(credited(core, server, channels[1]), 0, "Its bytes are not taken until the handler returns")
+        }
+        try assertCredited(1000 + 100 * Self.frame, core, server, connection, channels[0])
+        try assertCredited(held, core, server, connection, channels[1])
+    }
+
+    /// A transport that cannot tell whether more is coming gets its credit before every read.
+    func testATransportThatCannotTellIsCreditedBeforeEveryRead() throws {
+        let (core, server, connection, channels) = try streams(1, transport: { PlainTransport($0) })
+        connection.route(channel: channels[0], onData: { _ in }, onClose: {})
+        server.send(Array(repeating: (channels[0], Data(count: Self.frame)), count: 20))
+        try assertCredited(20 * Self.frame, core, server, connection, channels[0])
+        XCTAssertEqual(core.lock.withLock { server.creditFrames }.map(\.bytes), Array(repeating: Self.frame, count: 20))
+    }
+
+    func testAProcessTransportTellsWhetherThereIsInput() throws {
+        let transport = try ProcessCoreTransport(executable: "/bin/cat", arguments: [])
+        let start = Date()
+        XCTAssertFalse(transport.hasInput(within: 0.05), "Nothing was written")
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(start), 0.045, "It waits for as long as it may")
+        try transport.write(Data("x".utf8))
+        XCTAssertTrue(transport.hasInput(within: 20))
+        XCTAssertTrue(transport.hasInput(within: 0), "Still there: it reads nothing itself")
+        XCTAssertEqual(try transport.read(), Data("x".utf8))
+        XCTAssertFalse(transport.hasInput(within: 0))
+        // Closed from another thread during the wait: the end is input too, and `read` is what reports it.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { transport.close() }
+        XCTAssertTrue(transport.hasInput(within: 20))
+        XCTAssertEqual(try transport.read(), Data())
+        XCTAssertTrue(transport.hasInput(within: 20), "And stays so")
+    }
+}
+
+/// A transport with only what the protocol asks for.
+private final class PlainTransport: CoreTransport, @unchecked Sendable {
+    private let server: FakeCoreServer
+    init(_ server: FakeCoreServer) { self.server = server }
+    func read() throws -> Data { try server.read() }
+    func write(_ data: Data) throws { try server.write(data) }
+    func close() { server.close() }
+}
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var total = 0
+    var value: Int { lock.withLock { total } }
+    func add(_ count: Int) { lock.withLock { total += count } }
+}
+
+/// A transport whose end reaches the thread that reads it only when the test says so.
+private final class LateEndTransport: CoreTransport, @unchecked Sendable {
+    private let server: FakeCoreServer
+    private let end = DispatchSemaphore(value: 0)
+
+    init(_ server: FakeCoreServer) { self.server = server }
+
+    func letItEnd() { end.signal() }
+
+    func read() throws -> Data {
+        let data = try server.read()
+        if data.isEmpty { end.wait() }
+        return data
+    }
+
+    func write(_ data: Data) throws { try server.write(data) }
+    func close() { server.close() }
 }

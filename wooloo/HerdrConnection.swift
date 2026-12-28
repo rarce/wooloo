@@ -11,6 +11,17 @@ enum HerdrSnapshotOrder {
     static func next() -> UInt64 { counter.withLock { $0 += 1; return $0 } }
 }
 
+/// What a window with nothing to show says under its message: prose, and the command that may help, which is
+/// drawn apart, as something to copy.
+struct HerdrConnectionDetail: Equatable {
+    /// A socket's path, or a sentence.
+    var text: String
+    var isPath = false
+    var command: String?
+    /// The other way on, after the command.
+    var next: String?
+}
+
 private struct SnapshotResponse: Decodable {
     let result: SnapshotResult
 }
@@ -174,8 +185,20 @@ enum HerdrSocket {
     static func sendInput(path: String, paneID: String, text: String? = nil, keys: [String] = []) throws {
         var params: [String: Any] = ["pane_id": paneID]
         if let text { params["text"] = text }
-        if !keys.isEmpty { params["keys"] = keys }
+        if !keys.isEmpty { params["keys"] = keys.map(jsonKey) }
         _ = try request(path: path, method: "pane.send_input", params: params)
+    }
+
+    /// A key's name for `pane.send_input`, which carries no text for the key: ⌃- goes as the ⌃_ it stands for, or Herdr
+    /// sends a shell `CSI 45;5u`, and ⌃@ without the Shift that made it, as on the binary endpoint (#581).
+    static func jsonKey(_ name: String) -> String {
+        switch name {
+        case "ctrl+-", "ctrl+shift+-": "ctrl+_"
+        case "ctrl+alt+-", "ctrl+alt+shift+-": "ctrl+alt+_"
+        case "ctrl+shift+@": "ctrl+@"
+        case "ctrl+alt+shift+@": "ctrl+alt+@"
+        default: name
+        }
     }
 
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
@@ -717,6 +740,15 @@ final class HerdrStore: ObservableObject {
     /// Multi-host windows require a fresh matching screen before accepting terminal input.
     var requiresSurfaceForInput = false
     @Published private(set) var presentationEstablished = false
+    /// The terminal stream answered: it is connected, whether or not it has a screen to show. A hidden panel gets none.
+    @Published private(set) var surfaceConnected = false
+    /// Whether to say "Connecting terminal…" in a window that shows its terminals or, with `panelVisible` false, a
+    /// document or Search in their place. Hidden, no terminal is attached and no screen arrives, so only a stream that
+    /// has not connected is one that is connecting (#575).
+    func showsTerminalConnecting(panelVisible: Bool) -> Bool {
+        guard isConnected, !inputReady, backendKind != .core || selectedPaneID != nil else { return false }
+        return panelVisible || !surfaceConnected
+    }
     var inputReady: Bool {
         presentationActive && isConnected && (!requiresSurfaceForInput || presentationProvider == nil ||
             (presentationEstablished && surfaceStream?.isReady == true))
@@ -737,6 +769,7 @@ final class HerdrStore: ObservableObject {
         paneTask = nil
         surfaceStream?.cancel()
         surfaceStream = nil
+        setIfChanged(\.surfaceConnected, false)
         surfaceTask?.cancel()
         surfaceTask = nil
         inputTask?.cancel()
@@ -830,6 +863,25 @@ final class HerdrStore: ObservableObject {
         if let metadataSource { return metadataSource.socketPath }
         if machine != nil { return remoteBridge?.apiPath ?? "/dev/null" }
         return Self.sessionDirectory(sessionName).appendingPathComponent("herdr.sock").path
+    }
+
+    /// The line under the window's message while there is nothing to show: a Herdr connection's socket; for herdr-core,
+    /// which has none of its own, what is not answering and what to do (#575).
+    var connectionDetail: HerdrConnectionDetail? {
+        guard backendKind == .core else { return HerdrConnectionDetail(text: socketPath, isPath: true) }
+        guard destinationEnabled, !isConnected else { return nil }
+        let place = machine?.label ?? "this Mac"
+        let core = "herdr-core session “\(sessionName)” on \(place)"
+        // Without a backend (no `hc` here) nothing is retrying, and the message says what to install.
+        guard coreBackend != nil, errorMessage != nil || isServerStopped else { return HerdrConnectionDetail(text: core) }
+        // A stopped session's screen already says it is disconnected.
+        let state = isServerStopped ? "Waiting for \(core) to restart." : "\(core) is not answering."
+        // `start`, not `status`: that one starts a core too, for a session that has none, without saying so.
+        let runs = machine == nil ? "running this in Terminal" : "running this on \(place)"
+        return HerdrConnectionDetail(
+            text: "\(state) wooloo keeps trying. If the session is stopped, start it by \(runs):",
+            command: CrewMachines.command("server start", session: sessionName),
+            next: "Or choose another session in the sidebar.")
     }
 
     var isConnected: Bool { snapshot != nil && errorMessage == nil }
@@ -1087,6 +1139,7 @@ final class HerdrStore: ObservableObject {
                 let size = await MainActor.run { () -> (Int, Int, Int, Int)? in
                     guard store.generation == currentGeneration, store.presentationEpoch == epoch else { return nil }
                     store.surfaceStream = stream
+                    store.setIfChanged(\.surfaceConnected, false)
                     store.setSurface(nil)
                     store.resetAgentView()
                     return (store.surfaceCols, store.surfaceRows, store.cellWidth, store.cellHeight)
@@ -1109,6 +1162,7 @@ final class HerdrStore: ObservableObject {
                                     stream.resize(cols: store.surfaceCols, rows: store.surfaceRows,
                                                   cellWidth: store.cellWidth, cellHeight: store.cellHeight)
                                 }
+                                store.setIfChanged(\.surfaceConnected, true)
                                 stream.setTerminalPanelVisible(store.isTerminalPanelVisible)
                                 if let focused = store.terminalFocused {
                                     stream.updateHost(theme: store.terminalTheme, focused: focused)
@@ -1161,6 +1215,7 @@ final class HerdrStore: ObservableObject {
                         // Endpoint failures invalidate connection work, independently of visual boots.
                         if store.backendKind == .core { store.actionEpoch = UUID() }
                         store.surfaceStream = nil
+                        store.setIfChanged(\.surfaceConnected, false)
                         store.setSurface(nil)
                         store.resetAgentView()
                         // Retried every second while the endpoint is missing.
@@ -2082,10 +2137,9 @@ final class HerdrStore: ObservableObject {
     }
 
     /// A new find opened on the selected pane: the pane may be attached again with a deeper history so older output can be
-    /// found (#483). Only for a local core: replaying up to 5 MB over SSH is not measured, so a pane of a machine keeps its
-    /// reach and the bar says so ("Searched the last N lines").
+    /// found (#483), also over SSH (#561).
     func widenTerminalFindHistory() {
-        guard machine == nil, let paneID = selectedPaneID else { return }
+        guard let paneID = selectedPaneID else { return }
         surfaceStream?.widenHistory(in: paneID)
     }
 
@@ -2093,6 +2147,12 @@ final class HerdrStore: ObservableObject {
     func cancelTerminalFindWidening() {
         surfaceStream?.cancelWidening()
     }
+
+    /// Everything in the pane was selected: if its screen came first, its history comes now.
+    func loadTerminalHistory(in paneID: String) { surfaceStream?.loadHistory(in: paneID) }
+
+    /// The rows with selected text, if any: a deeper attachment takes the pane's place only if it has the same text there.
+    func setTerminalSelection(_ selection: TerminalSelectedRows?) { surfaceStream?.setSelection(selection) }
 
     func selectedTerminalText(in paneID: String, generation: UInt64,
                               fromRow startRow: Int, column startColumn: Int,

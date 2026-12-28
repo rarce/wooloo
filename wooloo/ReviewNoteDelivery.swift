@@ -32,7 +32,7 @@ enum ReviewNoteDelivery {
     static let bracketedAgents: Set<String> = ["claude", "codex", "pi"]
 
     enum Reason: Error, Equatable {
-        case emptyNote, noTarget, notAnAgent, agentBlocked, paneGone, tooLong
+        case emptyNote, noTarget, notAnAgent, agentBlocked, agentReplaced, paneGone, tooLong
         case multilineNeedsBracketedPaste, surfaceUnavailable, notReady
 
         /// What to tell the person when the note went to the clipboard instead.
@@ -42,6 +42,7 @@ enum ReviewNoteDelivery {
             case .noTarget: "There is no agent to send it to. Copied to the clipboard."
             case .notAnAgent: "That pane is not an agent. Copied to the clipboard."
             case .agentBlocked: "The agent is waiting for an answer. Copied to the clipboard."
+            case .agentReplaced: "Another agent runs in that pane now. Copied to the clipboard."
             case .paneGone: "The agent's pane is gone. Copied to the clipboard."
             case .tooLong: "The note is too long to paste. Copied to the clipboard."
             case .multilineNeedsBracketedPaste: "Multi-line notes need bracketed paste. Copied to the clipboard."
@@ -93,9 +94,11 @@ enum ReviewNoteDelivery {
 
     /// `copy` is called, once, with the sanitised note, only when the note is not pasted (and it
     /// is not empty): a pasted note leaves the person's clipboard alone. `sleep` is what waits
-    /// between attempts.
+    /// between attempts. `expected` is the agent the person was shown: another one in its pane gets nothing. Without it, the
+    /// agent found first is the one that counts.
     @MainActor
-    static func deliver(_ note: String, to paneID: String?, in destination: any ReviewNoteDestination,
+    static func deliver(_ note: String, to paneID: String?, expecting expected: HerdrAgent.Identity? = nil,
+                        in destination: any ReviewNoteDestination,
                         copy: (String) -> Void,
                         sleep: (Duration) async -> Void = { try? await Task.sleep(for: $0) }) async -> Outcome {
         let text = ReviewNoteSanitizer.sanitize(note)
@@ -111,7 +114,9 @@ enum ReviewNoteDelivery {
         case .failure(let reason): return fallback(reason)
         case .success(let found): target = found
         }
+        let agent = expected ?? target.agent.identity
         guard allowsMultiline(multiline, target.agent, destination) else { return fallback(.multilineNeedsBracketedPaste) }
+        guard target.agent.identity.isSame(as: agent) else { return fallback(.agentReplaced) }
         destination.show(workspaceID: target.pane.workspaceID, tabID: target.pane.tabID, paneID: target.pane.paneID)
         var shown = false
         for attempt in 0..<attempts {
@@ -124,6 +129,7 @@ enum ReviewNoteDelivery {
             case .success(let found): current = found
             }
             guard allowsMultiline(multiline, current.agent, destination) else { return fallback(.multilineNeedsBracketedPaste) }
+            guard current.agent.identity.isSame(as: agent) else { return fallback(.agentReplaced) }
             guard destination.surfaceShows(paneID: current.pane.paneID) else { continue }
             shown = true
             // Keys the person typed go first: wait for them within the same time rather than

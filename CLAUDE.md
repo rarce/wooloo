@@ -27,15 +27,18 @@ scripts/diff-bench.sh [--save-baseline]   # diff engine budgets (model, first pa
 # Python tooling (CI policy, concurrency audit, perf helpers); runs on any OS, also in CI
 python3 -m unittest discover -s scripts/tests -v
 
+# The logic that needs no Apple framework, on Linux with Swift and Git, without Xcode; also takes Class[/test]
+python3 scripts/linux_logic_tests.py
+
 # Bundled runtime + launchd lifecycle against a real server (temporary roots, `wooloo-ui-test` session only)
 TEST_RUNNER_WOOLOO_RUNTIME_E2E=1 xcodebuild ... test -only-testing:woolooTests/HerdrRuntimeTests
 ```
 
-`xcodebuild` needs macOS with Xcode 26; on another OS only the Python tooling tests can run. When another wooloo build may be running (e.g. a concurrent worktree), add `WOOLOO_APP_BUNDLE_IDENTIFIER=dev.wooloo.<unique>` and a separate `-derivedDataPath` to the `xcodebuild` command so the test app gets its own macOS identity and preferences.
+`xcodebuild` needs macOS with Xcode 26; on Linux only the Python tooling tests and `scripts/linux_logic_tests.py` can run. That script leaves out the views, the terminal and the editor, and only finds mistakes earlier: the macOS jobs are what a change is accepted on (CONTRIBUTING.md, "Testing the logic on Linux"). When another wooloo build may be running (e.g. a concurrent worktree), add `WOOLOO_APP_BUNDLE_IDENTIFIER=dev.wooloo.<unique>` and a separate `-derivedDataPath` to the `xcodebuild` command so the test app gets its own macOS identity and preferences.
 
 Pull requests and pushes to `main` run only a quick check (`.github/workflows/ci.yml`): a plain build and a strict one in parallel, sharing the tests that `scripts/ci-quick-tests.txt` does not name as slow. A pull request that changes only documentation (root `*.md`, `docs/`, `openspec/`, `site/`) skips macOS. The full verification (`full.yml`: every test, both builds, every check) runs when a release is tagged, or by hand with `gh workflow run full.yml --ref <branch>`: a green pull request has not run the slow tests, so run it before merging changes to crew launching or messaging, files over SSH, or Git staging.
 
-The strict build sets `SWIFT_STRICT_CONCURRENCY=complete` and `scripts/concurrency_audit.py` fails on any warning in the migrated files listed in its `MIGRATED` set (`BlockingWork`, `RemoteAccess*`, `HerdrRemoteBridge`); keep those clean and extend the set when migrating more files. The audit needs fresh compilation evidence and runs in the quick check and in the full verification that a release requires, so don't add build-product caching to either. Both also build the app and the tests plainly, without that flag, in a job of its own (#476): don't remove it as redundant, it catches what the strict flag accepts.
+The strict build sets `SWIFT_STRICT_CONCURRENCY=complete` and `scripts/concurrency_audit.py` fails on any warning in the migrated files listed in its `MIGRATED` set (`BlockingWork`, `RemoteAccess*`, `HerdrRemoteBridge`); keep those clean and extend the set when migrating more files. The audit needs fresh compilation evidence and runs in the quick check and in the full verification that a release requires, so don't add build-product caching to either. It reads per-file and whole-module logs (a form it doesn't recognize is missing evidence): the quick check compiles whole modules to save time, `full.yml` per file, as people build. Both also build the app and the tests plainly, without that flag, in a job of its own (#476): don't remove it as redundant, it catches what the strict flag accepts.
 
 Benchmarks and trace replay are skipped in normal `test` runs unless their env vars are set (the scripts do this). Pixel snapshots run locally only: CI (macos-26, `full.yml` included) skips `ViewSnapshotTests` and `TerminalRenderingTests/testSnapshotsMatch` to stay fast. Terminal snapshots also need FiraCode Nerd Font Mono; view snapshots are saved per macOS version (`woolooTests/Snapshots/Views`, re-record with `TEST_RUNNER_WOOLOO_RECORD_SNAPSHOTS=1`). No linter or formatter is configured.
 

@@ -1,9 +1,14 @@
 import AppKit
+import SwiftUI
 
 /// What the window lets the editor do. One value instead of a closure per action, so a feature that needs
 /// another action adds one field here and the editor's call sites do not change; every field has a default,
 /// so tests and previews set only what they check.
 struct EditorHostActions {
+    /// A binding to this view's tab made at the moment of asking. SwiftUI answers a binding's value from the copy it was
+    /// made with while a view's body runs, and the window reads the editor's commands in its own body: the closures the
+    /// editor registers would see the file as it was when they were registered, still loading (0.6.0 Mac checks).
+    var liveDocument: (() -> Binding<WorkspaceDocument>)? = nil
     var onSave: () -> Void = {}
     /// Saves, and runs the closure only if the save wrote the file (a save that asks first, or fails, never does):
     /// Save and Add Note (#481 N13). The closure gets the document as the save left it, looked up by its id, so a caller

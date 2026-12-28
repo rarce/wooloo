@@ -35,7 +35,7 @@ extension TextView {
                 TextMutation(string: string as String, range: range, limit: textStorage.length)
             )
             if ranges.count > 1, !groupsRanges, let undoManager = _undoManager, !undoManager.isGrouping {
-                undoManager.beginGrouping()
+                undoManager.continueGrouping()
                 groupsRanges = true
             }
             textStorage.replaceCharacters(
@@ -50,6 +50,15 @@ extension TextView {
         textStorage.endEditing()
         hasPendingEditFinalization = true
         layoutManager.endTransaction()
+    }
+
+    /// wooloo patch: makes `edits` one undo step of their own, or part of the group already open. Use this, not
+    /// `undoManager?.beginUndoGrouping()`: that groups on `NSUndoManager`, which the editor's undo stack does not read.
+    public func asOneUndoStep(_ edits: () -> Void) {
+        guard let undoManager = _undoManager, !undoManager.isGrouping else { return edits() }
+        undoManager.beginGrouping()
+        defer { undoManager.endGrouping() }
+        edits()
     }
 
     /// An undo group or a caller's outer transaction publishes and reveals only its final selections.

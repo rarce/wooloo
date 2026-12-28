@@ -38,9 +38,9 @@ Run the unit tests by replacing `build` with `test` in the command above. Add `-
 
 | When | What | Workflow |
 |---|---|---|
-| Pull request, push to `main` | The quick check: a plain build (whole-module, to save time), the strict-concurrency build with its audit, what `wooloo-crew` links, and every unit test that is not slow | `ci.yml`, required check `Build and test` |
+| Pull request, push to `main` | The quick check: a plain build and the strict-concurrency build with its audit (both whole-module, to save time), what `wooloo-crew` links, and every unit test that is not slow | `ci.yml`, required check `Build and test` |
 | Pull request that changes only documentation | Nothing on macOS | `ci.yml`, same check |
-| Release tag, or by hand on any branch | The full verification: all the unit tests, both builds, the audit and both `wooloo-crew` checks | `full.yml`, check `Full verification` |
+| Release tag, or by hand on any branch | The full verification: all the unit tests, both builds (per file, as Xcode builds Debug), the audit and both `wooloo-crew` checks | `full.yml`, check `Full verification` |
 
 Documentation is the root `*.md` files and everything under `docs/`, `openspec/` and `site/`.
 The detector considers the whole PR, including deletions and both sides of renames; unknown
@@ -62,7 +62,7 @@ A new or renamed test runs in the quick check until it is listed as slow. The Py
 when the list names a test that no longer exists: rename or delete its line. To measure the tests
 again, download the `wooloo-full-test-log` artifact of two or three full runs and run
 `python3 scripts/ci_tests.py update --cut SECONDS LOG...`. The list also names the classes that the
-strict job runs; the plain one compiles faster and runs the rest. When a test fails, its file, line
+strict job runs; the plain one runs the rest. When a test fails, its file, line
 and message are printed at the end of the job's `Test` step.
 
 For CI tooling changes, run `python3 -m unittest discover -s scripts/tests -v` and
@@ -70,6 +70,26 @@ For CI tooling changes, run `python3 -m unittest discover -s scripts/tests -v` a
 changes, since a pull request does not run it. Keep the macOS tests, complete-concurrency audit and
 ad-hoc signature intact. Compiled products are deliberately not cached: the audit, which the quick
 check and the full verification both run, requires fresh compilation evidence for the migrated files.
+It reads that evidence from per-file and from whole-module logs, and takes a form it does not recognize as
+missing evidence: if a new Xcode changes the log, the audit fails until it is taught the new form.
+
+### Testing the logic on Linux
+
+```sh
+python3 scripts/linux_logic_tests.py                      # every test it can run
+python3 scripts/linux_logic_tests.py CrewLauncherTests CoreConnectionTests/testAWorktreeCheckoutHasOneSpace
+python3 scripts/linux_logic_tests.py --list               # what it runs, and what it leaves out and why
+```
+
+It needs Swift (tried with 6.4) and Git. It copies the sources that need no Apple framework into a package under
+`build/linux-logic`, builds it and runs the tests, with a home and temporary folders of their own and
+without `claude`, `codex`, `herdr` or `gh` in `PATH`. It says which
+files and tests it left out and why: views, the terminal and the editor among them. **It only finds mistakes earlier:
+the macOS jobs above are what a change is accepted on.**
+
+`scripts/linux_logic_plan.py` declares everything it changes or leaves out, and `scripts/linux-logic` holds the
+stand-ins for what Linux lacks. When a source changes under one of those entries the run stops and names it; when a
+source starts to need something of Apple's the build fails there. Update the plan, not the source.
 
 ## Code
 

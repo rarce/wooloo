@@ -226,6 +226,15 @@ private struct HerdrGraphicPlacement {
     }
 }
 
+/// The rows of a pane's scrollback in which text is selected, counted as in `HerdrPaneScrollback`.
+struct TerminalSelectedRows: Equatable, Sendable {
+    let paneID: String
+    let generation: UInt64
+    let rows: ClosedRange<Int>
+    /// It comes from Select All, so it takes in whatever comes above, and loses nothing by a change of attachment.
+    var isAll = false
+}
+
 /// Scrollback coordinates of a client-emulated pane (herdr-core), in absolute rows within
 /// `generation`. Empty on server-rendered TUI surfaces.
 struct HerdrPaneScrollback: Equatable, Sendable {
@@ -236,6 +245,10 @@ struct HerdrPaneScrollback: Equatable, Sendable {
     let cols: Int
     let viewportRows: Int
     let isAlternateScreen: Bool
+    /// Set when another attachment took the pane's place without a change on screen: where the rows of the old one are now.
+    var move: HerdrHistoryMove? = nil
+    /// The older lines are on their way, and someone waits for them.
+    var isLoadingHistory = false
 }
 
 struct HerdrSurface: Equatable {
@@ -889,6 +902,9 @@ enum SurfaceWriter {
             if parts.contains("shift") { modifiers |= 1 }
             if parts.contains("ctrl") { modifiers |= 2 }
             if parts.contains("alt") { modifiers |= 4 }
+            // Shift only made the "@". With it Ghostty's encoder has no control byte and sends a shell `CSI 64;6u`;
+            // without it ⌃@ is NUL, and a program that uses the kitty protocol is told ⌃@, `CSI 64;5u` (#581).
+            if key == "@", modifiers & 2 != 0 { modifiers &= ~1 }
             payload += number(0) + number(code)
             // Bincode 2 encodes Rust char as UTF-8 without a length prefix.
             if let character { payload += Data(character.utf8) }
@@ -897,7 +913,20 @@ enum SurfaceWriter {
             payload += number(0) // Press
             payload += number(1) // repeat_count
             payload.append(0) // shifted_codepoint: None
-            payload.append(0) // generated_text: None
+            // generated_text, for ⌃- alone (#574), also with Option or with a Shift that the layout ignores: Herdr
+            // encodes the key with Ghostty's encoder, which has no control byte for "-" and sends `CSI 45;5u` even to a program that asked for no keyboard protocol. With
+            // "_" it sends ^_ there, and under the kitty protocol still `CSI 45;5u`. wooloo cannot see the pane's mode,
+            // so a program that uses modifyOtherKeys is told ⌃_ (95), as a legacy terminal would tell it.
+            //
+            // The other symbols without a control byte (⌃. ⌃, ⌃{ ⌃ñ) still arrive as `CSI u` (#581): no text makes that
+            // encoder type them, and sending the character as text would take the chord from the programs that use the
+            // kitty protocol. Herdr knows the mode, so its table for shells (`legacy_shell_key`) is where they belong.
+            if key == "-", modifiers & 2 != 0 {
+                payload.append(1)
+                payload += string("_")
+            } else {
+                payload.append(0) // None
+            }
             payload.append(1) // tracks_release
             payload.append(0) // physical_key_id: None
             payload.append(0) // windows_record: None

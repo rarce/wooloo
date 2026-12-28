@@ -685,12 +685,23 @@ struct WorkspaceDocumentView: View {
         Binding(get: { notes.problem != nil }, set: { if !$0 { notes.dismissProblem() } })
     }
 
+    /// This view with its tab as it is now, for what the window asks later of a registered closure
+    /// (`EditorHostActions.liveDocument`).
+    private var live: Self {
+        guard let binding = actions.liveDocument?() else { return self }
+        var view = self
+        view._document = binding
+        return view
+    }
+
     private func registerTargets() {
-        commandTarget?.register(commandToken, available: { editorCommandApplies($0) }) { run($0) }
+        commandTarget?.register(commandToken, available: { live.editorCommandApplies($0) }) { live.run($0) }
         // The review commands the editor serves while it has the keyboard, in one registration: a target holds one
         // owner, one availability and one handler, so a feature adds a row to `reviewCommands`, not a second register.
         reviewTarget?.restoreFocus = nil
-        if let reviewTarget { reviewCommands.register(on: reviewTarget, owner: commandToken) }
+        if let reviewTarget {
+            EditorReviewCommands.register(on: reviewTarget, owner: commandToken) { live.reviewCommands }
+        }
         // Read when Go to File opens, so the symbols and lines are those of the text then.
         let (structure, document) = (structure, $document)
         symbolTarget?.register(commandToken, symbols: {
@@ -875,15 +886,7 @@ struct WorkspaceDocumentView: View {
     private func showNoteMark(_ mark: EditorNoteMark, from view: NSView) {
         guard let inbox = notes.inbox(context: noteContext) else { return }
         let summary = EditorNoteMarks.summary(of: inbox.notes.filter { mark.noteIDs.contains($0.id) })
-        let open = openNotes
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.contentViewController = NSHostingController(rootView: EditorNoteMarkPopover(
-            texts: summary.texts, more: summary.more, openInTray: { [weak popover] in
-                popover?.close()
-                open?()
-            }))
-        popover.show(relativeTo: view.bounds, of: view, preferredEdge: .maxX)
+        EditorNoteMarkPopover.show(texts: summary.texts, more: summary.more, at: view, openInTray: openNotes)
     }
 
     /// The editor's right-click item reads the command as it is when the menu opens.
@@ -918,7 +921,7 @@ struct WorkspaceDocumentView: View {
             return
         }
         switch command {
-        case .save:
+        case .save, .saveAs:
             if document.canSave && !document.isSaving { actions.onSave() }
         case .find: openFind(replace: false)
         case .findAndReplace: openFind(replace: true)
@@ -1239,6 +1242,8 @@ struct WorkspaceDocumentView: View {
         }
     }
 
+    /// Keeps ⌘S beside the menu's Save: an enabled menu item takes the key first and the window never sees it, so it saves
+    /// once, and right after the first edit, when the menu may still show the file as saved, this button takes it.
     private var saveButton: some View {
         Button(document.isUntitled ? "Save As…" : "Save") { actions.onSave() }
             .keyboardShortcut(isFocused ? KeyboardShortcut("s", modifiers: .command) : nil)

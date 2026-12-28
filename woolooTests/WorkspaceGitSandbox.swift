@@ -6,6 +6,9 @@ import XCTest
 /// Git reads no global or system config while it exists, so the user's signing, hooks or diff
 /// settings cannot change the results.
 final class WorkspaceGitSandbox {
+    /// The git that wooloo runs. macOS's `/usr/bin/git` only looks for the real one, which takes longer than most commands of a test.
+    static let git = WorkspaceFiles.localGit ?? "/usr/bin/git"
+
     let base: String
     private let savedEnvironment: [String: String?]
 

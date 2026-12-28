@@ -1,18 +1,20 @@
 #!/bin/bash
 # Builds and tests wooloo for CI, writing build/test.log and build/wooloo.xcresult.
 #   plain   the quick check's plain build, whole-module, with every quick test its strict job does not run
-#   strict  the quick check's strict build, with the classes scripts/ci-quick-tests.txt gives it
-#   full    the strict build with every test
+#   strict  the quick check's strict build, whole-module too, with the classes scripts/ci-quick-tests.txt gives it
+#   full    the strict build, per file, with every test
 set -euo pipefail
 
 job="${1:-}"
+# Compiling each module whole, still unoptimized, takes about half the time on a clean runner, with the same
+# diagnostics, strict ones included. That is the time most of the tests fit in.
+quick=(COMPILER_INDEX_STORE_ENABLE=NO SWIFT_COMPILATION_MODE=wholemodule SWIFT_OPTIMIZATION_LEVEL=-Onone)
 case "$job" in
-    # Compiling each module whole, still unoptimized, takes about half the time on a clean runner, with the same
-    # diagnostics. That is the time most of the tests fit in.
-    plain) settings=(COMPILER_INDEX_STORE_ENABLE=NO SWIFT_COMPILATION_MODE=wholemodule SWIFT_OPTIMIZATION_LEVEL=-Onone) ;;
-    # Not whole-module: the audit reads a compile record for each file, and only the default mode writes them.
-    strict) settings=(COMPILER_INDEX_STORE_ENABLE=NO SWIFT_STRICT_CONCURRENCY=complete) ;;
-    # What a release rests on: built as people build it, with no shortcut.
+    plain) settings=("${quick[@]}") ;;
+    # The audit reads the files that were compiled from the one record of a whole-module compile.
+    strict) settings=("${quick[@]}" SWIFT_STRICT_CONCURRENCY=complete) ;;
+    # What a release rests on: built as people build it, with no shortcut. So it also shows the audit a record for
+    # each file, and catches what only a per-file build would reject.
     full) settings=(SWIFT_STRICT_CONCURRENCY=complete) ;;
     *) echo "Usage: $0 plain|strict|full" >&2; exit 2 ;;
 esac

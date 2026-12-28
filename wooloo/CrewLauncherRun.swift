@@ -36,6 +36,8 @@ extension CrewLauncher {
         var restarting = false
         /// The role is the hub of roles on machines, or one of them: it is not exited while a Revoke runs.
         var restartsStar = false
+        /// Before the `/exit`, the role's `claude` was seen in the configuration directory that wooloo reads.
+        var readsItsConversations = false
         /// The start that a Revoke makes once it is over.
         var followsRevoke = false
         /// Keeps the address of a hub that gives access, for a Revoke that can't read core's list (`CrewHubNotes`).
@@ -128,7 +130,27 @@ extension CrewLauncher {
                 default: nil
                 }
             })
-            for step in plan.steps {
+            // The roles whose conversation was not to be started a second time: they hold up nobody else, and are told at the end.
+            var refused: [String] = []
+            do { try carryOut(plan, refused: &refused) } catch let error where !refused.isEmpty && !(error is CancellationError) {
+                throw failure(refused + [Self.describe(error)])
+            }
+            if !refused.isEmpty { throw failure(refused) }
+        }
+
+        /// The start's failure when it went on after leaving a role stopped. A failed start has no reply to carry its warnings, and
+        /// these are about roles that did start: one may have a new conversation, or wait for an answer.
+        private func failure(_ said: [String]) -> Failure {
+            func sentences(_ texts: [String]) -> String {
+                texts.map { $0.hasSuffix(".") ? $0 : $0 + "." }.joined(separator: " ")
+            }
+            var told = Set(said)
+            let others = warnings.filter { told.insert($0).inserted }
+            return Failure(sentences(said) + (others.isEmpty ? "" : " Also, from the rest of the start: " + sentences(others)))
+        }
+
+        private func carryOut(_ plan: CrewPlan, refused: inout [String]) throws {
+            for (index, step) in plan.steps.enumerated() {
                 try checkCancelled()
                 if skips(step) { continue }
                 switch step {
@@ -169,10 +191,29 @@ extension CrewLauncher {
                     if restarting {
                         try restartAgent(name: name, pane: try address(of: pane), prompt: prompt, args: args, session: session)
                     } else {
-                        try typing(to: name, in: pane) { try resumeAgent(name: name, pane: $0, prompt: prompt, args: args, session: session) }
+                        do {
+                            try typing(to: name, in: pane) { try resumeAgent(name: name, pane: $0, prompt: prompt, args: args, session: session) }
+                        } catch let refusal as SecondConversation {
+                            refused.append(refusal.message)
+                            if name == remote.hub { refused += abandonRemoteRoles(in: plan.steps[(index + 1)...], hub: name) }
+                        }
                     }
                 case .writeSchema(let path): try write(path, CrewBoardSchema.generate(CrewBoardSchema.Input(manifest)))
                 case .seedStatus(let path): try write(path, CrewBoardSchema.seed(writer: manifest.board.writer, now: tools.now()))
+                }
+            }
+        }
+
+        /// Gives up the roles on machines that `steps` would still start: the `hub` they call back is stopped. What is said of each.
+        private func abandonRemoteRoles(in steps: ArraySlice<CrewPlanStep>, hub: String) -> [String] {
+            steps.compactMap { step in
+                switch step {
+                case .startAgent(_, let name, _, _, _), .resumeAgent(_, let name, _, _, _):
+                    guard let machine = remote.hosts.machine(of: name) else { return nil }
+                    remote.abandoned.insert(name)
+                    remote.toPlace.removeAll { $0 == name }
+                    return "\(name) was not started on \(machine), because it calls back \(hub)."
+                default: return nil
                 }
             }
         }
@@ -349,7 +390,7 @@ extension CrewLauncher {
                                                            turn: turn, seen: labels["herdr.seen"].flatMap(UInt64.init))
                 return CrewRestart.Facts(live: state == nil || state == "live", shellPid: pid, foregroundPid: foreground?.pid,
                                          foregroundArgv: foreground?.argv ?? [], app: status?.app, state: effective?.state,
-                                         asking: needsYou, labels: labels)
+                                         coreState: status?.state, asking: needsYou, labels: labels)
             }
 
             /// The shell itself is in the foreground: nothing runs in it.
@@ -530,19 +571,12 @@ extension CrewLauncher {
                 // `claude --resume` exits when it has no such conversation: the agent died before its first message was
                 // saved, or never ran. Start that conversation instead, with the first message that a new one is given.
                 // Claude looks for the id among the conversations of the folder it runs in, for `--resume` and for the
-                // refusal of a `--session-id` that is taken (2.1.354). So one that was saved from another folder is not
-                // touched, and this one, under the same id, is a second one.
-                try checkDirectories(of: name)
-                // Started anew, it has the prompt of now.
-                try notePrompt(of: name, conversation: conversation)
-                let anew = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args,
-                                           session: conversation, resume: false, message: manifest.startMessage(for: name))
-                var waiting = false
-                switch try launch(name: name, pane: pane, line: { anew }) {
-                case .reported(let blocked): waiting = blocked
-                case .silent: waiting = true
-                case .unread: warnUnread(name, pane)
-                case .exited: throw Failure(Self.exited(name, pane))
+                // refusal of a `--session-id` that is taken (2.1.354). So one that was saved from another folder would not
+                // be touched, and this one, under the same id, would be a second one: it is looked for first.
+                try refuseASecondConversation(of: name, pane: pane, conversation: conversation)
+                guard let waiting = try startAnew(name: name, pane: pane, prompt: prompt, args: args,
+                                                  conversationName: conversationName, conversation: conversation) else {
+                    throw Failure(Self.exited(name, pane))
                 }
                 warnings.append("\(name): session \(conversation) had no saved conversation in this folder; started a new one in \(pane)"
                     + (waiting ? ", where it waits for an answer" : ""))
@@ -551,10 +585,56 @@ extension CrewLauncher {
             remember(name: name, session: conversation)
         }
 
+        /// Why a role was left stopped instead of given a second conversation. Unlike any other failure, it does not stop the
+        /// start of the other roles (`execute`).
+        private struct SecondConversation: Error { let message: String }
+
+        /// Throws `SecondConversation`, with what the person can do, when `conversation` is saved or that can't be told; nothing
+        /// is typed then.
+        ///
+        /// Two cases can't be told from here and start as if it was never saved (#576): a role whose shell sets another
+        /// `CLAUDE_CONFIG_DIR`, which the app does not see, and a role on a machine, of which this Mac's folder says
+        /// nothing, so it is not read.
+        private func refuseASecondConversation(of name: String, pane: String, conversation: String) throws {
+            guard !isRemote(name) else { return }
+            let why: String
+            switch tools.savedConversation(conversation) {
+            case .notFound, .noProjects: return
+            case .saved(let folder):
+                why = "its conversation \(conversation) is saved in \(folder)"
+            case .unreadable:
+                why = "whether its conversation \(conversation) is saved could not be checked, because Claude's projects folder cannot be read"
+            }
+            throw SecondConversation(message: "claude --resume ended in \(pane), and \(why). No new conversation was started and \(name) is stopped; see that tab. "
+                + "To go on with the conversation, run claude --resume \(conversation) in the folder it was started from. To leave it, "
+                + "press Bring Up and choose Start a new conversation for \(name).")
+        }
+
+        /// Starts `conversation` under its own id, with the prompt of now and the role's first message: for one that
+        /// `--resume` did not find. Whether it waits for an answer, or nil when `claude` exited at once.
+        private func startAnew(name: String, pane: String, prompt: String, args: [String], conversationName: String,
+                               conversation: String) throws -> Bool? {
+            try checkDirectories(of: name)
+            try notePrompt(of: name, conversation: conversation)
+            let line = Self.launchLine(conversationName: conversationName, prompt: prompt, args: args,
+                                       session: conversation, resume: false, message: manifest.startMessage(for: name))
+            switch try launch(name: name, pane: pane, line: { line }) {
+            case .reported(let blocked): return blocked
+            case .silent: return true
+            case .unread:
+                warnUnread(name, pane)
+                return false
+            case .exited: return nil
+            }
+        }
+
         /// Resumes the conversation the role was launched with, as `resumeAgent` does, and **never** starts another: an
         /// unusable id is refused (the restart checks it before `/exit`), and a `--resume` that exits leaves the role
         /// stopped, with no `--session-id` line typed, because a new binary that cannot read the session would replace
-        /// the role's context with an empty one.
+        /// the role's context with an empty one. The one exception is a conversation that Claude never saved, which wooloo
+        /// takes as so only if it saw the role's `claude` in the folder it looks in (`readsItsConversations`), and holds
+        /// nothing to replace (a role that had no turn): it is started under the same id, as Bring Up does, and Claude
+        /// refuses that id if it has it after all.
         private func restartAgent(name: String, pane: String, prompt: String, args: [String], session conversation: String) throws {
             try checkDirectories(of: name)
             try checkRemoteCheckout(of: name, in: pane)
@@ -569,7 +649,13 @@ extension CrewLauncher {
             case .reported(true), .silent:
                 warnings.append("\(name) resumed in \(pane) but waits for an answer; check that tab")
             case .unread: warnUnread(name, pane)
-            case .exited: throw Restart.CouldNotResume(session: conversation)
+            case .exited:
+                guard readsItsConversations, !tools.conversationSaved(conversation),
+                      let waiting = try startAnew(name: name, pane: pane, prompt: prompt, args: args,
+                                                  conversationName: conversationName, conversation: conversation)
+                else { throw Restart.CouldNotResume(session: conversation) }
+                warnings.append("\(name) had no turn yet; started its conversation again in \(pane)"
+                    + (waiting ? ", where it waits for an answer" : ""))
             }
             recordVersion(name: name, pane: pane)
             remember(name: name, session: conversation)
@@ -600,8 +686,11 @@ extension CrewLauncher {
             do { screen = try connection.call("terminal.read", ["terminal": pane, "lines": 0], as: CoreReadResult.self).text } catch {
                 throw Failure("could not read the prompt of \(name) in \(pane): \(Self.describe(error))")
             }
+            var draft = PromptDraft.read(screen)
+            // The text has no styles: what Claude suggests after a turn reads like a draft until the screen is painted.
+            if draft == .text, paintedPromptHoldsOnlySuggestion(pane) { draft = .empty }
             let current = try restartFacts(pane: pane, name: name)
-            let verdict = CrewRestart.verdict(current, draft: PromptDraft.read(screen))
+            let verdict = CrewRestart.verdict(current, draft: draft)
             let far = CrewPlanner.machine(of: pane), turn = far == nil ? nil : try facts(of: pane, for: name).turn
             let look = far.map { "look at its terminal on \($0) (\(CrewMachines.advised("attach \(pane)", session: session)))" } ?? "check its tab"
             if let outcome = said(verdict) { return outcome }
@@ -660,8 +749,8 @@ extension CrewLauncher {
         }
 
         /// What to say of a role on a machine when core did not say whether `/exit` was typed there. Nil when its shell is back in front: it was. It is
-        /// left alone only when the screen proves that nothing was typed: Claude in front, no turn since, and a draft that does not hold it. Nothing is
-        /// typed again.
+        /// left alone only when the screen proves that nothing was typed: Claude in front, no turn since, and a draft that does not hold it. Claude's own
+        /// suggestion is no such draft: it holds back no send. Nothing is typed again.
         private func afterUncertainExit(name: String, pane: String, turn: UInt64?, waits: Bool, look: String) throws -> CrewRestart.Outcome? {
             let unknown = CrewRestart.Outcome.failed("herdr-core could not say whether /exit was typed: \(look). If Claude ended there, press Bring Up; "
                 + "if it still runs, restart it again")
@@ -673,11 +762,35 @@ extension CrewLauncher {
                     guard now.restartFacts.claudeInFront, now.turn == turn,
                           let screen = try? connection.call("terminal.read", ["terminal": pane, "lines": 0], as: CoreReadResult.self).text,
                           PromptDraft.read(screen) == .text, let box = PromptDraft.box(in: PromptDraft.lines(of: screen)),
-                          !box.contents.contains(where: { $0.contains(CrewRestart.exitText) }) else { return unknown }
+                          !box.contents.contains(where: { $0.contains(CrewRestart.exitText) }),
+                          !paintedPromptHoldsOnlySuggestion(pane) else { return unknown }
                     return .leftAlone("has a draft")
                 }
                 tools.sleep(tools.timing.poll)
             }
+        }
+
+        /// Attaches to `pane` watching only (nothing is typed, its size stays) and reads the styled screen. False when
+        /// it can't be read.
+        private func paintedPromptHoldsOnlySuggestion(_ pane: String) -> Bool {
+            struct Size: Decodable { let cols: Int; let rows: Int }
+            guard let size = try? connection.call("terminal.get", ["terminal": pane], as: Size.self),
+                  let attached = try? connection.call("terminal.attach", ["terminal": pane, "cols": size.cols, "rows": size.rows,
+                                                                          "history": 0, "observe": true] as [String: Any],
+                                                      as: CoreAttachResult.self) else { return false }
+            let lock = NSLock()
+            var paint = Data()
+            connection.route(channel: attached.channel, onData: { data in lock.withLock { paint.append(data) } }, onClose: {})
+            defer { connection.discard(channel: attached.channel) }
+            // The paint has no end mark: it is whole once no more of it comes. A part of one leaves the cursor elsewhere.
+            var seen = 0
+            for _ in 0..<8 {
+                tools.sleep(tools.timing.poll)
+                let count = lock.withLock { paint.count }
+                if count > 0, count == seen { break }
+                seen = count
+            }
+            return CrewLauncher.paintHoldsOnlySuggestion(lock.withLock { paint }, cols: size.cols, rows: size.rows)
         }
 
         /// The version of `claude` a launch in this run runs, read once.
@@ -1008,6 +1121,8 @@ extension CrewLauncher.Run {
         guard !remote.abandoned.isEmpty else { return false }
         switch step {
         case .createRemoteTab(_, _, let label, _): return remote.abandoned.contains(label)
+        // Its old terminal is ended only for a new one.
+        case .dropRemoteTab(let replacement): return remote.abandoned.contains(replacement.role)
         case .writePrompt(let name, _), .startAgent(_, let name, _, _, _), .resumeAgent(_, let name, _, _, _):
             return remote.abandoned.contains(name)
         default: return false

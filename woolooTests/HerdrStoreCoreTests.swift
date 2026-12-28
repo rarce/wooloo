@@ -1,4 +1,5 @@
 import WoolooTerminalEngine
+import os
 import XCTest
 @testable import wooloo
 
@@ -246,6 +247,113 @@ final class HerdrStoreCoreTests: XCTestCase {
         await waitUntil("surface") { store.surface?.paneIDs == ["t1"] }
         await waitUntil("input ready") { store.inputReady }
         XCTAssertTrue(store.findsInTerminal)
+    }
+
+    /// #575: a herdr-core connection that is down names what is not answering, not a Herdr socket.
+    func testADownCoreConnectionNamesTheCoreAndItsSession() async throws {
+        let fails = OSAllocatedUnfairLock(initialState: false)
+        HerdrStore.makeCoreBackend = { [core] session, _ in
+            CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in
+                if fails.withLock({ $0 }) { throw CoreProtocolError.closed }
+                return core!.connect()
+            })
+        }
+        fails.withLock { $0 = true }
+        store.connect(toCore: "wooloo-ui-test")
+        await waitUntil("down") { store.errorMessage != nil }
+        let detail = try XCTUnwrap(store.connectionDetail)
+        XCTAssertFalse(detail.isPath)
+        XCTAssertFalse(detail.text.contains("herdr.sock"), detail.text)
+        XCTAssertTrue(detail.text.hasPrefix("herdr-core session “wooloo-ui-test” on this Mac is not answering."), detail.text)
+        XCTAssertTrue(detail.text.contains("start it by running this in Terminal:"), detail.text)
+        // Apart from the prose, so the view can set it as code and copy it alone (#585).
+        XCTAssertEqual(detail.command, "env -u HC_SOCKET HC_SESSION=wooloo-ui-test hc server start")
+        XCTAssertFalse(detail.text.contains("hc server start"), detail.text)
+
+        fails.withLock { $0 = false }
+        await waitUntil("back") { store.isConnected }
+        XCTAssertNil(store.connectionDetail, "nothing is down")
+
+        // A Herdr connection keeps naming its socket.
+        store.connect(to: "wooloo-ui-test", startImmediately: false)
+        XCTAssertEqual(store.connectionDetail, HerdrConnectionDetail(text: store.socketPath, isPath: true))
+        XCTAssertTrue(store.socketPath.hasSuffix("herdr.sock"))
+    }
+
+    /// The command is pasted into a shell, where HC_SOCKET would win over the session. A stopped session gives the same
+    /// way out as one that does not answer. The store takes no session name with a space or a quote; the command is made
+    /// to survive one all the same.
+    func testTheAdvisedCommandReachesItsSessionInAShell() async throws {
+        let stopped = OSAllocatedUnfairLock(initialState: false)
+        HerdrStore.makeCoreBackend = { [core] session, _ in
+            CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in
+                if stopped.withLock({ $0 }) { throw HerdrSocketError.notRunning(path: "core", reason: "gone") }
+                throw CoreProtocolError.closed
+            })
+        }
+        /// What `hc` would be given: the line run by a shell, with `hc` swapped for a program that prints it.
+        func reached(_ line: some StringProtocol) throws -> String {
+            let shell = Process()
+            shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+            shell.arguments = ["-c", String(line).replacingOccurrences(
+                of: " hc server start", with: " /bin/sh -c 'printf %s \"${HC_SOCKET-none}|$HC_SESSION\"'")]
+            shell.environment = ["HC_SOCKET": "/another", "HC_SESSION": "another", "PATH": "/usr/bin:/bin"]
+            let output = Pipe()
+            shell.standardOutput = output
+            try shell.run()
+            shell.waitUntilExit()
+            return String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        }
+        for isStopped in [false, true] {
+            stopped.withLock { $0 = isStopped }
+            store.connect(toCore: "wooloo-ui-test")
+            await waitUntil("down") { store.errorMessage != nil && store.isServerStopped == isStopped }
+            let detail = try XCTUnwrap(store.connectionDetail)
+            XCTAssertEqual(detail.text.contains("is not answering"), !isStopped, detail.text)
+            XCTAssertEqual(detail.text.hasPrefix("Waiting for "), isStopped, detail.text)
+            XCTAssertEqual(try reached(XCTUnwrap(detail.command)), "none|wooloo-ui-test")
+            store.stop()
+        }
+        for name in ["my core", "it's", "$(false); `false`"] {
+            XCTAssertEqual(try reached(CrewMachines.command("server start", session: name)), "none|\(name)")
+        }
+    }
+
+    /// #575: with a document in front the terminals are not attached, so no screen of theirs arrives. That is not
+    /// connecting; a terminal stream that has not answered is.
+    func testAHiddenTerminalPanelSaysConnectingOnlyWhileTheStreamIsNot() async throws {
+        let fails = OSAllocatedUnfairLock(initialState: false)
+        HerdrStore.makeCoreBackend = { [core] session, _ in
+            CoreSessionBackend(target: .local(hc: "/fake/hc", session: session), makeTransport: { _ in
+                if fails.withLock({ $0 }) { throw CoreProtocolError.closed }
+                return core!.connect()
+            })
+        }
+        store.requiresSurfaceForInput = true
+        let window = ObjectIdentifier(self)
+        // As a window restored with a document tab in front.
+        store.setTerminalPanelVisible(false, in: window)
+        store.updateTerminalHost(theme: WoolooTheme.named(WoolooTheme.fallbackID)!, focused: true)
+        store.connect(toCore: "wooloo-ui-test")
+        store.setPresentationActive(true)
+        await waitUntil("connected") { store.isConnected && store.selectedPaneID != nil }
+        await waitUntil("the stream answered") { !store.showsTerminalConnecting(panelVisible: false) }
+        XCTAssertFalse(store.inputReady, "no screen arrives for a hidden panel")
+        XCTAssertTrue(core.callsTo("terminal.attach").isEmpty)
+        XCTAssertTrue(store.showsTerminalConnecting(panelVisible: true), "shown, it waits for its screen")
+
+        // The stream is lost and can't come back: that is said with the panel hidden too.
+        fails.withLock { $0 = true }
+        store.setPresentationActive(false)
+        store.setPresentationActive(true)
+        await waitUntil("said") { store.showsTerminalConnecting(panelVisible: false) }
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(store.showsTerminalConnecting(panelVisible: false))
+
+        fails.withLock { $0 = false }
+        store.setTerminalPanelVisible(true, in: window)
+        await waitUntil("ready") { store.inputReady }
+        XCTAssertFalse(store.showsTerminalConnecting(panelVisible: true))
     }
 
     /// Keys can reach a watching pane before the window's activation does: they are kept and
@@ -1037,10 +1145,8 @@ final class HerdrStoreCoreTests: XCTestCase {
 
     /// A paint of `lines` lines, every tenth holding "needle", whose size depends on the history the attach asked for.
     private func paintsByDepth(shallow: Int = 100, deep: Int = 3000) {
-        func paint(_ lines: Int) -> Data {
-            Data(("\u{18}\u{1b}[!p\u{1b}[?2004l" + (0..<lines).map { $0 % 10 == 0 ? "needle \($0)\r\n" : "line \($0)\r\n" }.joined()
-                  + "\u{1b}[?9001l").utf8)
-        }
+        let printed = (0..<deep).map { $0 % 10 == 0 ? "needle \($0)" : "line \($0)" }
+        func paint(_ lines: Int) -> Data { FakeCore.paint(lines: Array(printed.suffix(lines)), history: lines, rows: 30) }
         let (shallowPaint, deepPaint) = (paint(shallow), paint(deep))
         core.initialPaintForAttach = { params in
             (params["history"] as? Int ?? 0) >= CoreFindWidening.history ? deepPaint : shallowPaint
@@ -1077,9 +1183,15 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertEqual(deepAttaches(), 1)
     }
 
-    /// Only a local core is asked: replaying up to 5 MB over SSH is not measured.
-    func testAPaneOfAnSSHCoreIsNotAskedForADeeperAttach() async throws {
-        paintsByDepth()
+    /// Over SSH too (#561): the screen first, then all that core keeps. The bar searches meanwhile, and then says how far it reached.
+    func testAFindInAPaneOfAnSSHCoreReachesAllThatCoreKeeps() async throws {
+        core.greeting = [CoreTarget.banner]
+        HerdrStore.makeCoreBackend = { [core] _, machine in
+            CoreSessionBackend(target: CoreTarget(executable: "/fake/ssh", arguments: [machine?.target ?? ""], banner: CoreTarget.banner),
+                               makeTransport: { _ in core!.connect() })
+        }
+        let printed = (0..<3000).map { $0 % 10 == 0 ? "needle \($0)" : "line \($0)" }
+        core.initialPaintForAttach = { FakeCore.paint(lines: printed, history: $0["history"] as? Int ?? 0, rows: 30) }
         let theme = WoolooTheme.named(WoolooTheme.fallbackID)!
         let remote = HerdrStore()
         defer { remote.stop() }
@@ -1089,20 +1201,18 @@ final class HerdrStoreCoreTests: XCTestCase {
         remote.setPresentationActive(true)
         await waitUntil("connected") { remote.isConnected }
         remote.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
-        await waitUntil("painted") { (remote.terminalSearchedLines() ?? 0) > 100 }
+        await waitUntil("painted") { remote.findsInTerminal && (remote.terminalSearchedLines() ?? 0) >= 30 }
+        XCTAssertEqual(core.callsTo("terminal.attach").first?.params["history"] as? Int, 0)
         remote.widenTerminalFindHistory()
-        try await Task.sleep(for: .milliseconds(400))
-        XCTAssertEqual(deepAttaches(), 0)
-        XCTAssertLessThan(remote.terminalSearchedLines() ?? 0, 2000, "the note keeps its reach")
-        // The same core as a local connection is asked.
-        store.updateTerminalHost(theme: theme, focused: true)
-        store.connect(toCore: "wooloo-ui-test")
-        store.setPresentationActive(true)
-        await waitUntil("connected") { store.isConnected }
-        store.select(workspaceID: CoreStructure.unfiledID, tabID: "tab-t1", paneID: "t1")
-        await waitUntil("painted") { (store.terminalSearchedLines() ?? 0) > 100 }
-        store.widenTerminalFindHistory()
-        await waitUntil("a local pane is asked") { self.deepAttaches() == 1 }
+        _ = await remote.findInTerminal("needle", older: true)
+        await waitUntil("the search runs on all of it") {
+            remote.terminalFindStatus() == TerminalFindStatus(total: 300, index: 1, complete: true)
+        }
+        XCTAssertEqual(deepAttaches(), 1)
+        let lines = try XCTUnwrap(remote.terminalSearchedLines())
+        XCTAssertGreaterThan(lines, 2900)
+        XCTAssertEqual(TerminalFindBar.reachNote(status: remote.terminalFindStatus(), lines: lines),
+                       "Searched the last \(lines.formatted(.number)) lines")
     }
 
     /// Nothing but a new find asks: a pane change and the connection becoming established do not.
@@ -1686,10 +1796,12 @@ final class HerdrStoreCoreTests: XCTestCase {
         store.sendPaste("safe", to: "t1")
         await waitUntil("history zero replacement") { core.callsTo("terminal.attach").contains { $0.params["history"] as? Int == 0 } }
         await waitUntil("paste on replacement") { server.recordedFrames().contains { $0.kind == .data } }
-        let calls = core.callsTo("terminal.attach")
         XCTAssertGreaterThan(core.lock.withLock { core.droppedPaintBytes }, 4 * 1024 * 1024)
-        XCTAssertEqual(calls.map { $0.params["cols"] as? Int }, [450, 450])
-        XCTAssertEqual(calls.map { $0.params["rows"] as? Int }, [360, 360])
+        // The pane was left without its history, which is tried again beside the replacement (#561).
+        await waitUntil("history tried again") { self.core.callsTo("terminal.attach").count >= 3 }
+        let calls = core.callsTo("terminal.attach")
+        XCTAssertEqual(calls.prefix(3).map { $0.params["history"] as? Int }, [2000, 0, 2000])
+        XCTAssertTrue(calls.allSatisfy { $0.params["cols"] as? Int == 450 && $0.params["rows"] as? Int == 360 })
         XCTAssertFalse(server.recordedFrames().contains { $0.channel == original && $0.kind == .data })
         XCTAssertTrue(server.recordedFrames().contains { $0.channel == original && $0.kind == .close })
         let trace = core.lock.withLock { core.trace }
@@ -1722,6 +1834,11 @@ final class HerdrStoreCoreTests: XCTestCase {
         return try XCTUnwrap(attachedServer())
     }
 
+    /// The attaches without history. On a busy machine the pane may ask for the history it was left without by now (#561).
+    private func attachesForTheScreen() -> Int {
+        core.callsTo("terminal.attach").filter { $0.params["history"] as? Int == 0 }.count
+    }
+
     /// Being late is not failing (#559): however late the picture is, within the limit, what was typed goes once, in order and with its modes.
     func testWhatIsTypedArrivesOnceAndInOrderWhenBothPicturesAreLate() async throws {
         for delay in [0.25, 0.5, 2] {
@@ -1743,7 +1860,7 @@ final class HerdrStoreCoreTests: XCTestCase {
             await waitUntil("typing works") { typed(server).count == 4 }
             XCTAssertEqual(typed(server).map(\.text), ["\u{1b}[200~one\u{1b}[201~", "two", "\r", "three"])
             XCTAssertEqual(Set(typed(server).map(\.channel)), [second])
-            XCTAssertEqual(core.callsTo("terminal.attach").count, 2)
+            XCTAssertEqual(attachesForTheScreen(), 1)
         }
     }
 
@@ -1767,7 +1884,7 @@ final class HerdrStoreCoreTests: XCTestCase {
         XCTAssertNil(store.inputError, "The next key ends the notice")
         await waitUntil("typing works") { !typed(server).isEmpty }
         XCTAssertEqual(typed(server).map(\.text), ["after"])
-        XCTAssertEqual(core.callsTo("terminal.attach").count, 2)
+        XCTAssertEqual(attachesForTheScreen(), 1)
     }
 
     /// The person comes back to an old "y" and types a command, key by key, before and after the new picture: it arrives whole, without the "y".

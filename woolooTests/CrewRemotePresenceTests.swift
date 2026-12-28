@@ -5,7 +5,7 @@ import XCTest
 /// list leaves out, with no error, the terminals of a machine that did not answer in time. The plan, and the start's own plan, against
 /// a fake core that does the same.
 final class CrewRemotePresenceTests: XCTestCase {
-    private typealias Harness = CrewLauncherTests.Harness
+    private typealias Harness = CrewLauncherTestCase.Harness
     private var directories: [URL] = []
     private var connections: [CoreConnection] = []
 
@@ -27,7 +27,7 @@ final class CrewRemotePresenceTests: XCTestCase {
         try FileManager.default.createDirectory(atPath: root + "/.herdr", withIntermediateDirectories: true)
         for arguments in [["init", "-q", "-b", "main"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"],
                           ["commit", "-q", "--allow-empty", "-m", "first"]] {
-            try CrewLauncherTests.git(root, arguments)
+            try CrewLauncherTestCase.git(root, arguments)
         }
         try """
         version = 1
@@ -72,9 +72,9 @@ final class CrewRemotePresenceTests: XCTestCase {
                     case .failure(let problem): .failure(CrewBoardReader.Failure(problem.message))
                     }
                 },
-                git: { directory, arguments in try CrewLauncherTests.git(directory, arguments) },
+                git: { directory, arguments in try CrewLauncherTestCase.git(directory, arguments) },
                 parseManifest: { _, _ in .failure(CrewBoardReader.Failure("unused")) }),
-            git: { directory, arguments, _, _ in try CrewLauncherTests.git(directory, arguments) },
+            git: { directory, arguments, _, _ in try CrewLauncherTestCase.git(directory, arguments) },
             shell: { "/bin/zsh" })
         tools.timing = CrewLauncher.Timing(shellWait: 1, readyWait: 2, exitGrace: 0.05, poll: 0.001, lockWait: 0.3, fetch: 20, worktree: 20)
         let h = Harness(root: root, connection: connection, core: core, cli: cli, runtime: URL(fileURLWithPath: base + "/runtime"),

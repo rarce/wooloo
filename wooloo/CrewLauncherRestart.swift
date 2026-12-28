@@ -1,4 +1,5 @@
 import Foundation
+import WoolooTerminalEngine
 
 extension CrewLauncher {
     /// Restarting roles' Claude to apply an update (#504).
@@ -146,6 +147,9 @@ extension CrewLauncher {
         run.skillInstalled = CrewPlanInputs.skillInstalled(root: root, host: tools.host)
         run.claude = environment.claude
 
+        // Asked while its claude still runs: only then can it be told where the role keeps its conversations. This Mac's folders and processes say
+        // nothing of a role on a machine, whose pid may be another program's here: it is never started anew.
+        run.readsItsConversations = far == nil && tools.conversationRuns(conversation, terminal.foreground?.pid)
         if let stopped = try run.exitClaude(name: role, pane: terminal.address) { return (stopped, run.warnings) }
 
         // The shell is back: the role is stopped, and whatever happens now ends with it stopped. Anything that goes
@@ -283,5 +287,16 @@ extension CrewLauncher {
             return .success(Far(here: here, terminal: terminal, terminals: CrewPlanner.fromHere(all, hosts: hosts, here: here), machines: machines,
                                 statuses: CrewRemoteFacts.hubStatuses(of: [terminal], crew: crew, machines: [machine], on: connection), remote: remote, lock: lock))
         }
+    }
+
+    /// `PromptDraft.holdsOnlySuggestion` of what an attach painted on a terminal of `cols` by `rows`.
+    static func paintHoldsOnlySuggestion(_ paint: Data, cols: Int, rows: Int) -> Bool {
+        guard cols > 0, rows > 0, let terminal = try? VTTerminal(cols: cols, rows: rows, scrollbackBytes: 0) else { return false }
+        terminal.write(paint)
+        guard let frame = terminal.frame(), let cursor = frame.cursor else { return false }
+        let cells = (0..<frame.rowCount).map { row in
+            (frame.rows[row] ?? []).map { PromptDraft.Cell(text: $0.text, faint: $0.style.contains(.faint)) }
+        }
+        return PromptDraft.holdsOnlySuggestion(cells, cursorColumn: cursor.x, cursorRow: cursor.y)
     }
 }

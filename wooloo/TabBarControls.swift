@@ -392,7 +392,7 @@ struct UntitledSaveSheet: View {
             if let error {
                 Text(error)
                     .font(.system(size: typography.secondary))
-                    .foregroundStyle(theme.warning)
+                    .foregroundStyle(theme.warningText)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {

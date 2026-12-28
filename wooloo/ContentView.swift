@@ -257,11 +257,17 @@ private struct DestinationContentView: View {
         .overlay { HerdrToastStack(notifier: notifier) }
         .overlay { InactiveWindowOverlay(background: theme.contentBackground) }
         .background { TerminalHostObserver(store: herdr, theme: theme).id(herdr.contextID).frame(width: 0, height: 0) }
-        .background { WorkspaceDiskComparisonPresenter(store: documentStore).frame(width: 0, height: 0) }
+        .background {
+            // Outside the window's environment above, so its sheet is given the theme as the others are: it drew in the
+            // default dark theme whatever the window's (#575).
+            WorkspaceDiskComparisonPresenter(store: documentStore).frame(width: 0, height: 0)
+                .environment(\.woolooTheme, theme)
+                .environment(\.woolooTypography, textScale)
+        }
         .background { WorkspaceSessionWindowGuard(store: documentStore).frame(width: 0, height: 0) }
     }
 
-    private var windowBehavior: some View {
+    private var windowStart: some View {
         followingPanels(windowContent)
         .onAppear { [destinations, documentStore, window] in
             documentStore.jumpsChanged = { [weak window] in window?.editor.invalidate() }
@@ -295,6 +301,11 @@ private struct DestinationContentView: View {
             notifier.reloadSettings()
             notifier.refreshDockBadge()
         }
+    }
+
+    // Apart from what starts the window: as one chain, the compiler takes seconds to find its type.
+    private var windowBehavior: some View {
+        windowStart
         .onChange(of: previousContextShortcut) { _, _ in shortcutStore.reload() }
         .onChange(of: herdr.hasTerminalFindTarget) { _, available in
             if !available { window.showsTerminalFind = false }
@@ -332,6 +343,7 @@ private struct DestinationContentView: View {
             if !destinations.canAccessActiveDestination { window.showsSettings = false }
         }
         .onReceive(Self.diskChanges) { checkDisk(after: $0) }
+        .onReceive(ContentWindowModel.sheetChanges) { window.sheetChanged($0, in: destinations.nativeWindow) }
         // The poll skips a hidden window; one shown again is checked at once, as on activation.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { notification in
             guard let shown = notification.object as? NSWindow, shown === destinations.nativeWindow,
@@ -413,6 +425,8 @@ private struct DestinationContentView: View {
         .sheet(isPresented: $window.showsSessionPicker) {
             HerdrConnectionsView(destinations: destinations, documents: documentStore,
                 catalog: catalog, runtime: runtime, closeConnection: removeConnection)
+                .environment(\.woolooTheme, theme)
+                .environment(\.woolooTypography, textScale)
         }
         .sheet(isPresented: $window.showsEditorHelp) {
             EditorHelpView(topic: window.editorHelpTopic, label: EditorHelpView.keyLabel)
@@ -421,7 +435,8 @@ private struct DestinationContentView: View {
         }
         .sheet(isPresented: $window.showsSettings) {
             if destinations.canAccessActiveDestination {
-                // A herdr-core connection has no Herdr TUI to reload: its window edits this Mac's settings.
+                // A herdr-core connection has no Herdr TUI to reload: its window edits this Mac's settings, and says so
+                // (`HerdrSettingsScope`).
                 HerdrSettingsView(socketPath: herdr.backendKind == .tui ? herdr.socketPath : "", sessionName: herdr.sessionName,
                               machine: herdr.backendKind == .tui ? herdr.machine : nil,
                               showShortcuts: window.settingsShowShortcuts,
@@ -438,6 +453,11 @@ private struct DestinationContentView: View {
                     Text("Choose a connection before opening its settings.")
                     Button("Done") { window.showsSettings = false }.keyboardShortcut(.cancelAction)
                 }.padding(24)
+                    .font(.system(size: textScale.body))
+                    .foregroundStyle(theme.text)
+                    .tint(theme.accent)
+                    .background(theme.contentBackground)
+                    .preferredColorScheme(theme.colorScheme)
             }
         }
     }
@@ -833,7 +853,8 @@ private struct DestinationContentView: View {
                         set: { destinations.setCollapsed(store, $0) }))
             }
             if let error = destinations.catalogError {
-                SidebarNoticeView(message: error, actionTitle: "Connections…",
+                // With no connection open, the main panel has the button.
+                SidebarNoticeView(message: error, actionTitle: destinations.canAccessActiveDestination ? "Connections…" : nil,
                                   action: { window.showsSessionPicker = true },
                                   dismiss: { destinations.dismissCatalogError() }, inset: 8)
             }
@@ -943,9 +964,13 @@ private struct DestinationContentView: View {
                 if destinations.canAccessActiveDestination { mainContent }
                 else {
                     ContentUnavailableView {
-                        Label(destinations.isActiveDestinationOpen ? "Checking connection…" : "Connection closed in this window", systemImage: "network")
+                        Label(destinations.restorationFailure != nil ? HerdrConnectionWindowState.Failure.title
+                              : destinations.isActiveDestinationOpen ? "Checking connection…" : "Connection closed in this window",
+                              systemImage: "network")
                     } description: {
-                        Text("Your drafts are preserved. Open a connection or save a copy from Connections.")
+                        Text(destinations.restorationFailure?.message
+                             ?? "Your drafts are preserved. Open a connection or save a copy from Connections.")
+                            .textSelection(.enabled)
                     } actions: {
                         Button("Connections…") { window.showsSessionPicker = true }
                     }
@@ -975,12 +1000,15 @@ private struct DestinationContentView: View {
                 .lineLimit(1)
                 .help(herdr.machine?.target ?? "This Mac")
             // Session, then the Space inside it: a path, not one phrase.
-            Image(systemName: "chevron.right")
-                .font(.system(size: typography.tiny, weight: .semibold))
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
-            Text(selectedWorkspace?.label ?? "Herdr")
-                .lineLimit(1)
+            if let crumb = SidebarSpaceCopy.crumb(space: selectedWorkspace?.label, backend: herdr.backendKind,
+                                                  isOpen: destinations.canAccessActiveDestination) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: typography.tiny, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+                Text(crumb)
+                    .lineLimit(1)
+            }
             if shortcutPrefixActive {
                 Text("PREFIX")
                     .font(.system(size: typography.caption, weight: .semibold, design: .monospaced))
@@ -988,9 +1016,9 @@ private struct DestinationContentView: View {
             }
             Spacer()
             if !herdr.isConnected {
-                Text("Disconnected").foregroundStyle(theme.warning)
-            } else if !herdr.inputReady && (herdr.backendKind != .core || herdr.selectedPaneID != nil) {
-                Text("Connecting terminal…").foregroundStyle(theme.warning)
+                Text("Disconnected").foregroundStyle(theme.warningText)
+            } else if herdr.showsTerminalConnecting(panelVisible: terminalVisible) {
+                Text("Connecting terminal…").foregroundStyle(theme.warningText)
             }
             Button { window.showsFilesSidebar.toggle() } label: {
                 Image(systemName: "sidebar.right")
@@ -1026,11 +1054,19 @@ private struct DestinationContentView: View {
             .onChange(of: window.showsSearchTab) { _, _ in commands.prunePanels() }
     }
 
+    /// What the main panel shows: its own terminals, or a document or Search in their place.
+    private var mainPanelShows: PanelContent {
+        let layout = commands.panelLayout
+        return commands.mainPanelContent.flatMap { layout.contains($0) ? nil : $0 } ?? .main
+    }
+
+    private var terminalVisible: Bool { (herdr.isConnected || !documents.isEmpty) && mainPanelShows == .main }
+
     private var mainContent: some View {
         let layout = commands.panelLayout
-        let mainShows = commands.mainPanelContent.flatMap { layout.contains($0) ? nil : $0 } ?? .main
+        let mainShows = mainPanelShows
         let hasPanels = herdr.isConnected || !documents.isEmpty
-        let terminalVisible = hasPanels && mainShows == .main
+        let terminalVisible = terminalVisible
         return VStack(spacing: 0) {
             if hasPanels {
                 PanelLayoutView(layout: layout, mainShows: mainShows, drop: panelDrop,
@@ -1125,6 +1161,8 @@ private struct DestinationContentView: View {
                                                    fromRow: startRow, column: startColumn,
                                                    toRow: endRow, column: endColumn)
                     },
+                    onSelectionChanged: { selection in herdr.setTerminalSelection(selection) },
+                    loadHistory: { paneID in herdr.loadTerminalHistory(in: paneID) },
                     forwardsCopyShortcut: herdr.backendKind == .core
                 )
             }
@@ -1244,6 +1282,9 @@ private struct DestinationContentView: View {
         }
         actions.onReplaceText = { revision, range, text in
             documentStore.replaceText(id, in: range, with: text, ifRevision: revision)
+        }
+        actions.liveDocument = { [document] in
+            documentStore.binding(for: id, backupID: document.backupID, hint: index, fallback: document)
         }
         // Review also opens for a file on an SSH machine (#452): the worktree's root and the file's path come from the
         // helper, and `openReview(root:)` shows the worktree's one tab.
@@ -2530,8 +2571,11 @@ private struct DestinationContentView: View {
     @ViewBuilder
     private var connectionState: some View {
         if herdr.backendKind == .core, herdr.isServerStopped {
-            ContentUnavailableView("Disconnected", systemImage: "network.slash",
-                                   description: Text("Waiting for herdr-core session “\(herdr.sessionName)” to restart."))
+            ContentUnavailableView {
+                Label("Disconnected", systemImage: "network.slash")
+            } description: {
+                if let detail = herdr.connectionDetail { HerdrConnectionDetailView(detail: detail) }
+            }
         } else if managesRuntime && herdr.machine == nil && herdr.isServerStopped {
             VStack(spacing: 8) {
                 Image(systemName: "power")
@@ -2562,7 +2606,7 @@ private struct DestinationContentView: View {
                 if let failure = runtime.serverStartFailure, failure.session == herdr.sessionName {
                     Text(failure.message)
                         .font(.system(size: typography.caption))
-                        .foregroundStyle(theme.error)
+                        .foregroundStyle(theme.errorText)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 440)
                         .textSelection(.enabled)
@@ -2589,9 +2633,7 @@ private struct DestinationContentView: View {
                 .font(.system(size: typography.body))
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 440)
-            Text(herdr.socketPath)
-                .font(.system(size: typography.caption, design: .monospaced))
-                .textSelection(.enabled)
+            if let detail = herdr.connectionDetail { HerdrConnectionDetailView(detail: detail) }
         }
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2959,6 +3001,43 @@ struct AgentStatusDot: View {
             }
         }
         .frame(width: 6, height: 6)
+    }
+}
+
+/// What a window whose connection is down says below its message. The command is code: monospaced, on lines of its own
+/// and one click to copy.
+struct HerdrConnectionDetailView: View {
+    let detail: HerdrConnectionDetail
+    @Environment(\.woolooTypography) private var typography
+    @Environment(\.woolooTheme) private var theme
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Text(detail.text)
+                .font(.system(size: typography.caption, design: detail.isPath ? .monospaced : .default))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 440)
+            if let command = detail.command {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(command)
+                        .font(typography.swiftUICodeFont)
+                        .foregroundStyle(theme.text)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Copy") { AppActions.copy(command) }
+                        .controlSize(.small)
+                        .accessibilityLabel("Copy the start command")
+                }
+                // Wider than the prose: the command stays on one line where the view around it has room.
+                .frame(maxWidth: 640)
+            }
+            if let next = detail.next {
+                Text(next)
+                    .font(.system(size: typography.caption))
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .textSelection(.enabled)
     }
 }
 

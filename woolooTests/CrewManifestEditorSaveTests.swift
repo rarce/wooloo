@@ -135,9 +135,10 @@ final class CrewManifestEditorSaveTests: XCTestCase {
         return process
     }
 
+    /// Without `waitUntilExit()`: an async test may be here on another thread than the one that started the process, and then
+    /// that call can wait forever.
     private func stop(_ holder: Process) {
         kill(holder.processIdentifier, SIGKILL)
-        holder.waitUntilExit()
     }
 
     func testAHeldLockMakesSaveWaitAndThenFail() throws {

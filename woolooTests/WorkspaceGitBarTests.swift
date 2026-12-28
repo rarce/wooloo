@@ -1,3 +1,5 @@
+import os
+import SwiftUI
 import XCTest
 @testable import wooloo
 
@@ -453,5 +455,115 @@ final class WorkspaceBranchPickerTests: XCTestCase {
                                                         remotes: ["origin"]))
         XCTAssertFalse(WorkspaceBranchPicker.canCheckOut(branch("origin/main", remote: true), among: branches,
                                                          remotes: ["origin"]), "main tracks it")
+    }
+}
+
+/// The commit box goes with the Changes tab and comes back with what was typed (#585).
+@MainActor
+final class WorkspaceCommitBoxTests: XCTestCase {
+    /// Explorer in a window of its own, on Changes, with one changed file.
+    @MainActor
+    private final class Column {
+        let explorer = WorkspaceExplorerModel()
+        let host: NSView
+        private let window: NSWindow
+
+        init(_ repo: WorkspaceFileLocation, github: WorkspaceGitHubModel) {
+            let explorer = explorer
+            explorer.showsChanges = true
+            host = NSHostingView(rootView: WorkspaceBrowserView(
+                location: repo, machine: nil, refreshVersion: 0, onOpenFile: { _, _, _ in }, onOpenDiff: { _, _, _, _ in }, onNewTab: { _ in },
+                onNewSpace: { _, _ in }, onFindInFolder: { _, _ in }, onOpenWorktree: { _, _ in }, onOpenCommitFile: { _, _, _ in },
+                model: explorer, explorerTab: "changes", githubModel: github).frame(width: 300, height: 700))
+            host.frame = NSRect(x: 0, y: 0, width: 300, height: 700)
+            window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderFront(nil)
+        }
+
+        func close() { window.close() }
+
+        /// The commit box's text view, the only one of the column.
+        var box: NSTextView? { Self.box(in: host) }
+
+        private static func box(in view: NSView) -> NSTextView? {
+            (view as? NSTextView) ?? view.subviews.lazy.compactMap(box).first
+        }
+
+        /// Clicks a tab of the strip under the title, found where `PanelTabStrip` lays it out.
+        func click(_ tab: String) throws {
+            let tabs = [("Files", nil), ("Changes", explorer.listing?.changes.count), ("History", nil), ("Branches", nil)]
+                .map { PanelTab(id: $0.0, title: $0.0, icon: "circle", count: $0.1) }
+            let typography = WoolooTypography()
+            let padding = try XCTUnwrap(PanelTabStrip(tabs: tabs, selection: .constant("Changes"), keepsTitles: true)
+                .titlePadding(in: host.bounds.width), "the strip shows its titles alone")
+            var x: CGFloat = 0
+            for item in tabs {
+                let font = NSFont.systemFont(ofSize: typography.secondary, weight: .semibold)
+                let width = ceil((item.shortTitle as NSString).size(withAttributes: [.font: font]).width) + padding
+                if item.id == tab { x += width / 2; break }
+                x += width
+            }
+            let point = NSPoint(x: x, y: host.bounds.height - typography.metric(35) - 1 - typography.metric(16))
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+            }
+        }
+    }
+
+    /// The commit box in the whole column: GitHub's section growing or shrinking when it knows its answer, and folding away,
+    /// leaves Explorer as it is, so the message in progress stays.
+    func testATypedMessageSurvivesGitHubChangingItsHeight() async throws {
+        let sandbox = try WorkspaceGitSandbox()
+        defer { sandbox.tearDown() }
+        let repo = try sandbox.repository("repo", files: ["a.txt": "one\n"])
+        try sandbox.write(["a.txt": "two\n"], in: "repo")
+        let answer = OSAllocatedUnfairLock(initialState: "auth login")
+        let github = WorkspaceGitHubModel(loadRepository: { _ in
+            let text = answer.withLock { $0 }
+            guard text.isEmpty else { throw WorkspaceFileError.message(text) }
+            return WorkspaceGitHubRepository(nameWithOwner: "a/b", url: "https://github.com/a/b", hasIssuesEnabled: true)
+        }, loadItems: { _, _, _ in
+            [WorkspaceGitHubItem(number: 1, title: "One", url: "https://github.com/a/b/issues/1", author: nil)]
+        })
+        let column = Column(repo, github: github)
+        defer { column.close() }
+        await waitUntil("the commit box is ready and GitHub answered") { column.box?.isEditable == true && github.error != nil }
+        let box = try XCTUnwrap(column.box)
+        box.insertText("Half a message", replacementRange: NSRange(location: 0, length: 0))
+        for (text, settled) in [("", { github.needsRoom }), ("WOOL_GH_NO_REMOTE", { github.unavailableReason != nil }),
+                                ("auth login", { github.unavailableReason == nil && github.error != nil })] as [(String, () -> Bool)] {
+            answer.withLock { $0 = text }
+            await github.load(repo, kind: .issues, refresh: true)
+            await waitUntil(text) { settled() }
+            try await Task.sleep(nanoseconds: 200_000_000)
+            XCTAssertTrue(column.box === box, "the same box after “\(text)”")
+            XCTAssertEqual(column.box?.string, "Half a message", text)
+        }
+    }
+
+    /// History and Branches list no changes, so they have no commit box, and Changes gives it back as it was. Through Explorer
+    /// itself: which tab is open is its own state, and its listing's `showsChanges` stays on over both.
+    func testATypedMessageSurvivesLeavingChanges() async throws {
+        try XCTSkipIf(CGDisplayIsAsleep(CGMainDisplayID()) != 0, "SwiftUI buttons need an awake display")
+        let sandbox = try WorkspaceGitSandbox()
+        defer { sandbox.tearDown() }
+        let repo = try sandbox.repository("repo", files: ["a.txt": "one\n"])
+        try sandbox.write(["a.txt": "two\n"], in: "repo")
+        let column = Column(repo, github: WorkspaceGitHubModel(loadRepository: { _ in throw WorkspaceFileError.message("auth login") },
+                                                               loadItems: { _, _, _ in [] }))
+        defer { column.close() }
+        await waitUntil("the commit box is ready") { column.box?.isEditable == true }
+        try XCTUnwrap(column.box).insertText("Half a message", replacementRange: NSRange(location: 0, length: 0))
+        for tab in ["History", "Branches", "Files"] {
+            try column.click(tab)
+            await waitUntil("\(tab) shows no commit box") { column.box == nil }
+            XCTAssertEqual(column.explorer.showsChanges, tab != "Files", tab)
+            try column.click("Changes")
+            await waitUntil("the commit box is back after \(tab)") { column.box?.string == "Half a message" }
+        }
     }
 }

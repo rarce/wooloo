@@ -6,6 +6,13 @@ protocol CoreTransport: AnyObject, Sendable {
     func read() throws -> Data
     func write(_ data: Data) throws
     func close()
+    /// Whether `read` has something to return, its end included, waiting at most `seconds` for it.
+    func hasInput(within seconds: TimeInterval) -> Bool
+}
+
+extension CoreTransport {
+    /// A transport that cannot tell says no: the connection then credits everything before each read.
+    func hasInput(within seconds: TimeInterval) -> Bool { false }
 }
 
 /// `hc connect` (or another command that ends in it, such as `ssh host … hc connect`), with
@@ -29,6 +36,22 @@ final class ProcessCoreTransport: CoreTransport, @unchecked Sendable {
 
     func read() throws -> Data { output.fileHandleForReading.availableData }
 
+    /// The pipe's end and its errors count as input: `read` is what reports them.
+    func hasInput(within seconds: TimeInterval) -> Bool {
+        let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(max(0, seconds) * 1_000_000_000)
+        var descriptor = pollfd(fd: output.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        while true {
+            let now = DispatchTime.now().uptimeNanoseconds
+            // Rounded up, so that the last fraction of a millisecond is not spent asking again and again.
+            let left = now < deadline ? Int32(clamping: (deadline - now + 999_999) / 1_000_000) : 0
+            let ready = poll(&descriptor, 1, left)
+            if ready == 0 { return false }
+            guard ready < 0, errno == EINTR else { return true }
+            // A signal cut the wait short: only what is left of it goes on.
+            if DispatchTime.now().uptimeNanoseconds >= deadline { return false }
+        }
+    }
+
     func write(_ data: Data) throws {
         guard lock.withLock({ !closed }) else { throw CoreProtocolError.closed }
         try input.fileHandleForWriting.write(contentsOf: data)
@@ -43,6 +66,8 @@ final class ProcessCoreTransport: CoreTransport, @unchecked Sendable {
 
 /// One framed connection to a core. Calls on channel 0 run side by side; every stream byte
 /// handed to a route is credited back, so a slow reader never stalls channel 0 or other streams.
+/// Credit is gathered per channel rather than sent once per frame, since it shares the way out
+/// with what the person types (#471).
 /// A reader thread owns the transport's input; writes are serialized under a lock.
 final class CoreConnection: @unchecked Sendable {
     private let transport: CoreTransport
@@ -61,8 +86,10 @@ final class CoreConnection: @unchecked Sendable {
             }
         }
     }
-    private var replies: [Int: Data] = [:]
-    private var waiting: [Int: DispatchSemaphore] = [:]
+    /// The replies nobody has taken yet, each with the generation of the stream it opened, if any.
+    private var replies: [Int: (payload: Data, opened: UUID?)] = [:]
+    /// Who is told when the reply to a call is there, or that there will be none.
+    private var waiting: [Int: @Sendable () -> Void] = [:]
     private var streams: [UInt32: (Data) -> Void] = [:]
     private var closers: [UInt32: () -> Void] = [:]
     private var resizers: [UInt32: (Int, Int) -> Void] = [:]
@@ -76,6 +103,26 @@ final class CoreConnection: @unchecked Sendable {
     private var discarded: Set<UInt32> = []
     private var presentationChannels: [UInt32: UUID] = [:]
     private var streamBytes: [UInt32: Int] = [:]
+    /// Bytes handed over and not credited yet, by channel, with the generation they belong to:
+    /// what a closed stream was still owed is never given to the one that takes its number.
+    private var owed: [UInt32: (generation: UUID, bytes: Int)] = [:]
+    /// What Core sends on a stream ahead of its credit (docs/herdr-core.md; measured on 0.1.23).
+    static let streamWindow = 256 * 1024
+    /// A stream is credited as soon as it is owed this much. A smaller debt is paid once the whole connection has
+    /// been quiet for `quietWait`, so the reader never waits without limit while it owes anything.
+    ///
+    /// That holds only when the whole connection goes quiet. While another stream goes on without a pause, a debt
+    /// under the threshold is kept for as long as it does. What keeps its stream from stalling then is the window,
+    /// not the wait: Core still has over seven eighths of it to send, which takes the debt to the threshold.
+    static let creditThreshold = streamWindow / 8
+    /// Longer than the pauses inside a burst, in which the reader catches up with Core after nearly every frame (#471).
+    static let quietWait: TimeInterval = 0.005
+
+    /// What a stream that nobody sees yet is owed and not given (#561): Core then never has more than the rest of the window,
+    /// 64 KiB, to send ahead, and what is typed waits behind that at most. Half of the rest is the threshold, so it never stalls.
+    static let heldBack = streamWindow * 3 / 4
+    /// The streams held back, by channel, with what each is owed so far of that.
+    private var withheld: [UInt32: (generation: UUID, bytes: Int)] = [:]
 
     private var presentationRequests: Set<Int> = []
     private var measuredBytes = 0
@@ -165,6 +212,8 @@ final class CoreConnection: @unchecked Sendable {
                 // This thread lives until EOF. Drain each batch before blocking again.
                 try autoreleasepool {
                     while let frame = try decoder.next() { try handle(frame) }
+                    // The read below can wait for ever, and Core may be waiting for this credit to send anything.
+                    if owesCredit, !transport.hasInput(within: Self.quietWait) { sendOwedCredit() }
                 }
                 let data = try autoreleasepool { try transport.read() }
                 if data.isEmpty { break }
@@ -180,25 +229,29 @@ final class CoreConnection: @unchecked Sendable {
         case (0, .data):
             guard let object = try? JSONSerialization.jsonObject(with: frame.payload) as? [String: Any],
                   let id = object["id"] as? Int else { return }
-            let semaphore = lock.withLock { () -> DispatchSemaphore? in
+            let answered = lock.withLock { () -> (@Sendable () -> Void)? in
+                var opened: UUID?
                 if let channel = Self.channel(in: frame.payload) {
-                    channelGenerations[channel] = UUID()
+                    opened = UUID()
+                    channelGenerations[channel] = opened
                     discarded.remove(channel)
+                    // What a closed stream with this number left was not taken by anyone.
+                    early[channel] = nil
                 }
-                guard let semaphore = waiting.removeValue(forKey: id) else { return nil }
+                guard let answered = waiting.removeValue(forKey: id) else { return nil }
                 if presentationRequests.remove(id) != nil, let channel = Self.channel(in: frame.payload) {
                     measurePresentation(channel: channel)
                 }
-                replies[id] = frame.payload
-                return semaphore
+                replies[id] = (frame.payload, opened)
+                return answered
             }
-            guard let semaphore else {
+            guard let answered else {
                 // Nobody waits for this reply any more: its call timed out. A stream it opened
                 // would never be read, so it is closed.
                 if let channel = Self.channel(in: frame.payload) { discard(channel: channel) }
                 return
             }
-            semaphore.signal()
+            answered()
         case (_, .data):
             let (handler, generation) = lock.withLock { () -> (((Data) -> Void)?, UUID?) in
                 if let generation = presentationChannels[frame.channel] {
@@ -216,7 +269,7 @@ final class CoreConnection: @unchecked Sendable {
             }
             guard let handler else { return }
             handler(frame.payload)
-            if let generation { try? send(.credit(frame.payload.count, channel: frame.channel), ifActiveGeneration: generation) }
+            if let generation { credit(frame.payload.count, channel: frame.channel, generation: generation) }
         case (_, .resize):
             guard frame.payload.count >= 4 else { return }
             let bytes = [UInt8](frame.payload.prefix(4))
@@ -255,9 +308,9 @@ final class CoreConnection: @unchecked Sendable {
     }
 
     private func finish() {
-        let (semaphores, closing) = lock.withLock { () -> ([DispatchSemaphore], [() -> Void]) in
+        let (unanswered, closing) = lock.withLock { () -> ([@Sendable () -> Void], [() -> Void]) in
             ended = true
-            let semaphores = Array(waiting.values)
+            let unanswered = Array(waiting.values)
             waiting = [:]
             let closing = Array(closers.values)
             closers = [:]
@@ -269,14 +322,20 @@ final class CoreConnection: @unchecked Sendable {
             presentationRequests = []
             retiredInputGenerations = []
             discarded = []
-            return (semaphores, closing)
+            owed = [:]
+            return (unanswered, closing)
         }
-        semaphores.forEach { $0.signal() }
+        unanswered.forEach { $0() }
         closing.forEach { $0() }
         transport.close()
     }
 
-    func close() { transport.close() }
+    /// Counts as closed from here on, so that nobody takes it for an open one until the thread that reads the transport
+    /// sees its end. That thread's `finish` still ends the waiting calls and the streams, once.
+    func close() {
+        lock.withLock { ended = true }
+        transport.close()
+    }
 
     /// Closes a stream that will never be routed, such as one whose attach failed after Core
     /// opened it, and drops what it sent or still sends.
@@ -368,26 +427,60 @@ final class CoreConnection: @unchecked Sendable {
     /// opened a stream (`terminal.attach`, `events.subscribe`); nothing would read it, so it is closed.
     func call<Result: Decodable>(_ method: String, _ params: [String: Any] = [:], as type: Result.Type = Result.self,
                                  timeout: TimeInterval = 10, presentation: Bool = false) throws -> Result {
-        let reply = try callRaw(method, params, timeout: timeout, presentation: presentation)
+        try open(method, params, as: type, timeout: timeout, presentation: presentation).result
+    }
+
+    /// As `call`, with the generation of the stream the reply opened. Core may end that stream and give its number to another
+    /// one before the caller looks, so whoever sends to it or closes it goes by this generation, never by the number alone.
+    func open<Result: Decodable>(_ method: String, _ params: [String: Any], as type: Result.Type = Result.self,
+                                 timeout: TimeInterval = 10, presentation: Bool = false) throws -> (result: Result, generation: UUID?) {
+        try opened(type, by: answer(method, params, timeout: timeout, cancelling: nil, presentation: presentation))
+    }
+
+    private func opened<Result: Decodable>(_ type: Result.Type, by reply: (payload: Data, opened: UUID?)) throws -> (result: Result, generation: UUID?) {
         do {
-            return try Self.result(type, from: reply)
+            return (try Self.result(type, from: reply.payload), reply.opened)
         } catch {
-            if let channel = Self.channel(in: reply) { discard(channel: channel) }
+            if let channel = Self.channel(in: reply.payload) { discard(channel: channel, ifActiveGeneration: reply.opened) }
             throw error
         }
     }
 
-    /// Calls `method` and returns the whole reply. With `cancelling`, a call not answered in `timeout`
-    /// is cancelled (`$/cancelRequest`, which herdr-core 0.1.21 and later honour for `terminal.send`) and
-    /// its answer is awaited `cancelling` seconds more: core replies to a cancelled send as it would
-    /// have, or with the error `cancelled` when it had not typed anything.
-    func callRaw(_ method: String, _ params: [String: Any] = [:], timeout: TimeInterval = 10, cancelling grace: TimeInterval? = nil,
-                 presentation: Bool = false) throws -> Data {
-        let semaphore = DispatchSemaphore(value: 0)
+    /// A call whose reply is taken later: several go side by side, and nobody waits.
+    struct PendingCall: Sendable {
+        let id: Int
+        fileprivate let method: String
+        /// When the wait for its reply is over.
+        let deadline: TimeInterval
+    }
+
+    /// Sends the call and returns. `onReply` is called, on the reader's thread, once `take` has something to say.
+    func begin(_ method: String, _ params: [String: Any], timeout: TimeInterval = 10, presentation: Bool = false,
+               onReply: @escaping @Sendable () -> Void) throws -> PendingCall {
+        PendingCall(id: try ask(method, params, presentation: presentation, onReply: onReply), method: method,
+                    deadline: ProcessInfo.processInfo.systemUptime + timeout)
+    }
+
+    /// What `open` returns, for a call that was begun; nil while there is no reply. Throws as `open` does.
+    func take<Result: Decodable>(_ call: PendingCall, as type: Result.Type = Result.self) throws -> (result: Result, generation: UUID?)? {
+        let (reply, isOver) = lock.withLock { () -> ((payload: Data, opened: UUID?)?, Bool) in
+            if let reply = replies.removeValue(forKey: call.id) { return (reply, true) }
+            guard ended || ProcessInfo.processInfo.systemUptime >= call.deadline else { return (nil, false) }
+            // Nobody is told any more: a stream that a late reply opens is closed.
+            waiting[call.id] = nil
+            presentationRequests.remove(call.id)
+            return (nil, true)
+        }
+        if let reply { return try opened(type, by: reply) }
+        if isOver { throw isClosed ? CoreProtocolError.closed : CoreProtocolError.timedOut(call.method) }
+        return nil
+    }
+
+    private func ask(_ method: String, _ params: [String: Any], presentation: Bool, onReply: @escaping @Sendable () -> Void) throws -> Int {
         let id = try lock.withLock { () throws -> Int in
             guard !ended else { throw CoreProtocolError.closed }
             defer { nextID += 1 }
-            waiting[nextID] = semaphore
+            waiting[nextID] = onReply
             if presentation { presentationRequests.insert(nextID) }
             return nextID
         }
@@ -398,6 +491,22 @@ final class CoreConnection: @unchecked Sendable {
             lock.withLock { waiting[id] = nil; presentationRequests.remove(id) }
             throw error
         }
+        return id
+    }
+
+    /// Calls `method` and returns the whole reply. With `cancelling`, a call not answered in `timeout`
+    /// is cancelled (`$/cancelRequest`, which herdr-core 0.1.21 and later honour for `terminal.send`) and
+    /// its answer is awaited `cancelling` seconds more: core replies to a cancelled send as it would
+    /// have, or with the error `cancelled` when it had not typed anything.
+    func callRaw(_ method: String, _ params: [String: Any] = [:], timeout: TimeInterval = 10, cancelling grace: TimeInterval? = nil,
+                 presentation: Bool = false) throws -> Data {
+        try answer(method, params, timeout: timeout, cancelling: grace, presentation: presentation).payload
+    }
+
+    private func answer(_ method: String, _ params: [String: Any], timeout: TimeInterval, cancelling grace: TimeInterval?,
+                        presentation: Bool) throws -> (payload: Data, opened: UUID?) {
+        let semaphore = DispatchSemaphore(value: 0)
+        let id = try ask(method, params, presentation: presentation) { semaphore.signal() }
         var answered = semaphore.wait(timeout: .now() + timeout) == .success
         if !answered, let grace {
             let cancel: [String: Any] = ["jsonrpc": "2.0", "method": "$/cancelRequest", "params": ["id": id]]
@@ -406,7 +515,7 @@ final class CoreConnection: @unchecked Sendable {
             }
             answered = semaphore.wait(timeout: .now() + grace) == .success
         }
-        let reply = lock.withLock { () -> Data? in
+        let reply = lock.withLock { () -> (payload: Data, opened: UUID?)? in
             waiting[id] = nil
             presentationRequests.remove(id)
             return replies.removeValue(forKey: id)
@@ -419,15 +528,17 @@ final class CoreConnection: @unchecked Sendable {
     /// `onClose`, and the terminal's size to `onResize` when Core sends one, as it does to
     /// observers that asked for `resize_notifications`. Cores send the reply that names the
     /// channel first and its data right after, often before the caller gets here: what came
-    /// meanwhile is delivered now, in order, before anything newer.
-    func route(channel: UInt32, onData: @escaping (Data) -> Void, onClose: @escaping () -> Void,
+    /// meanwhile is delivered now, in order, before anything newer. With `ifActiveGeneration`, a stream that another thread
+    /// discarded meanwhile is not routed, and only `onClose` is called: its number may be another stream's by then.
+    func route(channel: UInt32, ifActiveGeneration active: UUID? = nil, onData: @escaping (Data) -> Void, onClose: @escaping () -> Void,
                onResize: ((Int, Int) -> Void)? = nil) {
-        let generation = channelGeneration(channel)
+        let generation = active ?? channelGeneration(channel)
         // The handler goes in only once nothing is waiting, so the reader never hands
         // `onData` newer bytes before older ones.
         while true {
             let step = lock.withLock { () -> (ended: Bool, held: EarlyStream?) in
                 guard !ended else { return (true, nil) }
+                if let active, channelGenerations[channel] != active, early[channel]?.closed != true { return (true, nil) }
                 if let held = early.removeValue(forKey: channel) { return (false, held) }
                 streams[channel] = onData
                 closers[channel] = onClose
@@ -441,13 +552,81 @@ final class CoreConnection: @unchecked Sendable {
                 switch event {
                 case .data(let data):
                     onData(data)
-                    if !held.closed, let generation { try? send(.credit(data.count, channel: channel), ifActiveGeneration: generation) }
+                    if !held.closed, let generation { credit(data.count, channel: channel, generation: generation) }
                 case .resize(let cols, let rows):
                     onResize?(cols, rows)
                 }
             }
             if held.closed { onClose(); return }
+            // The reader may already be waiting for more, so it would not send this.
+            sendOwedCredit(channel: channel)
         }
+    }
+
+    /// Counts bytes a route has taken as owed to their stream, and credits them once they reach `creditThreshold`.
+    private func credit(_ bytes: Int, channel: UInt32, generation: UUID) {
+        let due = lock.withLock { () -> Bool in
+            guard channelGenerations[channel] == generation else { return false }
+            var bytes = bytes
+            if let kept = withheld[channel], kept.generation == generation, kept.bytes < Self.heldBack {
+                let more = min(bytes, Self.heldBack - kept.bytes)
+                withheld[channel]?.bytes += more
+                bytes -= more
+                if bytes == 0 { return false }
+            }
+            let before = owed[channel].map { $0.generation == generation ? $0.bytes : 0 } ?? 0
+            owed[channel] = (generation, before + bytes)
+            return before + bytes >= Self.creditThreshold
+        }
+        if due { sendOwedCredit(channel: channel) }
+    }
+
+    /// Keeps the first `heldBack` bytes that the stream is owed, until `payHeldBack`. Call it before `route`.
+    func holdBack(channel: UInt32, generation: UUID?) {
+        lock.withLock {
+            guard let generation, channelGenerations[channel] == generation, withheld[channel]?.generation != generation else { return }
+            withheld = withheld.filter { channelGenerations[$0.key] == $0.value.generation }
+            withheld[channel] = (generation, 0)
+        }
+    }
+
+    /// The stream is shown now: it gets what was kept, at once, and is credited as any other from here on.
+    func payHeldBack(channel: UInt32, generation: UUID?) {
+        let due = lock.withLock { () -> Bool in
+            guard let kept = withheld[channel], kept.generation == generation else { return false }
+            withheld[channel] = nil
+            guard kept.bytes > 0, channelGenerations[channel] == kept.generation else { return false }
+            let before = owed[channel].map { $0.generation == kept.generation ? $0.bytes : 0 } ?? 0
+            owed[channel] = (kept.generation, before + kept.bytes)
+            return true
+        }
+        if due { sendOwedCredit(channel: channel) }
+    }
+
+    private var owesCredit: Bool { lock.withLock { !owed.isEmpty } }
+
+    /// Sends what is owed to `channel`, or to every stream, in one write. As in `send(_:ifActiveGeneration:)`, the
+    /// generation check and the write share the lock used by close and discard.
+    private func sendOwedCredit(channel: UInt32? = nil) {
+        guard lock.withLock({ channel.map { owed[$0] != nil } ?? !owed.isEmpty }) else { return }
+        let start = TerminalPipelineMetrics.now()
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        let acquired = TerminalPipelineMetrics.now()
+        let frames = lock.withLock { () -> Data in
+            var frames = Data()
+            for channel in channel.map({ [$0] }) ?? Array(owed.keys) {
+                guard let due = owed.removeValue(forKey: channel), channelGenerations[channel] == due.generation else { continue }
+                frames.append(CoreFrame.credit(due.bytes, channel: channel).encoded())
+            }
+            return frames
+        }
+        guard !frames.isEmpty else { return }
+        let encodedAt = TerminalPipelineMetrics.now()
+        try? transport.write(frames)
+        TerminalPipelineMetrics.shared?.interval("core-write-lock", start: start, end: acquired)
+        TerminalPipelineMetrics.shared?.interval("core-frame-encode", start: acquired, end: encodedAt)
+        TerminalPipelineMetrics.shared?.interval("core-write", start: encodedAt, end: TerminalPipelineMetrics.now())
     }
 
     /// The stream channel a reply opened, if it names one.

@@ -22,20 +22,20 @@ extension TextViewController {
         let indentationChars: String = indentOption.stringValue
         guard !cursorPositions.isEmpty else { return }
 
-        textView.undoManager?.beginUndoGrouping()
-for cursorPosition in self.cursorPositions.reversed() {
-            // get lineindex, i.e line-numbers+1
-            guard let lineIndexes = getHighlightedLines(for: cursorPosition.range) else { continue }
+        textView.asOneUndoStep {
+            for cursorPosition in self.cursorPositions.reversed() {
+                // get lineindex, i.e line-numbers+1
+                guard let lineIndexes = getHighlightedLines(for: cursorPosition.range) else { continue }
 
-            for lineIndex in lineIndexes {
-                adjustIndentation(
-                    lineIndex: lineIndex,
-                    indentationChars: indentationChars,
-                    inwards: inwards
-                )
+                for lineIndex in lineIndexes {
+                    adjustIndentation(
+                        lineIndex: lineIndex,
+                        indentationChars: indentationChars,
+                        inwards: inwards
+                    )
+                }
             }
         }
-        textView.undoManager?.endUndoGrouping()
     }
 
     /// This method is used to handle tabs appropriately when multiple lines are selected,

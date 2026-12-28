@@ -318,6 +318,86 @@ final class HerdrSettingsModelTests: XCTestCase {
         XCTAssertEqual(server.requests.count, 0)
     }
 
+    /// From a herdr-core window the Herdr pages edit Herdr TUI's file, with no session to reload: a save is complete once
+    /// written, so closing Settings with it does not stop at a failed reload (#585).
+    func testSavingFromAHerdrCoreWindowReloadsNothingAndIsComplete() async throws {
+        try useFakeHerdr()
+        let scope = HerdrSettingsScope(isCoreSession: true, session: "default")
+        XCTAssertFalse(scope.reloads)
+        let core = HerdrSettingsModel(destination: HerdrSettingsDestination(socketPath: "", session: "default"))
+        core.load()
+        core.setString("login", "terminal", "shell_mode", default: "auto")
+        await core.save(reload: scope.reloads).value
+        XCTAssertEqual(core.outcome, .saved)
+        XCTAssertTrue(core.savedAndApplied)
+        XCTAssertTrue(core.messageIsSuccess)
+        XCTAssertFalse(core.canRetryReload)
+        XCTAssertEqual(core.message, "Saved config.toml.")
+    }
+
+    func testTheHerdrPagesSayWhatTheyEditAndWhenItApplies() {
+        let tui = HerdrSettingsScope(host: nil, session: "work")
+        XCTAssertEqual(tui.group, "Herdr session · this Mac")
+        XCTAssertEqual(tui.header(wholeFile: false), "Herdr on this Mac · session work · Save & Reload to apply")
+        XCTAssertEqual(HerdrSettingsScope(host: "Dev", session: "work").group, "Herdr · Dev")
+
+        let core = HerdrSettingsScope(isCoreSession: true, session: "work")
+        XCTAssertEqual(core.group, "Herdr TUI · this Mac")
+        XCTAssertEqual(core.saveTitle, "Save")
+        for whole in [false, true] {
+            let text = ([core.header(wholeFile: whole)] + core.explanation(wholeFile: whole)).joined(separator: " ")
+            XCTAssertFalse(text.contains("session work") || text.contains("Save & Reload"), text)
+            XCTAssertTrue(text.contains("not used by herdr-core"), text)
+        }
+        // Only the whole file has settings that wooloo itself applies.
+        XCTAssertFalse(core.explanation(wholeFile: false).contains { $0.contains("wooloo reads") })
+        XCTAssertTrue(core.explanation(wholeFile: true).contains { $0.contains("wooloo reads") })
+    }
+
+    /// With no Herdr TUI on this Mac the file is wooloo's own: nothing may say that a Herdr reads it or applies it (#585).
+    func testTheHerdrPagesSayWhenTheFileIsWooloosOwn() throws {
+        let candidates = WorkspaceFiles.herdrCandidates
+        let keys = ["HERDR_CONFIG_PATH", "XDG_CONFIG_HOME", "WOOLOO_RUNTIME_ROOT"]
+        let environment = keys.map { ProcessInfo.processInfo.environment[$0] }
+        defer {
+            WorkspaceFiles.herdrCandidates = candidates
+            for (key, value) in zip(keys, environment) {
+                if let value { setenv(key, value, 1) } else { unsetenv(key) }
+            }
+        }
+        // Nothing is written: the folder does not exist.
+        let root = "/private/tmp/wooloo-tests/" + UUID().uuidString
+        unsetenv("HERDR_CONFIG_PATH")
+        setenv("XDG_CONFIG_HOME", root + "/config", 1)
+        setenv("WOOLOO_RUNTIME_ROOT", root + "/support", 1)
+        WorkspaceFiles.herdrCandidates = [root + "/herdr"]
+        let own = HerdrSettingsDestination(socketPath: "", session: "work")
+        for core in [false, true] {
+            let scope = HerdrSettingsScope(own, isCoreSession: core)
+            XCTAssertTrue(scope.isWoolooFile)
+            XCTAssertFalse(scope.reloads)
+            XCTAssertEqual(scope.group, "wooloo’s file · this Mac")
+            XCTAssertEqual(scope.header(wholeFile: false), "wooloo’s own file on this Mac · no effect without Herdr TUI")
+            XCTAssertEqual(scope.header(wholeFile: true), "wooloo’s own file on this Mac · wooloo applies its part on Save")
+            for whole in [false, true] {
+                let text = scope.explanation(wholeFile: whole).joined(separator: " ")
+                XCTAssertTrue(text.contains("No Herdr reads it"), text)
+                XCTAssertFalse(text.contains("Herdr TUI reads") || text.contains("reloads"), text)
+            }
+        }
+        XCTAssertFalse(HerdrSettingsScope.localExplanation(at: own.localURL).contains("Herdr configuration"))
+
+        // A machine's file is Herdr's, whatever this Mac has.
+        let machine = HerdrMachineProfile(id: "dev", label: "Dev", target: "dev", session: "work", enabled: true)
+        XCTAssertEqual(HerdrSettingsScope(HerdrSettingsDestination(machine: machine, session: "work"), isCoreSession: false),
+                       HerdrSettingsScope(host: "Dev", session: "work"))
+        // So is this Mac's once a Herdr TUI is installed.
+        WorkspaceFiles.herdrCandidates = ["/bin/sh"]
+        let herdr = HerdrSettingsDestination(socketPath: "", session: "work")
+        XCTAssertEqual(HerdrSettingsScope(herdr, isCoreSession: true), HerdrSettingsScope(isCoreSession: true, session: "work"))
+        XCTAssertTrue(HerdrSettingsScope.localExplanation(at: herdr.localURL).contains("Herdr configuration"))
+    }
+
     // MARK: Saving as changes are made
 
     private func autosaving() -> HerdrSettingsModel {

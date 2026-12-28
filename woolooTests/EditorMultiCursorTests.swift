@@ -2615,6 +2615,111 @@ final class EditorMultiCursorTests: XCTestCase {
         XCTAssertEqual(selectionChanges, 1)
     }
 
+    /// #575: the popover of a note's icon points at the icon, at the top and scrolled, past wrapped lines.
+    func testTheNotePopoverPointsAtItsIcon() throws {
+        for (wraps, line) in [(false, 8), (false, 100), (true, 30)] {
+            let marks = EditorNoteMarksCoordinator()
+            let text = (1...200).map { "line \($0) " + String(repeating: "word ", count: $0 % 3 == 0 ? 40 : 1) }.joined(separator: "\n")
+            let (_, view) = try makeEditor(text: text, wrapLines: wraps, coordinators: [marks])
+            let window = try XCTUnwrap(view.window)
+            window.setFrameOrigin(NSPoint(x: 200, y: 300))
+            window.orderFrontRegardless()
+            defer { window.orderOut(nil) }
+            marks.marks = [EditorNoteMark(line: line, noteIDs: [UUID()])]
+            try settle(0.2)
+            // Scrolled twice: the first time lays out the lines above, which moves the line.
+            for _ in 0..<2 {
+                let top = try XCTUnwrap(view.layoutManager.textLineForIndex(line - 1)).yPos
+                view.scrollToVisible(NSRect(x: 0, y: max(top - 100, 0), width: 10, height: 250))
+                try settle(0.2)
+            }
+            let gutter = try XCTUnwrap(view.enclosingScrollView?.subviews.flatMap(\.subviews).compactMap { $0 as? GutterView }.first)
+            let icon = try XCTUnwrap(gutter.subviews.compactMap { $0 as? EditorNoteMarkView }.first)
+            XCTAssertFalse(icon.visibleRect.isEmpty, "line \(line) is in view")
+            let popover = EditorNoteMarkPopover.show(texts: ["a note"], more: 0, at: icon, openInTray: nil)
+            popover.animates = false
+            defer { popover.close() }
+            try settle(0.3)
+            let onScreen = window.convertToScreen(icon.convert(icon.bounds, to: nil))
+            let frame = try XCTUnwrap(popover.contentViewController?.view.window?.frame)
+            XCTAssertEqual(frame.midY, onScreen.midY, accuracy: 8, "line \(line), wraps \(wraps)")
+        }
+    }
+
+    /// #576: Toggle Line Comment, Indent and Outdent over several lines are one undo step each, which joins neither the
+    /// edit before nor the one typed after. They grouped on `NSUndoManager`, which the editor's stack does not read.
+    func testCommentAndIndentOverSeveralLinesAreOneUndoStep() throws {
+        let original = "    one\n    two\n    three\n"
+        let (coordinator, view) = try makeEditor(text: original)
+        coordinator.lineCommentMarks = .line("//")
+        for command in [EditorCommand.toggleLineComment, .indentLines, .outdentLines] {
+            view.replaceCharacters(in: NSRange(location: 0, length: view.textStorage.length), with: original)
+            view._undoManager?.clearStack()
+            // Where the command's first line starts, which automatic grouping would join.
+            view.replaceCharacters(in: range(0), with: "x")
+            let before = view.string
+            view.selectionManager.setSelectedRanges([range(0, view.textStorage.length - 1)])
+            try settle()
+
+            XCTAssertTrue(coordinator.perform(command), command.title)
+            let changed = view.string
+            XCTAssertNotEqual(changed, before, command.title)
+            view.replaceCharacters(in: range(view.textStorage.length), with: "y")
+
+            view.undoManager?.undo()
+            XCTAssertEqual(view.string, changed, "\(command.title): what is typed after is its own step")
+            view.undoManager?.undo()
+            XCTAssertEqual(view.string, before, "\(command.title): one undo takes back the whole command, and only it")
+            view.undoManager?.undo()
+            XCTAssertEqual(view.string, original, command.title)
+
+            view.undoManager?.redo()
+            XCTAssertEqual(view.string, before, command.title)
+            view.undoManager?.redo()
+            XCTAssertEqual(view.string, changed, "\(command.title): one redo brings it back")
+        }
+    }
+
+    /// A caller's group (Revert Change, a reload from disk, Replace All) is an undo step of its own: it joins
+    /// neither the edit before it nor the one typed after it, however close they are, and redo mirrors it.
+    func testACallersUndoGroupIsAStepOfItsOwn() throws {
+        let (_, view) = try makeEditor(text: "one two\n")
+        view._undoManager?.clearStack()
+        view.replaceCharacters(in: range(0), with: "a")
+        view._undoManager?.beginGrouping()
+        // Right where the edit before ends, which the automatic grouping would join.
+        view.replaceCharacters(in: range(1), with: "b")
+        view.replaceCharacters(in: range(6, 3), with: "2")
+        view._undoManager?.endGrouping()
+        let grouped = view.string
+        view.replaceCharacters(in: range(2), with: "c")
+        XCTAssertEqual(view.string, "abcone 2\n")
+
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, grouped, "the edit after the group is its own step")
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, "aone two\n", "one undo takes back the group alone, all of it")
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, "one two\n")
+
+        view.undoManager?.redo()
+        XCTAssertEqual(view.string, "aone two\n")
+        view.undoManager?.redo()
+        XCTAssertEqual(view.string, grouped)
+        view.replaceCharacters(in: range(2), with: "d")
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, grouped, "a redone group still takes no more edits")
+
+        // An empty group leaves the typing around it as one step.
+        view._undoManager?.clearStack()
+        view.replaceCharacters(in: range(view.textStorage.length), with: "x")
+        view._undoManager?.beginGrouping()
+        view._undoManager?.endGrouping()
+        view.replaceCharacters(in: range(view.textStorage.length), with: "y")
+        view.undoManager?.undo()
+        XCTAssertEqual(view.string, grouped)
+    }
+
     func testASkippedLayoutKeepsTheHiddenEditAnchorUntilTheOuterTransactionEnds() throws {
         let unit = "one mediumword longerIdentifier βeta 👩🏽‍💻 short varied words; "
         let (_, view) = try makeEditor(text: String(repeating: unit, count: 300), wrapLines: true, width: 430)

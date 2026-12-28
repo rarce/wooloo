@@ -42,6 +42,16 @@ struct SpacePortTags: View {
         }
     }
 
+    /// The state's color as the tag's text; `color` stays for its fill and outline (#584).
+    private var textColor: Color {
+        switch Self.summary(ports.map { state(of: $0) }) {
+        case .active: theme.successText
+        case .starting: theme.warningText
+        case .failed: theme.errorText
+        case nil: .secondary
+        }
+    }
+
     var body: some View {
         if ports.count == 1, let port = ports.first {
             Button { SpacePortActions.open(port, machine: machine) } label: { tag }
@@ -71,10 +81,12 @@ struct SpacePortTags: View {
     private var tag: some View {
         Text(Self.title(ports))
             .font(.system(size: typography.caption, weight: .semibold, design: .monospaced))
-            .foregroundStyle(color)
+            .foregroundStyle(textColor)
             .padding(.horizontal, 4)
             .padding(.vertical, 1)
+            // The tint is over the panel's color, not over that of a selected or hovered row, where the text would not read.
             .background(color.opacity(0.14), in: Capsule())
+            .background(theme.sidebarBackground, in: Capsule())
             .overlay(Capsule().strokeBorder(color.opacity(Self.summary(ports.map { state(of: $0) }) == nil ? 0.25 : 0.6),
                                             lineWidth: 0.5))
             .contentShape(Capsule())

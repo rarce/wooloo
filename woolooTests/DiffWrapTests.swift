@@ -246,7 +246,7 @@ final class DiffReadingHostTests: XCTestCase {
     }
 
     private func makeHosted(_ diff: ParsedDiff, mode: DiffDisplayMode, wraps: Bool, width: CGFloat, height: CGFloat = 400,
-                        inputs: DiffRowInputs = DiffRowInputs(), legacy: Bool = false) throws -> Hosted {
+                        inputs: DiffRowInputs = DiffRowInputs(), legacy: Bool = false) async throws -> Hosted {
         let theme = try XCTUnwrap(WoolooTheme.named(WoolooTheme.fallbackID))
         let host = DiffTableHost(identity: 1, diff: diff, mode: mode, wraps: wraps, inputs: inputs, controller: DiffTableController())
         let coordinator = host.makeCoordinator()
@@ -259,8 +259,14 @@ final class DiffReadingHostTests: XCTestCase {
         host.wire(table, to: coordinator)
         host.update(table, coordinator: coordinator, theme: theme, typography: WoolooTypography())
         table.layoutSubtreeIfNeeded()
-        table.waitForPass()
+        await finishPass(table)
         return Hosted(host: host, coordinator: coordinator, table: table, window: window)
+    }
+
+    /// A pass ends on the main queue, which an async test holds: `waitForPass`, which runs the run loop, would use up its whole
+    /// time. This lets go of the queue, and not at all when no pass is pending (an unwrapped table has none).
+    private func finishPass(_ table: DiffTableView) async {
+        await waitUntil("the pass over the row heights") { !table.passPending }
     }
 
     /// Lets the width the table reported (a hop to the main queue after its layout) arrive and be acted on.
@@ -272,7 +278,7 @@ final class DiffReadingHostTests: XCTestCase {
         for _ in 0..<times {
             hosted.table.needsLayout = true
             hosted.table.layoutSubtreeIfNeeded()
-            hosted.table.waitForPass()
+            await finishPass(hosted.table)
             await settle()
         }
     }
@@ -290,7 +296,7 @@ final class DiffReadingHostTests: XCTestCase {
     func testCrossingNineHundredRebuildsOnceAndKeepsTheSelectionAndThePositionAndTheStoredPreference() async throws {
         let defaults = UserDefaults.standard
         let stored = defaults.string(forKey: DiffDisplayMode.storageKey)
-        let hosted = try makeHosted(patch(long(80)), mode: .split, wraps: true, width: 1000)
+        let hosted = try await makeHosted(patch(long(80)), mode: .split, wraps: true, width: 1000)
         await layout(hosted)
         XCTAssertEqual(hosted.coordinator.effectiveMode, .split)
         XCTAssertEqual(hosted.table.content?.mode, .split)
@@ -319,11 +325,11 @@ final class DiffReadingHostTests: XCTestCase {
     }
 
     func testAWidthNotKnownYetShowsThePreferenceAndUnifiedNeverChanges() async throws {
-        let split = try makeHosted(patch(long(10)), mode: .split, wraps: false, width: 500)
+        let split = try await makeHosted(patch(long(10)), mode: .split, wraps: false, width: 500)
         XCTAssertEqual(split.coordinator.tableWidth, 0, "nothing reported yet")
         XCTAssertEqual(split.coordinator.effectiveMode, .split)
         XCTAssertEqual(split.table.content?.mode, .split, "the first rows are built in the preference")
-        let unified = try makeHosted(patch(long(10)), mode: .unified, wraps: true, width: 500)
+        let unified = try await makeHosted(patch(long(10)), mode: .unified, wraps: true, width: 500)
         await layout(unified)
         XCTAssertEqual(unified.coordinator.effectiveMode, .unified)
         XCTAssertEqual(unified.coordinator.refreshes, 1)
@@ -334,12 +340,13 @@ final class DiffReadingHostTests: XCTestCase {
     func testAScrollerAppearingOrGoingNeverChangesTheModeAndNothingRebuildsInALoop() async throws {
         let diff = patch(long(12))
         // A height between the two modes' content heights at 905 points.
-        let heights = try [DiffDisplayMode.split, .unified].map { mode -> Double in
-            try makeHosted(diff, mode: mode, wraps: true, width: 905, legacy: true).table.heightList.reduce(0, +)
+        var heights: [Double] = []
+        for mode in [DiffDisplayMode.split, .unified] {
+            heights.append(try await makeHosted(diff, mode: mode, wraps: true, width: 905, legacy: true).table.heightList.reduce(0, +))
         }
         guard heights[1] < heights[0] else { return XCTFail("fixture: unified \(heights[1]) must be shorter than split \(heights[0])") }
         let height = CGFloat((heights[0] + heights[1]) / 2)
-        let hosted = try makeHosted(diff, mode: .split, wraps: true, width: 905, height: height, legacy: true)
+        let hosted = try await makeHosted(diff, mode: .split, wraps: true, width: 905, height: height, legacy: true)
         await layout(hosted, times: 3)
         XCTAssertEqual(hosted.coordinator.effectiveMode, .split, "905 points is Split whether or not a scroller shows")
         XCTAssertEqual(hosted.coordinator.refreshes, 1, "no refresh after the first, however many layouts")
@@ -356,10 +363,10 @@ final class DiffReadingHostTests: XCTestCase {
         XCTAssertEqual(hosted.coordinator.refreshes, atNarrow + 1)
     }
 
-    func testAHostThatLeavesTheFileHeadersOutHasNoFileRowAndOthersKeepThem() throws {
-        let without = try makeHosted(patch(["a", "b"]), mode: .unified, wraps: true, width: 800, inputs: DiffRowInputs(showsFileHeaders: false))
+    func testAHostThatLeavesTheFileHeadersOutHasNoFileRowAndOthersKeepThem() async throws {
+        let without = try await makeHosted(patch(["a", "b"]), mode: .unified, wraps: true, width: 800, inputs: DiffRowInputs(showsFileHeaders: false))
         XCTAssertTrue(without.table.content?.items.filter(isFile).isEmpty ?? false)
-        let with = try makeHosted(patch(["a", "b"]), mode: .unified, wraps: true, width: 800)
+        let with = try await makeHosted(patch(["a", "b"]), mode: .unified, wraps: true, width: 800)
         XCTAssertEqual(with.table.content?.items.filter(isFile).count, 1)
         XCTAssertFalse(WorkspaceDiskComparisonView.showsFileHeaders, "Compare with Disk's host leaves the header out")
     }
@@ -367,7 +374,7 @@ final class DiffReadingHostTests: XCTestCase {
     func testAnUnwrappedSplitScrollsSidewaysWithTheSeparatorInTheMiddleOfTheViewport() async throws {
         var lines = long(6)
         lines.append(String(repeating: "x", count: 400))
-        let hosted = try makeHosted(patch(lines), mode: .split, wraps: false, width: 1000)
+        let hosted = try await makeHosted(patch(lines), mode: .split, wraps: false, width: 1000)
         await layout(hosted)
         let range = hosted.table.splitRange
         XCTAssertGreaterThan(range, 0)

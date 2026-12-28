@@ -271,7 +271,7 @@ struct FindNavigationRow<Model: FindNavigation, Fields: View, Actions: View>: Vi
             if let error {
                 Text(error)
                     .font(.system(size: typography.secondary))
-                    .foregroundStyle(theme.error)
+                    .foregroundStyle(theme.errorText)
                     .lineLimit(1)
                     .help(error)
                     .padding(.leading, errorInset)
@@ -288,7 +288,7 @@ struct FindNavigationRow<Model: FindNavigation, Fields: View, Actions: View>: Vi
             fields()
             Text(model.matchStatus)
                 .font(.system(size: typography.secondary))
-                .foregroundStyle(error != nil ? theme.error : Color.secondary)
+                .foregroundStyle(error != nil ? theme.errorText : Color.secondary)
                 .monospacedDigit()
                 .lineLimit(1)
                 .frame(minWidth: 70)

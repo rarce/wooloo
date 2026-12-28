@@ -287,12 +287,16 @@ private struct HerdrKeyChord: Hashable {
         return (names + [Self.namedKeys[key] ?? key]).joined(separator: "+")
     }
 
-    static func candidates(for event: NSEvent) -> [Self] {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let modifiers = (flags.contains(.control) ? 1 : 0)
+    private static func modifiers(of flags: NSEvent.ModifierFlags) -> Int {
+        (flags.contains(.control) ? 1 : 0)
             | (flags.contains(.option) ? 2 : 0)
             | (flags.contains(.shift) ? 4 : 0)
             | (flags.contains(.command) ? 8 : 0)
+    }
+
+    static func candidates(for event: NSEvent, layout: () -> Data? = TerminalKeyboardLayout.current) -> [Self] {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let modifiers = modifiers(of: flags)
         let specials: [UInt16: String] = [
             36: "enter", 76: "enter", 48: "tab", 53: "esc", 51: "backspace", 117: "delete",
             123: "left", 124: "right", 125: "down", 126: "up", 115: "home", 119: "end",
@@ -304,19 +308,62 @@ private struct HerdrKeyChord: Hashable {
         if let function = TerminalKeyInput.functionKey(event.charactersIgnoringModifiers) {
             return [Self(key: function, modifiers: modifiers)]
         }
-        guard var base = event.charactersIgnoringModifiers?.lowercased(), base.count == 1 else { return [] }
+        // ⌃И on Russian is ⌃B, for a binding as for a program; on Arabic PC that key types two characters.
+        guard var base = TerminalKeyInput.latinKey(for: event, layout: layout) ?? event.charactersIgnoringModifiers?.lowercased(),
+              base.count == 1 else { return [] }
         if flags.contains(.control), let scalar = base.unicodeScalars.first?.value,
            scalar >= 1, scalar <= 26 {
             base = String(UnicodeScalar(scalar + 96)!)
         }
         var candidates = [Self(key: base, modifiers: modifiers)]
         // macOS keeps Shift in charactersIgnoringModifiers, so "?" is both: a "?" binding must match it.
-        if flags.contains(.shift), let shifted = event.characters?.lowercased(), let symbol = shifted.first,
+        // Under Control the event's text does not name the key: it is a control code (^_ for ⌃⇧-), nothing, or the
+        // symbol without Shift ("," for ⌃⇧, on a US keyboard), so the symbol is the one above (#581).
+        let text = event.characters?.lowercased() ?? ""
+        let shifted = flags.contains(.control) || text.isEmpty ? base : text
+        if flags.contains(.shift), let symbol = shifted.first,
            shifted.count == 1, !symbol.isLetter,
            shifted != base || symbol.isPunctuation || symbol.isSymbol {
             candidates.append(Self(key: shifted, modifiers: modifiers & ~4))
         }
         return candidates
+    }
+
+    /// The other chords of a press, for when no binding has the ones above: they are tried one after the other.
+    static func fallbacks(for event: NSEvent, prefixPending: Bool, layout: () -> Data? = TerminalKeyboardLayout.current) -> [Fallback] {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard flags.contains(.control) else {
+            // The key after the prefix, on a layout without Latin letters: М on Russian is V.
+            guard prefixPending, let latin = TerminalKeyInput.latinKeyWithoutControl(for: event, layout: layout) else { return [] }
+            return [Fallback(chord: Self(key: latin, modifiers: modifiers(of: flags)), isOldRecording: false)]
+        }
+        guard let chord = candidates(for: event, layout: layout).first, chord.key.count == 1 else { return [] }
+        // Until #581 wooloo recorded ⌃И as such, and ⌃⇧, as the chord of ⌃, (`ctrl+comma`): a binding recorded that way
+        // still answers to the keys it was recorded with.
+        if let typed = event.charactersIgnoringModifiers?.lowercased(), typed.count == 1, typed != chord.key,
+           typed.unicodeScalars.first.map({ $0.value >= 0x20 }) == true {
+            return [Fallback(chord: Self(key: typed, modifiers: chord.modifiers), isOldRecording: true)]
+        }
+        guard flags.contains(.shift) else { return [] }
+        var fallbacks: [Fallback] = []
+        // `ctrl+shift+comma` names the press by its key without Shift. Only the layout has it: the event's text for ⌃⇧- on
+        // Spanish is "/", and for ⌃⇧2 a control code.
+        if let key = layout().map({ TerminalKeyboardLayout.translate(event.keyCode, modifiers: 0, in: $0, deadKeys: false).text.lowercased() }),
+           key.count == 1, key != chord.key {
+            fallbacks.append(Fallback(chord: Self(key: key, modifiers: chord.modifiers), isOldRecording: false))
+        }
+        // The old recorder wrote the event's text.
+        if let text = event.characters?.lowercased(), text.count == 1, let symbol = text.first, !symbol.isLetter,
+           !text.unicodeScalars.allSatisfy(CharacterSet.controlCharacters.contains), text != chord.key {
+            fallbacks.append(Fallback(chord: Self(key: text, modifiers: chord.modifiers & ~4), isOldRecording: true))
+        }
+        return fallbacks
+    }
+
+    struct Fallback {
+        let chord: HerdrKeyChord
+        /// Whether only a recording explains it: the tab numbers were never recorded without their Shift.
+        let isOldRecording: Bool
     }
 }
 
@@ -329,7 +376,14 @@ struct HerdrMenuShortcuts {
 
     @MainActor
     init(menu: NSMenu?) {
-        if let menu { add(menu) }
+        guard let menu else { return }
+        add(menu)
+        // No item declares ⌘F while there is nothing to find in, as under the Settings sheet (#573): it is the menu's all the same.
+        if let find = WoolooCommandItem.named(EditorCommand.find.rawValue),
+           let chord = find.shortcut.flatMap({ HerdrKeyChord(menuKey: String($0.key.character), mask: .command) }),
+           titles[chord] == nil {
+            titles[chord] = find.title
+        }
     }
 
     /// Items without ⌘, ⌃ or ⌥ are skipped, except function keys: wooloo binds other such keys
@@ -524,8 +578,18 @@ struct HerdrShortcutMap {
         return symbols + (names[key.lowercased()] ?? key.uppercased())
     }
 
-    func match(_ event: NSEvent, prefixPending: Bool) -> Match {
-        let candidates = HerdrKeyChord.candidates(for: event)
+    func match(_ event: NSEvent, prefixPending: Bool, layout: () -> Data? = TerminalKeyboardLayout.current) -> Match {
+        if let match = match(HerdrKeyChord.candidates(for: event, layout: layout), prefixPending: prefixPending) { return match }
+        for fallback in HerdrKeyChord.fallbacks(for: event, prefixPending: prefixPending, layout: layout) {
+            guard let match = match([fallback.chord], prefixPending: prefixPending) else { continue }
+            if fallback.isOldRecording, case .action(let action) = match, action.hasPrefix("switch_tab") { continue }
+            return match
+        }
+        return prefixPending ? .consumed : .pass
+    }
+
+    /// Nil when nothing is bound to these keys.
+    private func match(_ candidates: [HerdrKeyChord], prefixPending: Bool) -> Match? {
         if prefixPending {
             // Like tmux: repeat a terminal prefix to send it. Command prefixes only cancel;
             // passing them through AppKit would match the prefix again in keyDown.
@@ -534,13 +598,13 @@ struct HerdrShortcutMap {
             for chord in candidates {
                 if let action = prefixed[chord] { return .action(action) }
             }
-            return .consumed
+            return nil
         }
         if candidates.contains(prefix) { return .prefix }
         for chord in candidates {
             if let action = direct[chord] { return .action(action) }
         }
-        return .pass
+        return nil
     }
 }
 
@@ -591,7 +655,8 @@ struct HerdrShortcutRecording {
             }
             return refusal(candidates, keys) ?? .recorded(keys)
         }
-        if !awaitsPrefixedKey, let prefixChord = HerdrKeyChord(prefix), candidates.contains(prefixChord) {
+        if !awaitsPrefixedKey, let prefixChord = HerdrKeyChord(prefix),
+           (candidates + HerdrKeyChord.fallbacks(for: event, prefixPending: false).map(\.chord)).contains(prefixChord) {
             awaitsPrefixedKey = true
             return .prefixed
         }

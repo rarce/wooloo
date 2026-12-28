@@ -10,6 +10,7 @@ struct HerdrSettingsView: View {
     private var sessionName: String { hostModel.destination.session }
     private var machine: HerdrMachineProfile? { hostModel.destination.machine }
     private var remoteHost: String? { machine?.label }
+    private var scope: HerdrSettingsScope { HerdrSettingsScope(hostModel.destination, isCoreSession: isCoreSession) }
     private let isCoreSession: Bool
     let onSaved: () -> Void
     /// Tells the window which page was last open, to reopen on it.
@@ -266,7 +267,7 @@ struct HerdrSettingsView: View {
         .alert(offersSave ? "Save changes to the Herdr configuration?" : "Discard unsaved configuration changes?",
                isPresented: $confirmsDiscard) {
             if offersSave {
-                Button("Save & Reload") { saveAndClose() }
+                Button(scope.saveTitle) { saveAndClose() }
                     .keyboardShortcut(.defaultAction)
                 Button("Don’t Save", role: .destructive) { performDiscard() }
                 Button("Cancel", role: .cancel) {}
@@ -281,7 +282,7 @@ struct HerdrSettingsView: View {
         }
         .confirmationDialog("Overwrite config.toml?", isPresented: $confirmsOverwrite) {
             Button("Overwrite", role: .destructive) {
-                model.overwrite(reload: category.savesExplicitly, onSaved: onSaved)
+                model.overwrite(reload: category.savesExplicitly && scope.reloads, onSaved: onSaved)
             }
         } message: {
             Text("\(model.conflict?.overwriteWarning ?? "Other changes") to \(model.configPath) will be lost.")
@@ -356,7 +357,7 @@ struct HerdrSettingsView: View {
                     HStack(spacing: 6) {
                         Label(pointer.text, systemImage: "xmark.octagon.fill")
                             .font(.system(size: typography.body, weight: .semibold))
-                            .foregroundStyle(theme.error)
+                            .foregroundStyle(theme.errorText)
                         Button("Show") { selectCategory(pointer.page) }
                             .buttonStyle(.link)
                             .disabled(!pointer.page.isAvailable(on: category, hostBusy: hostModel.isBusy,
@@ -383,7 +384,7 @@ struct HerdrSettingsView: View {
     private func errorTitle(_ title: String) -> some View {
         Label(title, systemImage: "xmark.octagon.fill")
             .font(.system(size: typography.body, weight: .semibold))
-            .foregroundStyle(theme.error)
+            .foregroundStyle(theme.errorText)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -394,7 +395,7 @@ struct HerdrSettingsView: View {
                 .font(.system(size: typography.secondary))
             HStack(spacing: 8) {
                 Button("Reapply My Changes") {
-                    if let blocker = model.reapply(reload: category.savesExplicitly, onSaved: onSaved) {
+                    if let blocker = model.reapply(reload: category.savesExplicitly && scope.reloads, onSaved: onSaved) {
                         compare(blocker.explanation)
                     }
                 }
@@ -453,7 +454,7 @@ struct HerdrSettingsView: View {
         let selection = Binding<Category?>(get: { category }, set: { if let item = $0 { selectCategory(item) } })
         return List(selection: selection) {
             sidebarGroup("wooloo · This Mac", items: [.appearance, .shortcuts, .notifications])
-            sidebarGroup(remoteHost.map { "Herdr · " + $0 } ?? "Herdr session · this Mac",
+            sidebarGroup(scope.group,
                          items: [.terminal, .worktrees, .server, .advanced], marksUnsaved: hostModel.hasChanges)
             sidebarGroup("Connection", items: [.core, .remoteAccess])
         }
@@ -503,7 +504,7 @@ struct HerdrSettingsView: View {
     /// failed reload keeps Settings open with the error where it belongs.
     private func saveAndClose() {
         Task {
-            await hostModel.save(onSaved: onSaved).value
+            await hostModel.save(reload: scope.reloads, onSaved: onSaved).value
             if hostModel.savedAndApplied {
                 close()
             } else if !category.savesExplicitly {
@@ -557,7 +558,7 @@ struct HerdrSettingsView: View {
                 HStack(spacing: 6) {
                     Text(category == .core ? "wooloo · This Mac · new connections"
                          : category.isLocal ? "wooloo · This Mac · all windows and connections"
-                         : "Herdr on \(remoteHost ?? "this Mac") · session \(sessionName) · Save & Reload to apply")
+                         : scope.header(wholeFile: category == .advanced))
                         .font(.system(size: typography.secondary))
                         .foregroundStyle(theme.subtext)
                         .lineLimit(2)
@@ -580,15 +581,14 @@ struct HerdrSettingsView: View {
             if category == .core {
                 Text("These settings belong to this app and apply to connections opened from now on.")
             } else if category.isLocal {
-                Text("Changes save as you make them, in this Mac’s Herdr configuration. Other Herdr clients apply them on reload.")
+                Text(HerdrSettingsScope.localExplanation(at: localModel.destination.localURL))
             } else {
                 if let machine {
                     Text(hostModel.remoteConfig.map { "\($0.user)@\($0.host) · SSH: \(machine.target)" }
                          ?? "SSH: \(machine.target)")
                         .textSelection(.enabled)
                 }
-                Text("Shared by sessions in this account using this file. Only \(sessionName) receives a reload request.")
-                Text("The editing destination stays fixed until you close Settings.")
+                ForEach(scope.explanation(wholeFile: category == .advanced), id: \.self) { Text($0) }
                 if machine != nil {
                     Text("SSH discovers the file path; Herdr’s API cannot verify that this session uses it.")
                         .foregroundStyle(theme.dimText)
@@ -639,7 +639,7 @@ struct HerdrSettingsView: View {
                 if category.savesExplicitly {
                     Label(model.footerState.title, systemImage: model.footerState.icon)
                         .font(.system(size: typography.secondary))
-                        .foregroundStyle(model.footerState == .unsaved ? theme.warning : theme.subtext)
+                        .foregroundStyle(model.footerState == .unsaved ? theme.warningText : theme.subtext)
                         .lineLimit(2)
                     if model.hasChanges {
                         Button("Revert…") {
@@ -664,8 +664,8 @@ struct HerdrSettingsView: View {
                         .keyboardShortcut(tunnelCancelIsShown ? nil : KeyboardShortcut.cancelAction)
                         .disabled(closeIsHeld(saving: hostModel.isSaving))
                     if category.savesExplicitly {
-                        Button("Save & Reload") {
-                            model.save(onSaved: onSaved)
+                        Button(scope.saveTitle) {
+                            model.save(reload: scope.reloads, onSaved: onSaved)
                         }
                         .keyboardShortcut("s", modifiers: .command)
                         .buttonStyle(.borderedProminent)
@@ -686,7 +686,7 @@ struct HerdrSettingsView: View {
         Label(message, systemImage: model.isBusy ? "arrow.triangle.2.circlepath"
               : model.messageIsSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
             .font(.system(size: typography.secondary))
-            .foregroundStyle(model.isBusy ? theme.subtext : model.messageIsSuccess ? theme.success : theme.warning)
+            .foregroundStyle(model.isBusy ? theme.subtext : model.messageIsSuccess ? theme.successText : theme.warningText)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
     }
@@ -976,7 +976,7 @@ struct HerdrSettingsView: View {
         } else if let problem {
             Label(problem, systemImage: "exclamationmark.triangle")
                 .font(.system(size: typography.secondary))
-                .foregroundStyle(theme.warning)
+                .foregroundStyle(theme.warningText)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -1118,7 +1118,7 @@ struct HerdrSettingsView: View {
                     .foregroundStyle(theme.subtext)
                 Text("+  let total = items.count")
                     .font(typography.swiftUICodeFont)
-                    .foregroundStyle(theme.diffAdded)
+                    .foregroundStyle(theme.addedText)
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1314,7 +1314,7 @@ struct HerdrSettingsView: View {
     private func warning(_ text: String) -> some View {
         Label(text, systemImage: "exclamationmark.triangle.fill")
             .font(.system(size: typography.body))
-            .foregroundStyle(theme.warning)
+            .foregroundStyle(theme.warningText)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -1546,7 +1546,7 @@ private struct HerdrNumberField: View {
             if !isAccepted {
                 Text(typed == nil ? setting.requirement : "\(setting.requirement) Kept \(value).")
                     .font(.system(size: typography.secondary))
-                    .foregroundStyle(theme.warning)
+                    .foregroundStyle(theme.warningText)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -1786,7 +1786,7 @@ private struct HerdrConfigComparisonView: View {
                     Text("File now → Your version · Read-only")
                         .font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
                     if let note = comparison.note {
-                        Text(note).font(.system(size: typography.caption)).foregroundStyle(theme.warning)
+                        Text(note).font(.system(size: typography.caption)).foregroundStyle(theme.warningText)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -1809,7 +1809,7 @@ private struct HerdrConfigComparisonView: View {
                 Text("No differences.").font(.system(size: typography.body)).foregroundStyle(theme.subtext)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let failure {
-                Text(failure).font(.system(size: typography.body)).foregroundStyle(theme.error).padding()
+                Text(failure).font(.system(size: typography.body)).foregroundStyle(theme.errorText).padding()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)

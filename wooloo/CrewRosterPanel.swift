@@ -483,6 +483,7 @@ struct CrewRosterPanel: View {
         NSPasteboard.general.setString(text, forType: .string)
     }
 
+    // Apart from the row, whose type takes the compiler seconds to find with these texts in it.
     private func roleHelp(_ row: CrewRosterRow) -> String {
         if row.addresses.isEmpty {
             if let place = row.place {
@@ -491,10 +492,9 @@ struct CrewRosterPanel: View {
             }
             return "No terminal is running for \(row.name). Click to edit the role."
         }
-        return row.restart?.update != nil
-            ? "Open the terminal for \(row.name). A newer Claude is installed: its menu restarts it to apply the update, "
-                + "resuming the conversation it was started with."
-            : "Open the terminal for \(row.name)"
+        guard row.restart?.update != nil else { return "Open the terminal for \(row.name)" }
+        return "Open the terminal for \(row.name). A newer Claude is installed: its menu restarts it to apply the update, "
+            + "resuming the conversation it was started with."
     }
 
     /// The dot of an agent's state. A role that is not seen on its machine has a question mark instead: a dot, also an empty one, would say
@@ -508,6 +508,12 @@ struct CrewRosterPanel: View {
         } else {
             AgentStatusDot(state: row.state)
         }
+    }
+
+    private func roleLabel(_ row: CrewRosterRow) -> String {
+        let machine = row.place.map { "on \($0.machine)" }
+        let parts: [String?] = [row.name, machine, row.isWriter ? "board writer" : nil, row.spokenState, row.placeLine, row.now, row.restart?.caption]
+        return parts.compactMap { $0 }.joined(separator: ", ")
     }
 
     /// A role: its state mark and name, and what the board says it is doing. Clicking opens its
@@ -595,8 +601,7 @@ struct CrewRosterPanel: View {
         }
         .help(roleHelp(row))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel([row.name, row.place.map { "on \($0.machine)" }, row.isWriter ? "board writer" : nil, row.spokenState, row.placeLine, row.now, row.restart?.caption]
-            .compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel(roleLabel(row))
         .accessibilityHint(row.addresses.isEmpty ? "Opens the role’s settings" : "Opens its terminal")
         .accessibilityAction(named: "Edit Role") { manage(false, row.name) }
         .accessibilityAction(named: row.restart?.title ?? "Restart Claude") {

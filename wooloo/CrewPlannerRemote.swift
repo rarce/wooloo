@@ -375,6 +375,6 @@ extension CrewMachines {
     /// same address may be another terminal. `env` makes it the same line in any shell.
     static func advised(_ words: String, session: String) -> String { "`\(command(words, session: session))`" }
 
-    /// The same without the backquotes, to be copied.
+    /// The same command bare, for a line of its own that is copied whole.
     static func command(_ words: String, session: String) -> String { "env -u HC_SOCKET HC_SESSION=\(CrewPlanner.shellWord(session)) hc \(words)" }
 }

@@ -29,7 +29,7 @@ struct RemoteAccessConnectionView: View {
                 } else {
                     Text("Could not generate a QR code for this link. Use Copy App Link instead.")
                         .font(.system(size: typography.secondary))
-                        .foregroundStyle(theme.warning)
+                        .foregroundStyle(theme.warningText)
                         .frame(width: 168, alignment: .leading)
                 }
             }

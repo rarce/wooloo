@@ -656,13 +656,16 @@ final class ReviewNoteTargetTests: XCTestCase {
         var agent: String? = "claude"
         var status = "idle"
         var space = "w1"
+        /// The tab in `w1`, by its label.
+        var tab = "t"
     }
 
     private func snapshot(_ panes: [Pane]) throws -> HerdrSnapshot {
         let object: [String: Any] = [
             "workspaces": [["workspace_id": "w1", "label": "one"], ["workspace_id": "w2", "label": "two"]],
-            "tabs": [["tab_id": "t1", "workspace_id": "w1", "label": "t"], ["tab_id": "t2", "workspace_id": "w2", "label": "t"]],
-            "panes": panes.map { ["pane_id": $0.id, "workspace_id": $0.space, "tab_id": $0.space == "w1" ? "t1" : "t2", "cwd": $0.cwd, "agent_status": $0.status] },
+            "tabs": Set(panes.map(\.tab)).map { ["tab_id": "t1-\($0)", "workspace_id": "w1", "label": $0] }
+                + [["tab_id": "t2", "workspace_id": "w2", "label": "t"]],
+            "panes": panes.map { ["pane_id": $0.id, "workspace_id": $0.space, "tab_id": $0.space == "w1" ? "t1-\($0.tab)" : "t2", "cwd": $0.cwd, "agent_status": $0.status] },
             "agents": panes.compactMap { pane in
                 pane.agent.map { ["pane_id": pane.id, "workspace_id": pane.space, "agent": $0, "name": $0, "agent_status": pane.status] }
             },
@@ -686,6 +689,41 @@ final class ReviewNoteTargetTests: XCTestCase {
         let choice = try ReviewNoteTargets.choose(inputs(panes, roles: [dev], terminals: [.init(address: "p3", role: "dev")]))
         XCTAssertEqual(choice?.paneID, "p3")
         XCTAssertEqual(choice?.why, .crewRole("dev"))
+    }
+
+    /// #575: with several agents, the button and its menu say which one, and no two read the same.
+    func testAgentsThatShareANameAreToldApartByTabElseByPane() throws {
+        func names(_ panes: [Pane], terminals: [ReviewNoteTargets.Terminal] = []) throws -> [String] {
+            try ReviewNoteTargets.candidates(inputs(panes, terminals: terminals)).map(\.name)
+        }
+        func pane(_ id: String, _ tab: String, agent: String = "claude-code") -> Pane {
+            var pane = Pane(id: id, cwd: "/r")
+            pane.tab = tab
+            pane.agent = agent
+            return pane
+        }
+        XCTAssertEqual(try names([pane("p1", "api")]), ["claude-code"], "one agent needs nothing more")
+        XCTAssertEqual(try names([pane("p1", "api"), pane("p2", "web"), pane("p3", "web", agent: "codex")]),
+                       ["claude-code · api", "claude-code · web", "codex"])
+        XCTAssertEqual(try names([pane("p1", "2"), pane("p2", "3")]), ["claude-code · tab 2", "claude-code · tab 3"])
+        XCTAssertEqual(try names([pane("p1", "api"), pane("p2", "api"), pane("p3", "web")]),
+                       ["claude-code · p1", "claude-code · p2", "claude-code · web"])
+        XCTAssertEqual(try names([pane("p1", "api"), pane("p2", "api")], terminals: [.init(address: "p2", role: "dev")]),
+                       ["claude-code", "dev"], "a crew role is called by its role")
+        let same = try names([pane("p1", "api"), pane("p2", "web"), pane("p3", "x", agent: "claude-code · api")])
+        XCTAssertEqual(Set(same).count, 3, "\(same)")
+    }
+
+    func testALongNameIsCutWhereShownAndWholeBesides() throws {
+        let long = "the agent that refactors the whole payment pipeline"
+        var first = Pane(id: "p1", cwd: "/r"), second = Pane(id: "p2", cwd: "/r")
+        first.agent = long
+        second.agent = long + " again, the second"
+        second.tab = "web"
+        let choices = try ReviewNoteTargets.candidates(inputs([first, second]))
+        XCTAssertEqual(choices.map(\.name), [long, long + " again, the second"])
+        XCTAssertTrue(choices.allSatisfy { $0.shortName.count <= 40 && $0.shortName.contains("…") }, "\(choices.map(\.shortName))")
+        XCTAssertNotEqual(choices[0].shortName, choices[1].shortName)
     }
 
     func testAnAgentNamedLikeTheRoleOnAnotherPaneDoesNotTakeItsPlace() throws {
@@ -1096,9 +1134,9 @@ final class ReviewNoteSessionTests: XCTestCase {
         inputs.focusHistory = ["p1"]
         let known = inputs
         return ReviewNoteSendContext(read: { .init(inputs: known, label: "repo") },
-                              deliver: { message, pane in
+                              deliver: { message, agent in
             recorder.messages.append(message)
-            recorder.panes.append(pane)
+            recorder.panes.append(agent?.paneID)
             if suspend { await withCheckedContinuation { recorder.gate = $0 } }
             return outcome
         }, copy: { recorder.copied.append($0) })
@@ -1170,7 +1208,7 @@ final class ReviewNoteSessionTests: XCTestCase {
                 inputs.focusHistory = history()
                 return .init(inputs: inputs, label: "repo")
             },
-            deliver: { message, pane in recorder.messages.append(message); recorder.panes.append(pane); return .pasted(agent: "claude") },
+            deliver: { message, agent in recorder.messages.append(message); recorder.panes.append(agent?.paneID); return .pasted(agent: "claude") },
             copy: { recorder.copied.append($0) })
     }
 
@@ -1193,6 +1231,117 @@ final class ReviewNoteSessionTests: XCTestCase {
         await session.sendNotes()
         XCTAssertEqual(recorder.panes, ["p2"], "the second press sends to what is shown")
         XCTAssertTrue(session.notes.notes.isEmpty)
+        session.close()
+    }
+
+    /// #576: another agent in the same pane is another target, although the button reads the same.
+    func testSendGivesNothingToAnAgentThatReplacedTheOneShownInItsPane() async throws {
+        try edit([5: "X5"])
+        let session = try await openSession()
+        try addNote(session, on: "X5")
+        let recorder = Recorder()
+        var pid: Int64 = 7
+        var expected: [HerdrAgent.Identity?] = []
+        let base = try NoteFixture.snapshot(panes: [("p1", "/elsewhere")])
+        session.noteContext = ReviewNoteSendContext(
+            read: {
+                var snapshot = base
+                snapshot.agents[0].processID = pid
+                var inputs = ReviewNoteTargets.Inputs(snapshot: snapshot, workspaceID: "w1", worktree: "/not-a-pane-dir")
+                inputs.focusHistory = ["p1"]
+                return .init(inputs: inputs, label: "repo")
+            },
+            deliver: { message, agent in
+                recorder.messages.append(message)
+                expected.append(agent)
+                return .clipboard(.agentReplaced)
+            },
+            copy: { recorder.copied.append($0) })
+        await session.refreshNoteTarget()
+        pid = 8
+        await session.sendNotes()
+        XCTAssertTrue(recorder.messages.isEmpty)
+        XCTAssertEqual(session.notes.notes.count, 1)
+        XCTAssertEqual(session.noteStatus, "agent-p1 is another agent now, in the same pane; press Send again")
+        // The next press goes to the one that is there, and the delivery is told which, to compare it again.
+        await session.sendNotes()
+        XCTAssertEqual(expected.map { $0?.processID }, [8])
+        XCTAssertEqual(session.notes.notes.count, 1, "replaced during the send: the notes stay")
+        XCTAssertEqual(session.noteStatus, ReviewNoteDelivery.Reason.agentReplaced.message)
+        session.close()
+    }
+
+    /// A context whose agents, by pane, have the pids the closure says, in full and in cheap reads. p1 had focus last.
+    private func pidContext(_ recorder: Recorder, pids: @escaping () -> [(pane: String, pid: Int64)]) throws -> ReviewNoteSendContext {
+        func inputs() -> ReviewNoteTargets.Inputs {
+            let now = pids()
+            var snapshot = try? NoteFixture.snapshot(panes: now.map { ($0.pane, "/elsewhere") })
+            for (index, agent) in now.enumerated() { snapshot?.agents[index].processID = agent.pid }
+            var inputs = ReviewNoteTargets.Inputs(snapshot: snapshot, workspaceID: "w1", worktree: "/not-a-pane-dir")
+            inputs.focusHistory = ["p1", "p2"]
+            return inputs
+        }
+        return ReviewNoteSendContext(
+            read: { .init(inputs: inputs(), label: "repo") },
+            deliver: { message, agent in
+                recorder.messages.append(message)
+                recorder.panes.append(agent.map { "\($0.paneID) \($0.processID ?? 0)" })
+                return .pasted(agent: "claude")
+            },
+            copy: { recorder.copied.append($0) },
+            refreshLive: { _ in inputs() })
+    }
+
+    /// #576: the tray, and the editor's popover, refresh the target by themselves while they are open, so by the time Send is
+    /// pressed the target may already be the new agent.
+    func testAnOpenTrayThatFollowedTheNewAgentStillSendsItNothingOnTheFirstPress() async throws {
+        try edit([5: "X5"])
+        let after: [(String, [[(pane: String, pid: Int64)]])] = [
+            ("replaced between two refreshes", [[("p1", 8)]]),
+            ("no agent for a moment", [[], [("p1", 8)]]),
+            ("another pane's agent for a moment", [[("p2", 9)], [("p1", 8), ("p2", 9)]]),
+        ]
+        for (name, moments) in after {
+            let session = try await openSession()
+            if session.notes.notes.isEmpty { try addNote(session, on: "X5") }
+            let recorder = Recorder()
+            var pids: [(pane: String, pid: Int64)] = [("p1", 7)]
+            session.noteContext = try pidContext(recorder) { pids }
+            await session.refreshNoteTarget()
+            for moment in moments {
+                pids = moment
+                await session.refreshNoteTarget(full: false)
+            }
+            await session.sendNotes()
+            XCTAssertEqual(recorder.panes, [], name)
+            XCTAssertEqual(session.notes.notes.count, 1, name)
+            XCTAssertTrue(session.noteStatus?.contains("is another agent now, in the same pane; press Send again") == true,
+                          "\(name): \(session.noteStatus ?? "")")
+            await session.sendNotes()
+            XCTAssertEqual(recorder.panes, ["p1 8"], name)
+            XCTAssertTrue(session.notes.notes.isEmpty, name)
+            session.close()
+        }
+    }
+
+    /// Picking a target, or a send that went out, is what the person knows of who is there: nothing is refused for an older agent.
+    func testAnOlderAgentIsForgottenOnceThePersonPicksATargetOrSends() async throws {
+        try edit([5: "X5"])
+        let session = try await openSession()
+        try addNote(session, on: "X5")
+        let recorder = Recorder()
+        var pids: [(pane: String, pid: Int64)] = [("p1", 7), ("p2", 9)]
+        session.noteContext = try pidContext(recorder) { pids }
+        await session.refreshNoteTarget()
+        pids = [("p1", 8), ("p2", 9)]
+        await session.chooseNoteTarget("p1")
+        await session.sendNotes()
+        XCTAssertEqual(recorder.panes, ["p1 8"])
+        session.restoreLastSentNotes()
+        pids = [("p1", 10), ("p2", 9)]
+        await session.refreshNoteTarget()
+        await session.sendNotes()
+        XCTAssertEqual(recorder.panes, ["p1 8", "p1 10"])
         session.close()
     }
 

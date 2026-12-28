@@ -20,15 +20,13 @@ extension TextViewController {
         populateCommentCache(for: cursorPosition.range, using: &cache)
 
         // Begin an undo grouping to allow for a single undo operation for the entire comment toggle.
-        textView.undoManager?.beginUndoGrouping()
-        for lineInfo in cache.lineInfos {
-            if let lineInfo {
-                toggleComment(lineInfo: lineInfo, cache: cache)
+        textView.asOneUndoStep {
+            for lineInfo in cache.lineInfos {
+                if let lineInfo {
+                    toggleComment(lineInfo: lineInfo, cache: cache)
+                }
             }
         }
-
-        // End the undo grouping to complete the undo operation for the comment toggle.
-        textView.undoManager?.endUndoGrouping()
     }
 
     // swiftlint:disable cyclomatic_complexity
