@@ -380,68 +380,74 @@ final class HistoryMergedTests: XCTestCase {
         try sandbox.sh("git rev-parse \(branch)", in: "repo").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// One slow commit is found in a few questions, and the others get their answers.
-    func testOneSlowCommitIsAskedForAlone() throws {
-        try git("git switch -q -c topic")
-        try edit(3, "three", "One")
-        try squash("topic", "Topic (#8)")
-        try git("for i in $(seq 1 60); do echo $i > n.txt; git add n.txt; git commit -qm \"Number $i\"; done")
-        let graph = HistoryGraph(try XCTUnwrap(WorkspaceFiles.history(at: sandbox.location("repo"))))
-        let search = HistoryMerged(graph)
-        for index in [0, 20, 49] {
-            let slow = graph.reading.main[index].id
-            var patches = HistoryPatches()
-            var late = 0, count = 0
-            while let question = search.question(patches), count < 60 {
-                count += 1
-                if question.commits.contains(where: { $0.id == slow }) {
-                    late += 1
-                    var answer = HistoryPatches()
-                    answer.isLate = true
-                    patches.take(answer, to: question)
-                } else {
-                    patches.take(try WorkspaceFiles.historyPatches(question, at: sandbox.location("repo")), to: question)
-                }
+    /// `topic`, whose squash is under `newer` commits of the base.
+    private func search(newer: Int) -> HistoryMerged {
+        func commit(_ id: String, _ parent: String?) -> HistoryCommit {
+            HistoryCommit(id: id, shortHash: id, parents: parent.map { [$0] } ?? [], subject: "Title (#8)", author: "Ada", date: Date())
+        }
+        var reading = HistoryReading()
+        reading.base = HistoryBase(name: "main", branch: Data("main".utf8), isHead: false)
+        reading.mainLimit = 200
+        reading.main = (0..<newer).map { commit("n\(newer - $0)", $0 == newer - 1 ? "m1" : "n\(newer - $0 - 1)") } + [commit("m1", "m2"), commit("m2", nil)]
+        reading.work = [commit("t1", "m2")]
+        reading.branches = [HistoryBranch(name: Data("topic".utf8), head: "t1", hasUpstream: false)]
+        reading.branchCount = 1
+        return HistoryMerged(HistoryGraph(reading))
+    }
+
+    private func answer(_ question: HistoryMerged.Question) -> HistoryPatches {
+        var patches = HistoryPatches()
+        for commit in question.commits { patches.commits[commit.id] = commit.id == "m1" ? .id("same") : HistoryPatches.Patch.none }
+        for branch in question.branches.map(\.branch) {
+            patches.starts[branch] = "m2"
+            patches.spans[.init(start: "m2", tip: branch.tip)] = .id("same")
+        }
+        for pair in question.pairs { patches.pairs[pair] = .yes }
+        for landing in question.landings { patches.landings[landing] = .yes }
+        return patches
+    }
+
+    /// Asks until there is nothing left; what `isSlow` names has no answer in time.
+    private func ask(_ search: HistoryMerged, _ patches: inout HistoryPatches, isSlow: (HistoryMerged.Question) -> Bool) -> (late: Int, count: Int) {
+        var late = 0, count = 0
+        while let question = search.question(patches) {
+            count += 1
+            guard count < 60 else { XCTFail("It asks for ever"); break }
+            var given = answer(question)
+            if isSlow(question) {
+                late += 1
+                given = HistoryPatches()
+                given.isLate = true
             }
-            XCTAssertLessThan(late, 6, "\(index)")
-            XCTAssertLessThan(count, 25, "\(index)")
+            // Without any answer it is the same.
+            patches.take(late % 2 == 1 && given.isLate ? nil : given, to: question)
+        }
+        return (late, count)
+    }
+
+    /// One slow commit is found in a few questions, and the others get their answers.
+    func testOneSlowCommitIsAskedForAlone() {
+        let search = search(newer: 60)
+        for slow in ["n60", "n40", "n11"] {
+            var patches = HistoryPatches()
+            let asked = ask(search, &patches) { $0.commits.contains { $0.id == slow } }
+            XCTAssertLessThan(asked.late, 6, slow)
+            XCTAssertLessThan(asked.count, 25, slow)
             XCTAssertEqual(patches.commits[slow], .unread)
             XCTAssertEqual(search.marks(patches).values.map(\.number), [8])
         }
     }
 
     /// What is slow for a branch is not asked for again when the base moves on.
-    func testASlowBranchIsGivenUp() throws {
-        try git("git switch -q -c topic")
-        try edit(3, "three", "One")
-        try squash("topic", "Topic (#8)")
-        func read() throws -> HistoryMerged {
-            HistoryMerged(HistoryGraph(try XCTUnwrap(WorkspaceFiles.history(at: sandbox.location("repo")))))
-        }
+    func testASlowBranchIsGivenUp() {
         for kind in [\HistoryMerged.Question.branches.count, \.pairs.count, \.landings.count] {
-            let search = try read()
             var patches = HistoryPatches()
-            var late = 0
-            func ask(_ search: HistoryMerged) throws {
-                for _ in 0..<40 {
-                    guard let question = search.question(patches) else { return }
-                    let isSlow = question[keyPath: kind] > 0
-                    if isSlow { late += 1 }
-                    // Nor without any answer.
-                    patches.take(isSlow ? nil : try WorkspaceFiles.historyPatches(question, at: sandbox.location("repo")), to: question)
-                }
-                XCTFail("It asks for ever")
-            }
-            try ask(search)
-            XCTAssertTrue(1...4 ~= late, "\(late)")
-            XCTAssertEqual(search.marks(patches), [:])
-            late = 0
-            try edit(29, "main", "Main went on")
-            try ask(try read())
-            XCTAssertEqual(late, 0)
+            let first = ask(search(newer: 0), &patches) { $0[keyPath: kind] > 0 }
+            XCTAssertTrue(1...4 ~= first.late, "\(first)")
+            XCTAssertEqual(search(newer: 0).marks(patches), [:])
+            XCTAssertEqual(ask(search(newer: 1), &patches) { $0[keyPath: kind] > 0 }.late, 0)
             patches.forgetUnread()
-            XCTAssertNotNil(try read().question(patches))
-            try git("git reset -q --hard HEAD~1")
+            XCTAssertNotNil(search(newer: 1).question(patches))
         }
     }
 
