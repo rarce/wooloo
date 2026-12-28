@@ -59,9 +59,10 @@ struct HistoryReading: Equatable, Sendable {
     /// The first parents of the base, newest first, up to `mainLimit`.
     var main: [HistoryCommit] = []
     var mainLimit = 0
-    /// The commits of the branches that the base lacks, up to `workLimit`.
+    /// The commits of the branches that the base lacks, up to a limit for each branch.
     var work: [HistoryCommit] = []
-    var workLimit = 0
+    /// The commits where that limit ended the read of a branch, themselves not read.
+    var cuts: Set<String> = []
     /// The dates of commits the graph does not show but a branch starts from, and of the branches' tips.
     var dates: [String: Date] = [:]
     var worktrees: [HistoryWorktree] = []
@@ -101,7 +102,8 @@ struct HistoryGroup: Identifiable, Equatable, Sendable {
     var attach: Attach
     /// Its older commits were not read.
     let isCut: Bool
-    /// Commits of the base above the newest one this branch has.
+    /// Commits of the base above the newest one this branch has. A merge counts as one. Nil when the branch left from inside
+    /// a merge or by its date only, where that number would be a guess.
     var behind: Int?
     /// The branch it is stacked on.
     var stackedOn: String?
@@ -189,7 +191,7 @@ struct HistoryGraph: Equatable, Sendable {
     let reading: HistoryReading
     /// In the order they own commits: the Space's worktree, the others, then the branches by date.
     private(set) var groups: [HistoryGroup] = []
-    /// Local branches with work that has no group here.
+    /// Branches and worktrees without a group here.
     private(set) var hiddenBranches = 0
 
     var current: HistoryGroup? { groups.first(where: \.isCurrent) }
@@ -204,8 +206,8 @@ struct HistoryGraph: Equatable, Sendable {
         guard reading.base?.isHead == false else { return }
         let places = Places(reading)
         let work = Dictionary(reading.work.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let candidates = Self.candidates(reading, work: work)
-        hiddenBranches = Self.hidden(reading, shown: candidates)
+        let (candidates, hidden) = Self.candidates(reading, work: work)
+        hiddenBranches = hidden
 
         // A commit belongs to the branch that ends at it, else to the first branch that reaches it. A detached HEAD takes
         // only what no branch has.
@@ -251,7 +253,7 @@ struct HistoryGraph: Equatable, Sendable {
     static func branchID(_ name: Data) -> Data { Data("b".utf8) + name }
     static func worktreeID(_ path: String) -> Data { Data(("w" + path).utf8) }
 
-    private static func candidates(_ reading: HistoryReading, work: [String: HistoryCommit]) -> [Candidate] {
+    private static func candidates(_ reading: HistoryReading, work: [String: HistoryCommit]) -> (shown: [Candidate], hidden: Int) {
         let upstreams = Dictionary(reading.branches.map { ($0.name, $0.hasUpstream) }, uniquingKeysWith: { first, _ in first })
         var result: [Candidate] = []
         for tree in reading.worktrees {
@@ -274,12 +276,18 @@ struct HistoryGraph: Equatable, Sendable {
         }
         // Git can hold one branch in two worktrees when it is forced to; its first one has the group.
         var seen: Set<Data> = []
-        return Array(result.filter { seen.insert($0.id).inserted }.prefix(maximumGroups))
-    }
-
-    private static func hidden(_ reading: HistoryReading, shown: [Candidate]) -> Int {
-        let names = Set(shown.compactMap(\.branch))
-        return max(0, reading.branchCount - reading.branches.filter { names.contains($0.name) }.count)
+        result = result.filter { seen.insert($0.id).inserted }
+        // Worktrees where nothing was done yet give way to the branches with work.
+        func hasWork(_ candidate: Candidate) -> Bool {
+            work[candidate.head] != nil || reading.cuts.contains(candidate.head) || candidate.upstream != nil
+        }
+        let ranked = result.filter { $0.isCurrent || hasWork($0) } + result.filter { !$0.isCurrent && !hasWork($0) }
+        let shown = Set(ranked.prefix(maximumGroups).map(\.id))
+        // Git named the newest branches with work, and counted them all.
+        let named = Set(reading.branches.map(\.name))
+        let unnamed = result.filter { $0.branch.map { !named.contains($0) } ?? false && work[$0.head] != nil }.count
+        let hidden = result.count - shown.count + max(0, reading.branchCount - reading.branches.count - unnamed)
+        return (result.filter { shown.contains($0.id) }, hidden)
     }
 
     // MARK: Where a branch leaves
@@ -289,14 +297,12 @@ struct HistoryGraph: Equatable, Sendable {
         /// The place of each commit of the base's line, and of each commit that a merge brought into it.
         private var line: [String: Int] = [:]
         private var merged: [String: Int] = [:]
-        private let isWorkCut: Bool
 
         init(_ reading: HistoryReading) {
             self.reading = reading
-            isWorkCut = reading.work.count >= reading.workLimit
             for (index, commit) in reading.main.enumerated() {
                 line[commit.id] = index
-                for parent in commit.parents.dropFirst() { merged[parent] = index }
+                for parent in commit.parents.dropFirst() where merged[parent] == nil { merged[parent] = index }
             }
         }
 
@@ -304,19 +310,19 @@ struct HistoryGraph: Equatable, Sendable {
         func end(of candidate: Candidate, commits: [HistoryCommit], at next: String?,
                  work: [String: HistoryCommit]) -> (attach: HistoryGroup.Attach, isCut: Bool, behind: Int?) {
             // After a merge of the base the branch has what the base had then, so its newest one counts.
-            let fork = commits.flatMap(\.parents).compactMap { line[$0] }.min()
+            let fork = (commits.flatMap(\.parents) + [next].compactMap { $0 }).compactMap { line[$0] }.min()
             // Another branch has this commit: a stack.
             if let next, work[next] != nil { return (.commit(next), false, fork) }
-            if let fork { return (.main(fork), next.map { !isInBase($0) } ?? false, fork) }
-            guard let next else { return (.none, false, nil) }
-            if let index = line[next] ?? merged[next] { return (.main(index), false, index) }
-            // With the limit reached Git doesn't say whether what follows is in the base or was only not read.
-            guard !isWorkCut else { return (.none, true, nil) }
-            guard let index = reading.dates[next].flatMap(place) else { return (.none, false, nil) }
-            return (.main(index), false, index)
+            let entry = next.flatMap { merged[$0] }
+            let isCut = next.map { reading.cuts.contains($0) && line[$0] == nil && entry == nil } ?? false
+            var place = [fork, entry].compactMap { $0 }.min()
+            // Only a place in the first page is sure to be there whatever was read: a further page must not move the branch.
+            if place ?? .max >= HistoryGraph.page, !isCut, let dated = next.flatMap({ reading.dates[$0] }).flatMap(self.place) {
+                place = min(place ?? dated, dated)
+            }
+            guard let place else { return (.none, isCut, nil) }
+            return (.main(place), isCut, place == fork ? fork : nil)
         }
-
-        private func isInBase(_ id: String) -> Bool { line[id] != nil || merged[id] != nil || !isWorkCut }
 
         /// Above the first commit of the base that is not newer: for a branch that left from inside a merge.
         private func place(_ date: Date) -> Int? {

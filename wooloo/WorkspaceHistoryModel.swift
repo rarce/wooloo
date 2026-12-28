@@ -43,6 +43,8 @@ final class WorkspaceHistoryModel: ObservableObject {
     private var spellings: [String: String] = [:]
     /// By commits, whose patches never change, so it outlives the Space.
     private var patches = HistoryPatches()
+    /// The search for merged branches in the graph on screen.
+    private var search: HistoryMerged?
     /// Reads the patches, apart from the graph's reads, which don't wait for it.
     private(set) var merging: Task<Void, Never>?
 
@@ -95,6 +97,8 @@ final class WorkspaceHistoryModel: ObservableObject {
         merging?.cancel()
         merging = nil
         merged = [:]
+        search = nil
+        patches.forgetUnread()
         graph = nil
         rows = []
         error = nil
@@ -118,11 +122,7 @@ final class WorkspaceHistoryModel: ObservableObject {
             if error != nil { error = nil }
             roles = answer.roles
             if let graph = answer.graph {
-                self.graph = graph
-                let search = HistoryMerged(graph)
-                merged = search.marks(patches)
-                rebuild()
-                findMerged(search, at: location)
+                show(graph, at: location)
             }
             await matchAgents()
         case .failure(let failure):
@@ -134,6 +134,22 @@ final class WorkspaceHistoryModel: ObservableObject {
         TerminalPipelineMetrics.spanShown("history", start: start, detail: location.isLocal ? "local" : "ssh")
     }
 
+    /// Shows `graph` with the marks it had, as long as they can still be true: they are asked for again, and a branch must not
+    /// open and fold with each commit on the base.
+    private func show(_ graph: HistoryGraph, at location: WorkspaceFileLocation) {
+        let heads = Dictionary(uniqueKeysWithValues: (self.graph?.groups ?? []).map { ($0.id, $0.head) })
+        let main = Set(graph.reading.main.map(\.id))
+        let same = Set(graph.groups.filter { heads[$0.id] == $0.head }.map(\.id))
+        let search = HistoryMerged(graph)
+        self.graph = graph
+        self.search = search
+        patches.starts = patches.starts.filter { search.asks($0.key) }
+        patches.landings = patches.landings.filter { search.asks($0.key) }
+        mark(search.marks(patches, meanwhile: merged.filter { same.contains($0.key) && main.contains($0.value.commit) }))
+        rebuild()
+        findMerged(at: location)
+    }
+
     private func rebuild() {
         rows = graph?.rows(folds: folds, merged: merged) ?? []
         if let selection, !rows.contains(where: { $0.id == selection }) { self.selection = nil }
@@ -141,21 +157,42 @@ final class WorkspaceHistoryModel: ObservableObject {
 
     // MARK: Merged branches
 
-    /// Asks for the patches the marks need, a few at a time. Without an answer there is no mark, and no other try until the
-    /// repository changes.
-    private func findMerged(_ search: HistoryMerged, at location: WorkspaceFileLocation) {
-        merging?.cancel()
+    /// A merged branch folds by itself, but not under the selection.
+    private func mark(_ marks: [Data: HistoryMerge]) {
+        for group in graph?.groups ?? [] where marks[group.id] != nil && !folds.isFolded(group, merged: merged) && holdsSelection(group) {
+            folds.groups[group.id] = false
+        }
+        merged = marks
+    }
+
+    private func holdsSelection(_ group: HistoryGroup) -> Bool {
+        switch selection {
+        case .commit(let id): group.commits.contains { $0.id == id }
+        case .group(let id), .cut(let id): group.id == id
+        default: false
+        }
+    }
+
+    /// Asks for what the marks need, a little at a time. A graph that comes meanwhile doesn't start it again: the answers are
+    /// about commits, so they stay true, and the next question is of the newer graph. Without an answer there is no mark, and
+    /// no other try until the repository changes.
+    private func findMerged(at location: WorkspaceFileLocation) {
+        guard merging == nil else { return }
         merging = Task { [weak self, readPatches] in
-            while let question = self.flatMap({ search.question($0.patches) }) {
-                guard let answer = await readPatches(location, question), !Task.isCancelled, let self else { return }
-                self.patches.merge(answer)
-                if search.question(self.patches) == question { break }
+            while let search = self?.search, let question = self.flatMap({ search.question($0.patches) }) {
+                let answer = await readPatches(location, question)
+                guard !Task.isCancelled, let self, let newest = self.search else { return }
+                if let answer { self.patches.merge(answer) }
+                let isStuck = newest.question(self.patches) == question
+                let marks = newest.marks(self.patches, meanwhile: isStuck ? [:] : self.merged)
+                if marks != self.merged {
+                    self.mark(marks)
+                    self.rebuild()
+                }
+                if isStuck { break }
             }
-            guard !Task.isCancelled, let self else { return }
-            let marks = search.marks(self.patches)
-            guard marks != self.merged else { return }
-            self.merged = marks
-            self.rebuild()
+            guard !Task.isCancelled else { return }
+            self?.merging = nil
         }
     }
 

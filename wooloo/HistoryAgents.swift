@@ -30,7 +30,9 @@ enum HistoryAgents {
             .init(path: canonical(tree.path), branch: tree.branch.map { String(decoding: $0, as: UTF8.self) })
         }
         inputs.roles = roles.sorted { $0.key < $1.key }.map { (name: $0.value, path: $0.key) }
-        inputs.panes = panes.map { .init(cwd: $0.cwd.map(canonical), agent: $0.agent, agentStatus: $0.agentStatus) }
+        // Of several agents in one worktree the header has room for one: the one that most needs the person.
+        let urgent = panes.enumerated().sorted { ($0.element.urgency, $0.offset) < ($1.element.urgency, $1.offset) }.map(\.element)
+        inputs.panes = urgent.map { .init(cwd: $0.cwd.map(canonical), agent: $0.agent, agentStatus: $0.agentStatus) }
         let entries = Dictionary(ReviewWorktrees.entries(inputs).map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         var result: [String: HistoryAgent] = [:]
         for tree in reading.worktrees {
@@ -49,5 +51,19 @@ private extension AgentState {
     /// What `AgentState(_:)` reads back as this state.
     var rawName: String {
         if case .other(let value) = self { value } else { "\(self)" }
+    }
+}
+
+private extension ReviewWorktrees.Pane {
+    var urgency: Int {
+        switch AgentState(agentStatus) {
+        case .blocked: 0
+        case .error: 1
+        case .done: 2
+        case .working: 3
+        case .other: 4
+        case .idle: 5
+        case .unknown: 6
+        }
     }
 }

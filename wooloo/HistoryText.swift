@@ -16,14 +16,13 @@ enum HistoryText {
         }
     }
 
-    /// Beside the name of a branch: "Merged #588", "Not published" or "↑2 · 12 behind".
+    /// Beside the name of a branch, as in the list of Spaces: "↑2 ↓12"; or "Merged #588".
     static func status(of group: HistoryGroup, merge: HistoryMerge?) -> String {
         if let merge { return merge.number.map { "Merged #\($0)" } ?? "Merged" }
-        if group.isUnpublished { return "Not published" }
         var parts: [String] = []
         if group.unpushed > 0 { parts.append("↑\(group.unpushed)") }
-        if let behind = group.behind, behind > 0 { parts.append("\(behind) behind") }
-        return parts.joined(separator: " · ")
+        if let behind = group.behind, behind > 0 { parts.append("↓\(behind)") }
+        return parts.joined(separator: " ")
     }
 
     /// The same in sentences, for the tooltip and VoiceOver.
@@ -34,14 +33,14 @@ enum HistoryText {
         }
         if let stackedOn = group.stackedOn { facts.append("On top of \(stackedOn)") }
         if group.commits.isEmpty {
-            facts.append("No commits of its own")
+            facts.append(group.isCut ? "Its commits were not read" : "No commits of its own")
         } else if group.isUnpublished {
             facts.append("Not published: " + commits(group.unpushed))
         } else if group.unpushed > 0 {
             facts.append(commits(group.unpushed) + " not pushed")
         }
         if let behind = group.behind, behind > 0 { facts.append("\(behind) behind \(base)") }
-        if group.isCut { facts.append("Has older commits that are not shown") }
+        if group.isCut, !group.commits.isEmpty { facts.append("Has older commits that are not shown") }
         if group.isCurrent { facts.append("This Space's branch") }
         return facts
     }

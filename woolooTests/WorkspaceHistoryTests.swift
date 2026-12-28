@@ -167,6 +167,25 @@ final class WorkspaceHistoryTests: XCTestCase {
         try both("missing") { XCTAssertThrowsError(try WorkspaceFiles.history(at: $0)) }
     }
 
+    /// A long branch leaves the others their commits, and says itself that it goes on.
+    func testALongBranchTakesNoRoomFromTheOthers() throws {
+        try repository()
+        try sandbox.sh("""
+            git update-ref refs/remotes/origin/work HEAD
+            git worktree add -q -b short ../short HEAD~1 && GIT_COMMITTER_DATE='1500000000 +0000' git -C ../short commit -q --allow-empty -m Short
+            git switch -q -c long
+            for i in $(seq 1 130); do git commit -q --allow-empty -m "Long $i"; done
+            git switch -q -c top && git commit -q --allow-empty -m Top
+            """, in: "repo")
+        try both { location in
+            let groups = HistoryGraph(try read(location)).groups
+            XCTAssertEqual(Dictionary(uniqueKeysWithValues: groups.map { ($0.name, $0.commits.count) }), ["top": 1, "long": 100, "short": 1])
+            XCTAssertEqual(Dictionary(uniqueKeysWithValues: groups.map { ($0.name, $0.unpushed) }), ["top": 1, "long": 100, "short": 1])
+            XCTAssertEqual(groups.filter(\.isCut).map(\.name), ["long"])
+            XCTAssertEqual(groups.first { $0.name == "short" }?.attach, .main(1))
+        }
+    }
+
     func testFurtherPages() throws {
         try repository()
         try both { location in
@@ -202,10 +221,10 @@ final class WorkspaceHistoryTests: XCTestCase {
     func testAnswersThatAreCutShortAreErrors() throws {
         try repository()
         let whole = Data("state\0abc\0/repo\0\0base\0main\0refs/heads/main\0branch\00\0refs\0\0worktrees\0\0end\0".utf8)
-        XCTAssertEqual(try HistoryParser.parse(whole, mainLimit: 1, workLimit: 1)?.base?.name, "main")
-        XCTAssertNil(try HistoryParser.parse(Data("same\0".utf8), mainLimit: 1, workLimit: 1))
+        XCTAssertEqual(try HistoryParser.parse(whole, mainLimit: 1)?.base?.name, "main")
+        XCTAssertNil(try HistoryParser.parse(Data("same\0".utf8), mainLimit: 1))
         for length in 0..<(whole.count - 1) {
-            XCTAssertThrowsError(try HistoryParser.parse(whole.prefix(length), mainLimit: 1, workLimit: 1), "\(length)")
+            XCTAssertThrowsError(try HistoryParser.parse(whole.prefix(length), mainLimit: 1), "\(length)")
         }
     }
 
@@ -242,6 +261,9 @@ final class WorkspaceHistoryTests: XCTestCase {
             ("a switch", "git switch -q fresh"),
             ("another default branch", "git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/topic"),
             ("a worktree that goes", "git worktree remove ../alone"),
+            ("a commit that replaces another", "git replace HEAD~1 $(git commit-tree -m Other 'HEAD^{tree}')"),
+            ("another base", "git symbolic-ref --delete refs/remotes/origin/HEAD && git config init.defaultBranch fresh"),
+            ("and another", "git config init.defaultBranch main"),
         ]
         var signature = try read(sandbox.location("repo")).signature
         for (name, script) in changes {

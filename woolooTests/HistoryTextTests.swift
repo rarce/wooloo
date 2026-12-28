@@ -3,11 +3,11 @@ import XCTest
 
 /// The words of the graph's rows: short ones to look at, whole ones to point at or to hear.
 final class HistoryTextTests: XCTestCase {
-    private func group(commits: Int = 3, behind: Int? = 0, stackedOn: String? = nil, unpushed: Int = 0,
+    private func group(commits: Int = 3, isCut: Bool = false, behind: Int? = 0, stackedOn: String? = nil, unpushed: Int = 0,
                        isUnpublished: Bool = false, isCurrent: Bool = false) -> HistoryGroup {
         let commit = HistoryCommit(id: "a", shortHash: "a", parents: [], subject: "a", author: "Ada", date: .distantPast)
         return HistoryGroup(id: Data(), name: "topic", worktree: HistoryWorktree(path: "/work/topic", head: "a", branch: Data("topic".utf8)),
-                            isCurrent: isCurrent, head: "a", commits: Array(repeating: commit, count: commits), attach: .main(0), isCut: false,
+                            isCurrent: isCurrent, head: "a", commits: Array(repeating: commit, count: commits), attach: .main(0), isCut: isCut,
                             behind: behind, stackedOn: stackedOn, unpushed: unpushed, isUnpublished: isUnpublished, date: .distantPast)
     }
 
@@ -20,9 +20,9 @@ final class HistoryTextTests: XCTestCase {
 
     func testTheHeaderSaysOnlyWhatIsNotAsUsual() {
         XCTAssertEqual(HistoryText.status(of: group(), merge: nil), "")
-        XCTAssertEqual(HistoryText.status(of: group(behind: 12, unpushed: 2), merge: nil), "↑2 · 12 behind")
+        XCTAssertEqual(HistoryText.status(of: group(behind: 12, unpushed: 2), merge: nil), "↑2 ↓12")
         XCTAssertEqual(HistoryText.status(of: group(behind: nil), merge: nil), "")
-        XCTAssertEqual(HistoryText.status(of: group(behind: 12, unpushed: 3, isUnpublished: true), merge: nil), "Not published")
+        XCTAssertEqual(HistoryText.status(of: group(behind: 12, unpushed: 3, isUnpublished: true), merge: nil), "↑3 ↓12")
         XCTAssertEqual(HistoryText.status(of: group(behind: 12, unpushed: 3), merge: HistoryMerge(commit: "m", number: 588)), "Merged #588")
         XCTAssertEqual(HistoryText.status(of: group(), merge: HistoryMerge(commit: "m", number: nil)), "Merged")
     }
@@ -33,6 +33,7 @@ final class HistoryTextTests: XCTestCase {
         XCTAssertEqual(HistoryText.tooltip(of: group(behind: 0, unpushed: 3, isUnpublished: true), base: "origin/main", merge: nil),
                        "topic\nNot published: 3 commits\n/work/topic")
         XCTAssertEqual(HistoryText.spoken(group(commits: 0), base: "main", merge: nil), "topic, No commits of its own")
+        XCTAssertEqual(HistoryText.spoken(group(commits: 0, isCut: true), base: "main", merge: nil), "topic, Its commits were not read")
         XCTAssertEqual(HistoryText.spoken(group(), base: "main", merge: HistoryMerge(commit: "m", number: 5)), "topic, Merged into main as #5")
     }
 

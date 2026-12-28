@@ -6,7 +6,7 @@ enum HistoryParser {
     enum Problem: Error { case incomplete }
 
     /// Nil when the script answered that nothing changed since `signature`.
-    static func parse(_ data: Data, mainLimit: Int, workLimit: Int) throws -> HistoryReading? {
+    static func parse(_ data: Data, mainLimit: Int) throws -> HistoryReading? {
         var fields = data.split(separator: 0, omittingEmptySubsequences: false)[...]
         func next() throws -> Data.SubSequence {
             guard let field = fields.popFirst() else { throw Problem.incomplete }
@@ -25,7 +25,6 @@ enum HistoryParser {
         var reading = HistoryReading()
         var baseRef = Data()
         reading.mainLimit = mainLimit
-        reading.workLimit = workLimit
         // A script that was cut short never gets to its last record.
         while let field = fields.popFirst() {
             // `for-each-ref` ends each of its records with a line feed, whatever its format.
@@ -56,9 +55,9 @@ enum HistoryParser {
             case Data("main".utf8):
                 reading.main.append(try commit())
             case Data("work".utf8):
-                let isBoundary = try text() == "-"
-                let found = try commit()
-                if isBoundary { reading.dates[found.id] = found.date } else { reading.work.append(found) }
+                reading.work.append(try commit())
+            case Data("cuts".utf8):
+                reading.cuts = Set(try text().split(separator: "\n").map(String.init))
             case Data("tip".utf8):
                 let id = try text()
                 guard let seconds = TimeInterval(try text()) else { throw Problem.incomplete }

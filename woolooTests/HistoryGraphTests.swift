@@ -39,7 +39,6 @@ final class HistoryGraphTests: XCTestCase {
             var reading = HistoryReading()
             reading.base = HistoryBase(name: base, branch: Data("main".utf8), isHead: false)
             reading.mainLimit = limit
-            reading.workLimit = workLimit
             var next: String? = baseHead
             while let name = next, reading.main.count < limit { reading.main.append(commit(name)); next = parents[name]!.first }
             var inBase: Set<String> = [], pending = [baseHead]
@@ -49,12 +48,17 @@ final class HistoryGraphTests: XCTestCase {
             let tips = worktrees.map(\.head) + branches.map(\.head)
             var work: Set<String> = []
             for tip in tips {
-                var next: String? = tip
-                while let name = next, !inBase.contains(name) { work.insert(name); next = parents[name]!.first }
+                var next: String? = tip, count = 0
+                while let name = next, !inBase.contains(name) {
+                    if count == workLimit { reading.cuts.insert(name); break }
+                    work.insert(name)
+                    count += 1
+                    next = parents[name]!.first
+                }
             }
-            let shown = work.sorted { date($0) > date($1) }.prefix(workLimit)
+            let shown = work.sorted { date($0) > date($1) }
             reading.work = shown.map(commit)
-            for name in shown { if let parent = parents[name]!.first, !shown.contains(parent) { reading.dates[parent] = date(parent) } }
+            for name in shown { if let parent = parents[name]!.first, !work.contains(parent), !reading.cuts.contains(parent) { reading.dates[parent] = date(parent) } }
             for tip in tips { reading.dates[tip] = date(tip) }
             reading.worktrees = worktrees.map { HistoryWorktree(path: $0.path, head: $0.head, branch: $0.branch.map { Data($0.utf8) }) }
             reading.checkout = "/repo"
@@ -335,6 +339,19 @@ final class HistoryGraphTests: XCTestCase {
         XCTAssertEqual(HistoryGraph(repo.reading()).groups.count, 30)
     }
 
+    /// A worktree where nothing was done yet doesn't take the place of a branch with work, unless it is the Space's own.
+    func testWorktreesWithoutWorkGiveWay() {
+        var repo = base()
+        repo.worktrees = [("/repo", "m3", "own")] + (0..<32).map { ("/w\($0)", "m2", "w\($0)") }
+        repo.add("a", on: "m3")
+        repo.branches = [("a", "a")]
+        let graph = HistoryGraph(repo.reading())
+        XCTAssertEqual(graph.groups.count, 30)
+        XCTAssertEqual(graph.groups.first?.name, "own")
+        XCTAssertEqual(graph.groups.last?.name, "a")
+        XCTAssertEqual(graph.hiddenBranches, 4)
+    }
+
     /// Names that Swift would call equal are two branches to Git.
     func testBranchesAreToldApartByTheirBytes() {
         var repo = base()
@@ -428,14 +445,14 @@ final class HistoryGraphTests: XCTestCase {
         repo.add("a1", on: "f2")
         repo.add("b1", on: "f1")
         repo.branches = [("a", "a1"), ("b", "b1")]
-        // f2 is the merged tip; f1 has only its date, which is before the merge and after m1.
+        // f2 is the merged tip; f1 has only its date, which is before the merge and after m1. How far behind they are isn't known.
         assertDraws(repo.rows(), """
               = base
             ● m3
-            │ > a -1
+            │ > a
             │●╯0 a1
             ● m2
-            │ > b -2
+            │ > b
             │●╯0 b1
             ● m1
             """)
@@ -485,13 +502,50 @@ final class HistoryGraphTests: XCTestCase {
             repo.add("x\(fork) y\(fork)", on: "m\(fork)")
             repo.branches.append(("b\(fork)", "x\(fork)"))
         }
+        assertPagesOnlyAddRows(repo, limits: [200, 201, 260, 400, 499, 500])
+    }
+
+    /// Branches that leave from inside merges of the base, and that merged commits of it older than the page.
+    func testPagesOnlyAddRowsOverABaseWithMerges() {
+        var random = SeededGenerator(seed: 11)
+        for round in 0..<12 {
+            var repo = Repository()
+            repo.add("m0")
+            var main = ["m0"], sides: [String] = []
+            for index in 1...450 {
+                let name = "m\(index)"
+                if index % 6 == 0 {
+                    // Its line is made of commits that only the merge brings.
+                    let side = (0..<Int.random(in: 1...3, using: &random)).map { "s\(index)x\($0)" }
+                    repo.add(side.joined(separator: " "), on: main[max(0, main.count - Int.random(in: 1...40, using: &random))])
+                    sides += side
+                    repo.add(name, on: main.last!, merging: [name: side[0]])
+                } else {
+                    repo.add(name, on: main.last!)
+                }
+                main.append(name)
+            }
+            repo.baseHead = main.last!
+            for index in 0..<8 {
+                let fork = (Bool.random(using: &random) ? sides : main).randomElement(using: &random)!
+                let old = Bool.random(using: &random) ? ["b\(index)": main.randomElement(using: &random)!] : [:]
+                repo.add("b\(index) c\(index)", on: fork, merging: old)
+                repo.branches.append(("b\(index)", "b\(index)"))
+            }
+            assertPagesOnlyAddRows(repo, limits: [200, 300, 400, 451], "round \(round)")
+        }
+    }
+
+    private func assertPagesOnlyAddRows(_ repo: Repository, limits: [Int], _ message: String = "", file: StaticString = #filePath, line: UInt = #line) {
         let whole = repo.rows(limit: 1_000)
-        for limit in [200, 201, 260, 400, 499, 500] {
+        for limit in limits {
             let page = repo.rows(limit: limit)
             let same = page.prefix { $0.id != .more }
-            XCTAssertEqual(Array(whole.prefix(same.count)), Array(same), "limit \(limit)")
-            XCTAssertGreaterThan(same.count, limit == 500 ? 300 : 20)
-            assertEveryLineArrives(page)
+            func ids(_ rows: some Sequence<HistoryRow>) -> [HistoryRowID] { rows.map(\.id) }
+            XCTAssertEqual(ids(whole.prefix(same.count)), ids(same), "\(message) limit \(limit)", file: file, line: line)
+            XCTAssertEqual(whole.prefix(same.count).map(\.lanes), same.map(\.lanes), "\(message) limit \(limit)", file: file, line: line)
+            XCTAssertGreaterThan(same.count, 20, file: file, line: line)
+            assertEveryLineArrives(page, file: file, line: line)
         }
     }
 

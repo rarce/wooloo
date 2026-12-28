@@ -23,6 +23,18 @@ final class HistoryAgentsTests: XCTestCase {
                         "/repo/.worktrees/dev": HistoryAgent(name: "claude", state: .working)])
     }
 
+    /// The name and the state are of the same agent.
+    func testOfSeveralAgentsTheOneThatNeedsThePersonIsNamed() {
+        func pane(_ agent: String?, _ status: String) -> ReviewWorktrees.Pane { .init(cwd: "/repo/.worktrees/dev", agent: agent, agentStatus: status) }
+        for (states, name) in [(["idle", "blocked", "working"], "agent 1"), (["working", "idle", "error"], "agent 2"), (["idle", "working"], "agent 1"),
+                               (["done", "working"], "agent 0"), (["working", "working"], "agent 0")] {
+            let panes = states.enumerated().map { pane("agent \($0.offset)", $0.element) }
+            let found = HistoryAgents.byWorktree(reading(), roles: [:], panes: panes, canonical: ReviewWorktrees.normalized)
+            XCTAssertEqual(found["/repo/.worktrees/dev"]?.name, name, "\(states)")
+            XCTAssertEqual(found["/repo/.worktrees/dev"]?.state, AgentState(states[Int(name.suffix(1))!]))
+        }
+    }
+
     func testTheRoleOfTheCrewGoesBeforeTheNameOfTheAgent() {
         XCTAssertEqual(match(roles: ["/repo/.worktrees/dev": "dev", "/repo/.worktrees/dev-2": "dev-2"],
                              .init(cwd: "/repo/.worktrees/dev", agent: "claude", agentStatus: "blocked")),

@@ -114,6 +114,119 @@ final class HistoryMergedTests: XCTestCase {
         XCTAssertEqual(try marks(), [:])
     }
 
+    /// A squash of a change to line 10, and `more` on `main` after it.
+    private func afterTheSquash(_ more: () throws -> Void) throws -> [String: HistoryMerge] {
+        try git("git switch -q -c topic")
+        try edit(10, "ten", "Ten")
+        try squash("topic", "Ten (#8)")
+        try git("git tag squash")
+        try more()
+        return try marks()
+    }
+
+    /// The context of the revert's patch is another one, so its id is too.
+    func testARevertAfterALineBesideItChanged() throws {
+        XCTAssertEqual(try afterTheSquash {
+            try edit(12, "twelve", "Beside")
+            try git("git revert --no-edit squash >/dev/null")
+        }, [:])
+    }
+
+    func testARevertTogetherWithOtherWork() throws {
+        XCTAssertEqual(try afterTheSquash {
+            try git("git revert -n squash && echo more >> b.txt")
+            try edit(20, "twenty", "Revert and go on")
+        }, [:])
+    }
+
+    /// So close that Git can't tell the two changes apart.
+    func testARevertTogetherWithWorkOnTheNextLine() throws {
+        XCTAssertEqual(try afterTheSquash {
+            try git("git revert -n squash")
+            try edit(11, "eleven", "Revert and go on")
+        }, [:])
+    }
+
+    func testARevertOfAPart() throws {
+        try git("git switch -q -c topic && echo two > b.txt && git switch -q -c other")
+        try edit(10, "ten", "Two files")
+        try squash("other", "Two files (#8)")
+        try git("git checkout -q HEAD~1 -- b.txt && git commit -qm 'Half back'")
+        XCTAssertEqual(try marks(), [:])
+    }
+
+    /// Lines that only the squash brought, taken out while others came beside them.
+    func testWhatWasOnlyAddedAndIsGone() throws {
+        try git("git switch -q -c topic && sed -i.bak 's/^line 10$/line 10\\\nadded/' a.txt && rm a.txt.bak && git commit -qam Added")
+        try squash("topic", "Added (#8)")
+        XCTAssertEqual(try marks().keys.sorted(), ["topic"])
+        try git("sed -i.bak 's/^added$/something else/' a.txt && rm a.txt.bak && git commit -qam 'Another way'")
+        XCTAssertEqual(try marks(), [:])
+    }
+
+    /// Later work on the same lines doesn't undo it.
+    func testWorkThatGoesOnFromTheSquash() throws {
+        XCTAssertEqual(try afterTheSquash {
+            try edit(11, "eleven", "The next line")
+            try git("sed -i.bak 's/^ten$/ten and more/' a.txt && rm a.txt.bak && git commit -qam 'The same line'")
+            try git("git mv a.txt c.txt && git commit -qm Moved && git mv c.txt a.txt && git commit -qm 'And back'")
+        }["topic"]?.number, 8)
+    }
+
+    /// The same line added to another of several equal blocks.
+    func testTheSameChangeInAnotherPlace() throws {
+        let block = (1...8).map { "    step \($0)\n" }.joined()
+        try sandbox.write(["blocks.txt": (1...4).map { "block \($0)\n" + block + "end\n\n\n\n" }.joined()], in: "repo")
+        try git("git add . && git commit -qm Blocks && git switch -q -c topic")
+        func add(_ block: Int) -> String {
+            "awk '/^block/ { n = $2 } { print } n == \(block) && /step 4/ { print \"    extra\" }' blocks.txt > new && mv new blocks.txt"
+        }
+        try git(add(1) + " && git commit -qam 'Extra in one'")
+        try git("git switch -q main && " + add(4) + " && git commit -qam 'Extra in four (#9)'")
+        XCTAssertEqual(try marks(), [:])
+        // Its own squash is found under the other.
+        try git("git reset -q --hard HEAD~1")
+        try squash("topic", "Extra in one (#8)")
+        try git(add(4) + " && git commit -qam 'Extra in four (#9)'")
+        XCTAssertEqual(try marks()["topic"]?.number, 8)
+    }
+
+    /// A clone without the contents of a commit can't tell whether that commit undid the squash.
+    func testAPatchThatCannotBeReadIsNoProof() throws {
+        XCTAssertEqual(try afterTheSquash {
+            try edit(20, "twenty", "Apart")
+            try git("git revert --no-edit squash >/dev/null")
+            try edit(28, "end", "After it")
+            // Only the revert has these contents.
+            try git("object=$(git rev-parse HEAD~1:a.txt) && rm -f .git/objects/$(echo $object | cut -c 1-2)/$(echo $object | cut -c 3-)")
+        }, [:])
+        // The others are still read, one by one.
+        let graph = HistoryGraph(try XCTUnwrap(WorkspaceFiles.history(at: sandbox.location("repo"))))
+        let question = try XCTUnwrap(HistoryMerged(graph).question(HistoryPatches()))
+        let answer = try WorkspaceFiles.historyPatches(question, at: sandbox.location("repo"))
+        let patches = graph.reading.main.prefix(3).map { answer.commits[$0.id] }
+        XCTAssertEqual(patches.map { $0 == .unread }, [true, true, false], "The commit and the one after it")
+        XCTAssertFalse(patches.contains(nil))
+    }
+
+    /// Merging writes objects, which must not stay in the repository nor in the folder for temporary files.
+    func testItLeavesNothingBehind() throws {
+        try git("""
+            echo '*.txt merge=mine' > .gitattributes && git add . && git commit -qm Attributes && git switch -q -c topic
+            """)
+        try edit(10, "ten", "Ten")
+        try git("git switch -q main")
+        try edit(20, "twenty", "Apart")
+        try squash("topic", "Ten (#8)")
+        try edit(28, "end", "After it")
+        try git("git config merge.mine.driver 'touch \"$PWD/ran\"; false'")
+        let before = try sandbox.sh("find .git -type f | sort | cksum; find . -name ran; ls \"${TMPDIR:-/tmp}\" | grep -c wooloo-history || true", in: "repo")
+        _ = try marks()
+        XCTAssertFalse(questions.allSatisfy { $0.pairs.isEmpty })
+        let after = try sandbox.sh("find .git -type f | sort | cksum; find . -name ran; ls \"${TMPDIR:-/tmp}\" | grep -c wooloo-history || true", in: "repo")
+        XCTAssertEqual(before, after)
+    }
+
     /// A patch that was in the base before the branch started is not this branch's merge.
     func testAnOlderEqualPatchDoesNotCount() throws {
         try edit(3, "three", "Early (#5)")
@@ -133,7 +246,7 @@ final class HistoryMergedTests: XCTestCase {
         try edit(3, "ab", "Together (#1)")
         try git("printf 'x\\0002' > file.bin && git add . && git commit -qm 'Other binary (#2)'")
         XCTAssertEqual(try marks(), [:])
-        XCTAssertFalse(questions.allSatisfy { $0.exact.isEmpty }, "At least one pair had to be compared")
+        XCTAssertFalse(questions.allSatisfy { $0.pairs.isEmpty }, "At least one pair had to be compared")
         try git("git switch -q -c image && printf 'y\\0003' > image.bin && git add . && git commit -qm Image")
         try squash("image", "Image (#3)")
         XCTAssertEqual(try marks()["image"]?.number, 3)
@@ -167,9 +280,19 @@ final class HistoryMergedTests: XCTestCase {
         try squash("topic", "Topic (#8)")
         try git("for i in $(seq 1 60); do echo $i > n.txt; git add n.txt; git commit -qm \"Number $i\"; done")
         XCTAssertEqual(try marks()["topic"]?.number, 8)
-        XCTAssertEqual(questions.map(\.forward.count), [50, 11, 0])
+        XCTAssertEqual(questions.map(\.commits.count), [50, 11, 0])
         XCTAssertEqual(questions.map(\.branches.count), [1, 0, 0])
-        XCTAssertEqual(questions.last?.reverse.count, 60)
+        XCTAssertEqual(questions.map(\.pairs.count), [0, 0, 1])
+        XCTAssertEqual(questions.map(\.landings.count), [0, 0, 1])
+    }
+
+    func testARepositoryWithAnOddPath() throws {
+        let path = "a: \\ \"b\" $c'd"
+        try git("git switch -q -c topic")
+        try edit(3, "three", "One")
+        try squash("topic", "Topic (#8)")
+        try sandbox.sh("mv repo \(WorkspaceFiles.quote(path))")
+        XCTAssertEqual(try marks(at: sandbox.location(path))["topic"]?.number, 8)
     }
 
     func testOverSSHEachQuestionIsOneRoundTrip() throws {

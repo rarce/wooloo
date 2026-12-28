@@ -90,7 +90,7 @@ struct WorkspaceHistoryRow: View {
         case .group(let group, _): HistoryText.tooltip(of: group, agent: agent(of: group), base: base, merge: model.merged[group.id])
         case .base: baseTooltip
         case .run(_, let isOpen): isOpen ? "Fold these commits of \(base)" : "Show these commits of \(base)"
-        case .cut: "Only the newest \(WorkspaceFiles.historyWorkLimit) commits of the branches are read"
+        case .cut: "Only the newest \(WorkspaceFiles.historyWorkLimit) commits of each branch are read"
         case .more: "Read \(HistoryGraph.page) more commits of \(base)"
         case .older: "Where these branches left \(base) is not in the commits read"
         case .branches: "Show all branches"

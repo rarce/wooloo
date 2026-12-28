@@ -1,10 +1,12 @@
 import Foundation
 
 /// The read behind the graph of Explorer > History (#602): one script on the Space's host, so one round trip over SSH.
-/// It only reads: `log`, `rev-list`, `for-each-ref`, `worktree list` and `rev-parse`, none of which takes the index's lock.
+/// It only reads, with commands that don't take the index's lock.
 extension WorkspaceFiles {
-    /// Commits of the branches, all together, that one read brings.
-    static let historyWorkLimit = 200
+    /// Commits of each branch that one read brings.
+    static let historyWorkLimit = 100
+    /// Commits of the branches, all together, among which Git looks for those.
+    private static let historyWalkLimit = 20_000
 
     /// The repository's graph, or nil when nothing changed since the read that gave `signature`.
     /// - Parameters:
@@ -13,10 +15,10 @@ extension WorkspaceFiles {
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func history(since signature: String? = nil, crewBase: String? = nil, limit: Int = HistoryGraph.page,
                         at location: WorkspaceFileLocation) throws -> HistoryReading? {
-        let values = "crew=\(quote(crewBase ?? ""))\nknown=\(quote(signature ?? ""))\nlimit=\(limit)\nwork=\(historyWorkLimit)\n"
+        let values = "crew=\(quote(crewBase ?? ""))\nknown=\(quote(signature ?? ""))\nlimit=\(limit)\nwork=\(historyWorkLimit)\nwalk=\(historyWalkLimit)\n"
         let section = GitSection([], limit: 32_000_000, script: historyPlaces + values + historyScript, usesGit: true)
         let data = try gitBatch(location, [section])[0].get()
-        return try HistoryParser.parse(data, mainLimit: limit, workLimit: historyWorkLimit)
+        return try HistoryParser.parse(data, mainLimit: limit)
     }
 
     /// First, and with an `||`: the script runs after `cd … &&`, and must not go on in another folder when that fails.
@@ -36,13 +38,6 @@ extension WorkspaceFiles {
         fetched=$(ls -t "$common/FETCH_HEAD" "$common"/worktrees/*/FETCH_HEAD 2>/dev/null | head -n 1)
         [ -z "$fetched" ] || fetched=$(date -r "$fetched" +%s 2>/dev/null)
         trees=$(git worktree list --porcelain -z | tr '\n\000' '\001\n')
-        state=$({
-            printf '%s\n' "$checkout" "$crew" "$fetched" "$trees"
-            git for-each-ref --format='%(refname) %(objectname) %(symref) %(upstream)' refs/heads refs/remotes
-        } | git hash-object --stdin) || exit 1
-        if [ "$state" = "$known" ]; then printf 'same\0'; exit 0; fi
-        printf 'state\0%s\0%s\0%s\0' "$state" "$checkout" "$fetched"
-
         kind=branch
         base=
         tip=
@@ -51,6 +46,14 @@ extension WorkspaceFiles {
             case "$name" in ''|-*) continue ;; esac
             if tip=$(git rev-parse --verify --quiet "$name^{commit}"); then base=$name; break; fi
         done
+        # Everything the graph shows is in this checksum, or a change of it would not be seen.
+        state=$({
+            printf '%s\n' "$checkout" "$base $tip" "$fetched" "$trees"
+            git for-each-ref --format='%(refname) %(objectname) %(symref) %(upstream)' refs/heads refs/remotes refs/replace
+        } | git hash-object --stdin) || exit 1
+        if [ "$state" = "$known" ]; then printf 'same\0'; exit 0; fi
+        printf 'state\0%s\0%s\0%s\0' "$state" "$checkout" "$fetched"
+
         if [ -z "$base" ]; then
             kind=head
             base=$(git symbolic-ref --quiet --short HEAD) || base=HEAD
@@ -77,13 +80,40 @@ extension WorkspaceFiles {
                 printf '%s\n' "$branches" | cut -d ' ' -f 2
             } | sort -u)
         fi
+        # Each branch gets commits of its own: with one limit for all, a long one would leave the others without any.
+        own=
         if [ -n "$tips" ]; then
-            log --first-parent --boundary -n "$work" --format="work%x00%m%x00$fields" $tips --not "$tip" -- || exit 1
-            log --no-walk --format='tip%x00%H%x00%ct%x00' $tips -- || exit 1
+            chains=$(git rev-list --first-parent --parents -n "$walk" $tips --not "$tip" --) || exit 1
+            chosen=$(printf '%s\n' "$tips" '' "$chains" | awk -v each="$work" -v walk="$walk" '
+                !read && $0 == "" { read = 1; next }
+                !read { tips[++count] = $1; isTip[$1] = 1; next }
+                $0 != "" { parent[$1] = $2; found++ }
+                END {
+                    for (i = 1; i <= count; i++) {
+                        id = tips[i]
+                        for (left = each; left > 0 && (id in parent); left--) {
+                            if (!(id in taken)) { taken[id] = 1; print "own " id }
+                            id = parent[id]
+                            # That tip has its own turn.
+                            if (id in isTip) id = ""
+                        }
+                        if (id != "") print ((id in parent) || found >= walk ? "cut " : "edge ") id
+                    }
+                }') || exit 1
+            own=$(printf '%s\n' "$chosen" | sed -n 's/^own //p')
+            printf 'cuts\0%s\0' "$(printf '%s\n' "$chosen" | sed -n 's/^cut //p')"
+            [ -z "$own" ] || printf '%s\n' "$own" | log --no-walk --stdin --format="work%x00$fields" || exit 1
+            { printf '%s\n' "$tips"; printf '%s\n' "$chosen" | sed -n 's/^edge //p'; } |
+                log --no-walk --stdin --format='tip%x00%H%x00%ct%x00' || exit 1
         fi
         if [ -n "$tip" ] && [ -n "$(git for-each-ref --count=1 refs/remotes)" ]; then
             printf 'unpushed\0'
-            git rev-list --first-parent -n $((limit + work)) $tips "$tip" --not --remotes -- || exit 1
+            git rev-list --first-parent -n "$limit" "$tip" --not --remotes -- || exit 1
+            if [ -n "$own" ]; then
+                unpushed=$(git rev-list --first-parent -n "$walk" $tips --not --remotes --) || exit 1
+                printf '%s\n' "$own" '' "$unpushed" |
+                    awk '!read && $0 == "" { read = 1; next } !read { own[$1] = 1; next } $1 in own'
+            fi
             printf '\0'
         fi
         printf 'worktrees\0%s\0end\0' "$trees"
@@ -91,60 +121,171 @@ extension WorkspaceFiles {
 
     // MARK: Merged branches
 
-    /// The answers to `question`. A commit or branch without an answer, such as one that changes nothing, gets an empty id,
-    /// so it is not asked for again. The patches stay on the host.
+    /// The answers to `question`: one for each thing it asks, though it may be that it could not be read. The patches stay on
+    /// the host.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func historyPatches(_ question: HistoryMerged.Question, at location: WorkspaceFileLocation) throws -> HistoryPatches {
         func lines(_ name: String, _ lines: [String]) -> String { "\(name)=\(quote(lines.joined(separator: "\n")))\n" }
-        let values = lines("forward", question.forward.map { "\($0.id) \($0.parent)" })
-            + lines("reverse", question.reverse.map { "\($0.id) \($0.parent)" })
-            + lines("branches", question.branches.map { "\($0.from) \($0.tip)" })
-            + lines("pairs", question.exact.map { "\($0.branch.from) \($0.branch.tip) \($0.commit)" })
+        let values = lines("commits", question.commits.map { "\($0.id) \($0.parent)" })
+            + lines("branches", question.branches.map { "\($0.branch.from) \($0.branch.tip) \($0.known ?? "-")" })
+            + lines("pairs", question.pairs.map { "\($0.span.start) \($0.span.tip) \($0.commit)" })
+            + lines("landings", question.landings.map { "\($0.commit) \($0.top)" })
         let section = GitSection([], limit: 1_000_000, script: historyPlaces + values + historyPatchScript, usesGit: true)
         let output = String(decoding: try gitBatch(location, [section])[0].get(), as: UTF8.self)
 
         var patches = HistoryPatches()
-        for commit in question.forward { patches.forward[commit.id] = "" }
-        for commit in question.reverse { patches.reverse[commit.id] = "" }
-        for branch in question.branches { patches.branches[branch] = "" }
-        for pair in question.exact { patches.exact[pair] = false }
+        func patch(_ word: String) -> HistoryPatches.Patch { word == "unread" ? .unread : .id(word) }
+        for commit in question.commits { patches.commits[commit.id] = HistoryPatches.Patch.none }
+        var isWhole = false
         for line in output.split(separator: "\n") {
             let words = line.split(separator: " ").map(String.init)
-            switch words.first {
-            case "forward" where words.count == 3: patches.forward[words[2]] = words[1]
-            case "reverse" where words.count == 3: patches.reverse[words[2]] = words[1]
-            case "branch" where words.count == 4: patches.branches[.init(from: words[1], tip: words[2])] = words[3]
-            case "exact" where words.count == 4:
-                patches.exact[.init(branch: .init(from: words[1], tip: words[2]), commit: words[3])] = true
+            switch (words.first, words.count) {
+            case ("commit", 3): patches.commits[words[1]] = patch(words[2])
+            case ("start", 3): patches.starts[.init(from: words[1], tip: words[2])] = ""
+            case ("start", 4): patches.starts[.init(from: words[1], tip: words[2])] = words[3]
+            case ("span", 3): patches.spans[.init(start: words[1], tip: words[2])] = HistoryPatches.Patch.none
+            case ("span", 4): patches.spans[.init(start: words[1], tip: words[2])] = patch(words[3])
+            case ("pair", 5): patches.pairs[.init(span: .init(start: words[1], tip: words[2]), commit: words[3])] = .init(rawValue: words[4])
+            case ("landing", 4): patches.landings[.init(commit: words[1], top: words[2])] = .init(rawValue: words[3])
+            case ("end", 1): isWhole = true
             default: break
             }
         }
+        guard isWhole else { throw HistoryParser.Problem.incomplete }
         return patches
     }
 
-    /// `diff-tree --stdin` compares the first commit of each line with the second, or the first commit of all with nothing.
-    /// The exact comparison leaves out what a change elsewhere in the file moves: the blobs' names and the line numbers.
+    /// `git merge-tree` writes what it merges, so its objects go to a folder of their own that ends with the script. It needs
+    /// Git 2.40; an older one answers "unread". A merge must not run the drivers of the person's configuration either: they
+    /// fail here, which is a conflict.
     private static let historyPatchScript = #"""
-        export GIT_NO_LAZY_FETCH=1
-        # -R swaps the prefixes of the paths too, which are part of the id.
-        patches() { git diff-tree --stdin --root -p -U3 --no-renames --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ "$@"; }
-        ids() { patches "$@" | git patch-id --stable; }
-        text() { printf '%s\n' "$1" | patches --binary --full-index | sed -e 1d -e '/^index /d' -e 's/^@@ .*/@@/' | git hash-object --stdin; }
+        nl='
+        '
+        cd "${places%"$nl"*}" || exit 1
+        # A partial clone reads only what it has.
+        export GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=none
+        objects=$(git rev-parse --git-path objects) && objects=$(cd "$objects" && pwd -P) || exit 1
+        scratch=$(mktemp -d "${TMPDIR:-/tmp}/wooloo-history.XXXXXX") || exit 1
+        trap 'rm -rf "$scratch"' EXIT
+        trap 'exit 1' HUP INT PIPE TERM
+        mkdir "$scratch/objects" || exit 1
+        # Quoted, since a colon would end the path.
+        escaped=$(printf '%s' "$objects" | sed 's/[\\"]/\\&/g')
+        GIT_ALTERNATE_OBJECT_DIRECTORIES="\"$escaped\""
+        export GIT_OBJECT_DIRECTORY="$scratch/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES
 
-        [ -z "$forward" ] || printf '%s\n' "$forward" | sed 's/ $//' | ids | sed 's/^/forward /'
-        [ -z "$reverse" ] || printf '%s\n' "$reverse" | sed 's/ $//' | ids -R --src-prefix=b/ --dst-prefix=a/ | sed 's/^/reverse /'
-        [ -z "$branches" ] || printf '%s\n' "$branches" | while read -r from tip; do
-            start=$(git merge-base "$from" "$tip") || continue
-            id=$(printf '%s\n' "$tip $start" | ids)
-            [ -z "$id" ] || printf 'branch %s %s %s\n' "$from" "$tip" "${id%% *}"
-        done
-        [ -z "$pairs" ] || printf '%s\n' "$pairs" | while read -r from tip commit; do
-            start=$(git merge-base "$from" "$tip") || continue
-            parent=$(git rev-parse --verify --quiet "$commit^1")
-            if [ "$(text "$tip $start")" = "$(text "$commit${parent:+ $parent}")" ]; then
-                printf 'exact %s %s %s\n' "$from" "$tip" "$commit"
+        count=${GIT_CONFIG_COUNT:-0}
+        configure() {
+            export "GIT_CONFIG_KEY_$count=$1" "GIT_CONFIG_VALUE_$count=$2"
+            count=$((count + 1))
+        }
+        git config --name-only --get-regexp '^merge\..*\.driver$' > "$scratch/drivers"
+        while IFS= read -r key; do configure "$key" false; done < "$scratch/drivers"
+        configure merge.default text
+        configure merge.renormalize false
+        configure merge.renames true
+        configure merge.directoryRenames conflict
+        export GIT_CONFIG_COUNT="$count"
+
+        # Without context: a line changed beside the branch's must not hide its squash, and the proof comes later.
+        plain() { git diff-tree --root -p -U0 --no-renames --no-ext-diff --no-textconv --no-color --no-relative --src-prefix=a/ --dst-prefix=b/ "$@"; }
+        # The ids of the patches that the lines of the input name, or a failure: a patch read in part has an id too.
+        ids() {
+            rm -f "$scratch/failed"
+            { plain --stdin || : > "$scratch/failed"; } | git patch-id --stable > "$scratch/ids"
+            [ ! -e "$scratch/failed" ] && cat "$scratch/ids"
+        }
+        merge() { git merge-tree --write-tree --no-messages --name-only --merge-base="$1" "$2" "$3" 2>/dev/null; }
+
+        # Whether merging the branch onto the parent of the commit gives the commit's files.
+        is_squash() (
+            parent=$(git rev-parse --verify --quiet "$3^1") || return 2
+            tree=$(git rev-parse --verify --quiet "$3^{tree}") || return 2
+            merged=$(merge "$1" "$parent" "$2")
+            case $? in 0) [ "$merged" = "$tree" ] ;; 1) return 1 ;; *) return 2 ;; esac
+        )
+
+        # Whether the commit's change is still in the newest commit of the base. Making it once more must change nothing.
+        # Where later work touched the same lines Git can't say so, and the lines decide: none of those that the commit took
+        # out may be back, and in a file where it only added, some of them must be left.
+        is_there() (
+            [ "$1" != "$2" ] || return 0
+            parent=$(git rev-parse --verify --quiet "$1^1") || return 2
+            tree=$(git rev-parse --verify --quiet "$2^{tree}") || return 2
+            merge "$parent" "$2" "$1" > "$scratch/merge"
+            case $? in
+                0) [ "$(cat "$scratch/merge")" = "$tree" ]; return ;;
+                1) ;;
+                *) return 2 ;;
+            esac
+            sed 1d "$scratch/merge" | sort -u > "$scratch/conflicts"
+            git diff-tree -r --name-only --no-renames "$(sed -n 1p "$scratch/merge")" "$tree" > "$scratch/changes" || return 2
+            sort -u "$scratch/changes" | comm -23 - "$scratch/conflicts" > "$scratch/others"
+            [ ! -s "$scratch/others" ] || return 1
+
+            names=$(git -c core.quotePath=false diff-tree -r --name-only --no-renames "$parent" "$1") || return 2
+            # A name that Git has to quote can't be passed back.
+            case "$nl$names" in *"$nl\""*) return 2 ;; esac
+            plain "$parent" "$1" > "$scratch/own" || return 2
+            commit=$1 top=$2
+            set -f
+            IFS=$nl
+            set -- $names
+            unset IFS
+            GIT_LITERAL_PATHSPECS=1
+            export GIT_LITERAL_PATHSPECS
+            plain "$commit" "$top" -- "$@" > "$scratch/later" || return 2
+            awk '
+                /^diff --git / { file = $0; if (later) touched[file] = 1; inside = 0; next }
+                /^@@/ { inside = 1; next }
+                !inside { next }
+                # Braces and blank lines are everywhere.
+                substr($0, 2) !~ /[^[:punct:][:space:]]/ { next }
+                { key = file SUBSEP substr($0, 2); isAdded = substr($0, 1, 1) == "+" }
+                !later { files[key] = file; net[key] += isAdded ? 1 : -1; next }
+                isAdded { came[key]++; next }
+                { went[key]++ }
+                END {
+                    for (key in net) {
+                        file = files[key]
+                        if (net[key] < 0) { replaced[file] = 1; if (key in came) gone = 1 }
+                        if (net[key] > 0) { added[file] = 1; if (went[key] < net[key]) left[file] = 1 }
+                    }
+                    for (file in added) if (!(file in replaced) && !(file in left)) gone = 1
+                    for (file in touched) if (!(file in added) && !(file in replaced)) gone = 1
+                    exit gone
+                }' "$scratch/own" later=1 "$scratch/later"
+        )
+        verdict() { case $1 in 0) echo yes ;; 1) echo no ;; *) echo unread ;; esac; }
+
+        if [ -n "$commits" ]; then
+            if found=$(printf '%s\n' "$commits" | sed 's/ $//' | ids); then
+                printf '%s\n' "$found" | sed -n 's/^\([^ ]*\) \([^ ]*\)$/commit \2 \1/p'
+            else
+                printf '%s\n' "$commits" | while read -r commit parent; do
+                    if id=$(printf '%s\n' "$commit${parent:+ $parent}" | ids); then
+                        [ -z "$id" ] || echo "commit $commit ${id%% *}"
+                    else
+                        echo "commit $commit unread"
+                    fi
+                done
             fi
+        fi
+        [ -z "$branches" ] || printf '%s\n' "$branches" | while read -r from tip known; do
+            start=$(git merge-base "$from" "$tip")
+            echo "start $from $tip $start"
+            [ -n "$start" ] && [ "$start" != "$known" ] || continue
+            id=$(echo "$tip $start" | ids) || id=unread
+            echo "span $start $tip ${id%% *}"
         done
-        exit 0
+        [ -z "$pairs" ] || printf '%s\n' "$pairs" | while read -r start tip commit; do
+            is_squash "$start" "$tip" "$commit"
+            echo "pair $start $tip $commit $(verdict $?)"
+        done
+        [ -z "$landings" ] || printf '%s\n' "$landings" | while read -r commit top; do
+            is_there "$commit" "$top"
+            echo "landing $commit $top $(verdict $?)"
+        done
+        echo end
         """#
 }

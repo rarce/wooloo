@@ -34,7 +34,6 @@ final class WorkspaceHistoryModelTests: XCTestCase {
         reading.signature = signature
         reading.base = HistoryBase(name: "origin/main", branch: Data("main".utf8), isHead: false)
         reading.mainLimit = limit
-        reading.workLimit = 200
         func commit(_ id: String, _ parent: String?, _ date: Int) -> HistoryCommit {
             HistoryCommit(id: id, shortHash: id, parents: parent.map { [$0] } ?? [], subject: id, author: "Ada",
                           date: Date(timeIntervalSince1970: Double(date)))
@@ -186,6 +185,141 @@ final class WorkspaceHistoryModelTests: XCTestCase {
         let row = try XCTUnwrap(model.rows.first { $0.id == header })
         model.toggle(row)
         XCTAssertEqual(model.rows.first { $0.id == header }?.isFolded, false)
+    }
+
+    /// Answers about merged branches that wait until the test gives them. `topic` is the squash `m1`.
+    @MainActor
+    private final class Patches {
+        private(set) var questions: [HistoryMerged.Question] = []
+        private var waiting: [CheckedContinuation<HistoryPatches?, Never>] = []
+        var isThere = HistoryPatches.Verdict.yes
+
+        func read(_ question: HistoryMerged.Question) async -> HistoryPatches? {
+            questions.append(question)
+            return await withCheckedContinuation { waiting.append($0) }
+        }
+
+        /// Answers the question that waits, or gives none.
+        func answer(fails: Bool = false) async {
+            for _ in 0..<10_000 where waiting.isEmpty { await Task.yield() }
+            guard !waiting.isEmpty, let question = questions.last else { return XCTFail("Nothing was asked") }
+            var patches = HistoryPatches()
+            for commit in question.commits { patches.commits[commit.id] = commit.id == "m1" ? .id("same") : HistoryPatches.Patch.none }
+            for branch in question.branches.map(\.branch) {
+                patches.starts[branch] = "m2"
+                patches.spans[.init(start: "m2", tip: branch.tip)] = .id("same")
+            }
+            for pair in question.pairs { patches.pairs[pair] = .yes }
+            for landing in question.landings { patches.landings[landing] = isThere }
+            waiting.removeFirst().resume(returning: fails ? nil : patches)
+        }
+    }
+
+    /// `m1` is the squash of `topic`, which left from `m2`; `extra` commits came after it.
+    private func squashed(extra: Int = 0) -> HistoryGraph {
+        func commit(_ id: String, _ parent: String?, _ date: Int) -> HistoryCommit {
+            HistoryCommit(id: id, shortHash: id, parents: parent.map { [$0] } ?? [], subject: id, author: "Ada", date: Date(timeIntervalSince1970: Double(date)))
+        }
+        var reading = HistoryReading()
+        reading.signature = "\(extra)"
+        reading.base = HistoryBase(name: "origin/main", branch: Data("main".utf8), isHead: false)
+        reading.mainLimit = 200
+        reading.main = (0..<extra).map { commit("n\(extra - $0)", $0 == extra - 1 ? "m1" : "n\(extra - $0 - 1)", 2_000 - $0) }
+            + [commit("m1", "m2", 1_000), commit("m2", nil, 900)]
+        reading.work = [commit("t2", "t1", 960), commit("t1", "m2", 950)]
+        reading.branches = [HistoryBranch(name: Data("topic".utf8), head: "t2", hasUpstream: false)]
+        reading.branchCount = 1
+        return HistoryGraph(reading)
+    }
+
+    private let topic = HistoryRowID.group(HistoryGraph.branchID(Data("topic".utf8)))
+    private func isFolded(_ model: WorkspaceHistoryModel) -> Bool? { model.rows.first { $0.id == topic }?.isFolded }
+
+    private func show(_ graph: HistoryGraph, in model: WorkspaceHistoryModel) async {
+        let refresh = model.refresh(at: space("a"))
+        await answer(graph)
+        await refresh?.value
+    }
+
+    /// Each merge into the base asks again whether the mark is true; the branch must not open and fold meanwhile.
+    func testAMarkStaysWhileTheBaseMovesOn() async {
+        let patches = Patches()
+        let model = WorkspaceHistoryModel(read: { [reads] in await reads.read($0, $1) }, readPatches: { await patches.read($1) })
+        await show(squashed(), in: model)
+        XCTAssertEqual(isFolded(model), false)
+        await patches.answer()
+        await patches.answer()
+        await model.merging?.value
+        XCTAssertEqual(isFolded(model), true)
+
+        await show(squashed(extra: 1), in: model)
+        XCTAssertEqual(isFolded(model), true, "Before the answer")
+        await patches.answer()
+        XCTAssertEqual(patches.questions.last?.commits.map(\.id), ["n1"], "The others are known")
+        XCTAssertEqual(patches.questions.last?.branches.first?.known, "m2", "And the branch's patch")
+        XCTAssertEqual(isFolded(model), true)
+        await patches.answer()
+        await model.merging?.value
+        XCTAssertEqual(isFolded(model), true)
+
+        patches.isThere = .no
+        await show(squashed(extra: 2), in: model)
+        await patches.answer()
+        XCTAssertEqual(isFolded(model), true)
+        await patches.answer()
+        await model.merging?.value
+        XCTAssertEqual(isFolded(model), false, "It was undone")
+        XCTAssertEqual(model.merged, [:])
+    }
+
+    /// A mark that can't be asked for again is not shown.
+    func testAMarkGoesWhenItCannotBeProvenAgain() async {
+        let patches = Patches()
+        let model = WorkspaceHistoryModel(read: { [reads] in await reads.read($0, $1) }, readPatches: { await patches.read($1) })
+        await show(squashed(), in: model)
+        await patches.answer()
+        await patches.answer()
+        await model.merging?.value
+        XCTAssertEqual(model.merged.count, 1)
+        await show(squashed(extra: 1), in: model)
+        await patches.answer(fails: true)
+        await model.merging?.value
+        XCTAssertEqual(model.merged, [:])
+    }
+
+    func testAMarkDoesNotFoldTheSelection() async {
+        let patches = Patches()
+        let model = WorkspaceHistoryModel(read: { [reads] in await reads.read($0, $1) }, readPatches: { await patches.read($1) })
+        await show(squashed(), in: model)
+        model.selection = .commit("t1")
+        await patches.answer()
+        await patches.answer()
+        await model.merging?.value
+        XCTAssertEqual(model.merged.count, 1)
+        XCTAssertEqual(isFolded(model), false)
+        XCTAssertEqual(model.selection, .commit("t1"))
+    }
+
+    /// On a busy repository over a slow line a new graph comes before each answer.
+    func testTheSearchGoesOnWhenNewGraphsCome() async {
+        let patches = Patches()
+        let model = WorkspaceHistoryModel(read: { [reads] in await reads.read($0, $1) }, readPatches: { await patches.read($1) })
+        await show(squashed(), in: model)
+        await waitForQuestion(1, patches)
+        await show(squashed(extra: 1), in: model)
+        await patches.answer()
+        await waitForQuestion(2, patches)
+        XCTAssertEqual(patches.questions.last?.commits.map(\.id), ["n1"], "What the first answer said is not asked again")
+        await patches.answer()
+        await patches.answer()
+        await model.merging?.value
+        XCTAssertEqual(isFolded(model), true)
+        XCTAssertEqual(patches.questions.count, 3)
+    }
+
+    private func waitForQuestion(_ count: Int, _ patches: Patches) async {
+        for _ in 0..<10_000 { if patches.questions.count >= count { return }; await Task.yield() }
+        XCTFail("Nothing was asked")
     }
 
     func testWithoutPatchesThereIsNoMark() async {
