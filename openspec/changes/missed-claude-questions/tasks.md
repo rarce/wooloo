@@ -12,6 +12,8 @@
 - [x] 2.2 From the review: only the event stream looks, and commands apply what it knows (D8); a resize is no other question
   (D6); a refused or slow pane does not keep the others from being read, within 1.5 s in all (D3); one alert for each visit
   (D9). Tests, the window's with a pool and a fake server as the app runs.
+- [x] 2.3 From the second review, which accepted 156ce9d: a window that gets the keyboard back with the pane in view sees its
+  mark (D9), and a pane that got no read keeps its place (D3). Tests.
 
 ## 3. Close
 

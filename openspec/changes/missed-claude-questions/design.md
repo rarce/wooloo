@@ -30,7 +30,9 @@ Measured on Linux on 2026-12-28 with herdr 0.9.5 and claude 2.1.358, in a sessio
   `blocked` from Herdr ends it at once. The read is `pane.read` with source `detection`, the text Herdr's rules see, which
   does not depend on the scroll. The reads happen before the snapshot is delivered, so there is no "Done" alert first.
 - **D3. Limits on the reads.** The reads hold a snapshot 1.5 s at most, in all: each read gets what is left of that time,
-  and the panes left are read right after it, the ones that waited longest first. A pane the server refuses waits 5 s, alone.
+  and the panes left are read right after it. The ones with no read yet since their agent stopped go first, then the
+  ones that waited longest, and one that got no read keeps its place: on a line with time for one read in each round, a new
+  form is still found and an open one still ends, only later. A pane the server refuses waits 5 s, alone.
   When the server does not answer the round stops for 5 s, and that pane comes last in the next one. An open question stays
   open meanwhile. A server that takes more than 1.5 s for one screen is back at what Herdr says.
 - **D4. The rule asks for the whole form** (`ClaudeQuestionScreen`): the keys last on the screen, a numbered option above
@@ -53,7 +55,8 @@ Measured on Linux on 2026-12-28 with herdr 0.9.5 and claude 2.1.358, in a sessio
   countdown), or a second blocked child may take the first one's place. While the agent still carries the mark of the
   question before, another one gives no new sound or notice: it already says that it needs the person. Once they have looked
   at the pane, the next one alerts. The price: a second question gives no new sound when the first was answered from
-  somewhere else and nobody looked at the pane here.
+  somewhere else and nobody looked at the pane here. A window that gets the keyboard back with the pane in view counts as a
+  look, or a mark from while Settings had it would outlive the visit.
 
 ## Risks
 
