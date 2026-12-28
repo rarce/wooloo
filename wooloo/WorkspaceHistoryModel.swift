@@ -13,6 +13,8 @@ final class WorkspaceHistoryModel: ObservableObject {
     /// What a read brings: nil for the graph when nothing changed.
     struct Answer: Sendable {
         var graph: HistoryGraph?
+        /// The crew's roles by the canonical path of their worktrees, read each time.
+        var roles: [String: String] = [:]
     }
 
     @Published private(set) var graph: HistoryGraph?
@@ -20,6 +22,8 @@ final class WorkspaceHistoryModel: ObservableObject {
     /// Why the last read failed; the graph of the one before stays.
     @Published private(set) var error: String?
     @Published private(set) var isLoadingMore = false
+    /// By the path of the worktree.
+    @Published private(set) var agents: [String: HistoryAgent] = [:]
     @Published var selection: HistoryRowID?
     private(set) var folds = HistoryFolds()
 
@@ -30,6 +34,10 @@ final class WorkspaceHistoryModel: ObservableObject {
     /// Counts the refreshes asked for; a read that ends after another one was asked is followed by one more.
     private var requested = 0
     private var worker: Task<Void, Never>?
+    private var roles: [String: String] = [:]
+    private var panes: [ReviewWorktrees.Pane] = []
+    /// The canonical spelling of the folders seen, so a change of an agent's state touches no disk.
+    private var spellings: [String: String] = [:]
 
     init(read: @escaping @Sendable (WorkspaceFileLocation, Request) async -> Result<Answer, Error> = WorkspaceHistoryModel.read) {
         self.read = read
@@ -82,6 +90,9 @@ final class WorkspaceHistoryModel: ObservableObject {
         selection = nil
         folds = HistoryFolds()
         limit = HistoryGraph.page
+        agents = [:]
+        roles = [:]
+        spellings = [:]
     }
 
     private func load(_ location: WorkspaceFileLocation) async {
@@ -93,10 +104,12 @@ final class WorkspaceHistoryModel: ObservableObject {
         switch result {
         case .success(let answer):
             if error != nil { error = nil }
+            roles = answer.roles
             if let graph = answer.graph {
                 self.graph = graph
                 rebuild()
             }
+            await matchAgents()
         case .failure(let failure):
             // The page that failed is not asked for again by itself.
             limit = shown?.mainLimit ?? limit
@@ -109,6 +122,39 @@ final class WorkspaceHistoryModel: ObservableObject {
     private func rebuild() {
         rows = graph?.rows(folds: folds) ?? []
         if let selection, !rows.contains(where: { $0.id == selection }) { self.selection = nil }
+    }
+
+    // MARK: Agents
+
+    /// The panes of the session, whose agents the headers name.
+    @discardableResult
+    func show(_ panes: [ReviewWorktrees.Pane]) -> Task<Void, Never>? {
+        guard panes != self.panes else { return nil }
+        self.panes = panes
+        return Task { await matchAgents() }
+    }
+
+    private func matchAgents() async {
+        guard let location, let reading = graph?.reading else { return }
+        let folders = Set([reading.checkout] + reading.worktrees.map(\.path) + panes.compactMap(\.cwd)).subtracting(spellings.keys)
+        if !folders.isEmpty {
+            let found = await Self.canonical(folders, at: location)
+            guard isShowing(location) else { return }
+            spellings.merge(found) { _, new in new }
+        }
+        // Read again: the panes or the graph may have changed while the folders were looked up.
+        guard let reading = graph?.reading else { return }
+        let agents = HistoryAgents.byWorktree(reading, roles: roles, panes: panes) { spellings[$0] ?? ReviewWorktrees.normalized($0) }
+        if agents != self.agents { self.agents = agents }
+    }
+
+    nonisolated private static func canonical(_ folders: Set<String>, at location: WorkspaceFileLocation) async -> [String: String] {
+        guard location.isLocal else {
+            return Dictionary(uniqueKeysWithValues: folders.map { ($0, ReviewWorktrees.normalized($0)) })
+        }
+        return (try? await WorkspaceFiles.blocking(at: location) {
+            Dictionary(uniqueKeysWithValues: folders.map { ($0, ReviewWorktrees.normalized(WorkspaceFileWatcher.canonicalPath($0))) })
+        }) ?? [:]
     }
 
     // MARK: Folds and keyboard
@@ -147,7 +193,7 @@ final class WorkspaceHistoryModel: ObservableObject {
             Result {
                 let crew = HistoryCrew.read(at: location)
                 let reading = try WorkspaceFiles.history(since: request.signature, crewBase: crew.base, limit: request.limit, at: location)
-                return Answer(graph: reading.map(HistoryGraph.init))
+                return Answer(graph: reading.map(HistoryGraph.init), roles: crew.roles)
             }
         }
     }

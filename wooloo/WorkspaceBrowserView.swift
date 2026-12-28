@@ -32,6 +32,8 @@ struct WorkspaceBrowserView: View {
     var commandTarget: ExplorerCommandTarget?
     /// Used only to mark worktrees that already have a Space; never determines file location.
     var spaces: [WoolooSpace] = []
+    /// Of every Space, for the agents that History names.
+    var panes: [ReviewWorktrees.Pane] = []
     @State private var commandToken = UUID()
 
     /// Not private so snapshot tests can open folders and select a row before it appears.
@@ -198,8 +200,18 @@ struct WorkspaceBrowserView: View {
                                 historyPath: $historyPath,
                                 model: repositoryModel,
                                 history: historyModel,
-                                historyActions: WorkspaceHistoryActions(showBranches: { explorerTab = "branches" }),
+                                historyActions: historyActions,
+                                panes: panes,
                                 selectedTab: explorerTab == "branches" ? 1 : 0, selectedCommit: $selectedHistoryCommit)
+    }
+
+    private var historyActions: WorkspaceHistoryActions {
+        var actions = WorkspaceHistoryActions(openSpace: onOpenWorktree, showBranches: { explorerTab = "branches" })
+        if canOpenReview, let location {
+            // The Space's own checkout keeps the Space's root, so it is the review that its other buttons open.
+            actions.review = { onOpenReview($0.isCurrent ? location.root : $0.worktree?.path ?? location.root, nil) }
+        }
+        return actions
     }
 
     private func loadChangeCounts(at location: WorkspaceFileLocation) async {

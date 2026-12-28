@@ -48,12 +48,18 @@ enum HistoryText {
 
     static func commits(_ count: Int) -> String { count == 1 ? "1 commit" : "\(count) commits" }
 
-    static func tooltip(of group: HistoryGroup, base: String, merge: HistoryMerge?) -> String {
-        ([group.name] + facts(of: group, base: base, merge: merge) + [group.worktree?.path].compactMap { $0 }).joined(separator: "\n")
+    static func tooltip(of group: HistoryGroup, agent: HistoryAgent? = nil, base: String, merge: HistoryMerge?) -> String {
+        ([group.name] + [agent.flatMap(who)].compactMap { $0 } + facts(of: group, base: base, merge: merge) + [group.worktree?.path].compactMap { $0 }).joined(separator: "\n")
     }
 
-    static func spoken(_ group: HistoryGroup, base: String, merge: HistoryMerge?) -> String {
-        ([group.name] + facts(of: group, base: base, merge: merge)).joined(separator: ", ")
+    static func spoken(_ group: HistoryGroup, agent: HistoryAgent? = nil, base: String, merge: HistoryMerge?) -> String {
+        ([agent.flatMap(who), group.name].compactMap { $0 } + facts(of: group, base: base, merge: merge)).joined(separator: ", ")
+    }
+
+    /// "dev-2, working".
+    static func who(_ agent: HistoryAgent) -> String? {
+        let parts = [agent.name, agent.state?.spokenName].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
     }
 
     static func tooltip(of commit: HistoryCommit, isUnpushed: Bool) -> String {
@@ -61,8 +67,8 @@ enum HistoryText {
             .joined(separator: "\n")
     }
 
-    static func spoken(_ commit: HistoryCommit, on branch: String, isUnpushed: Bool) -> String {
-        [commit.subject, branch, isUnpushed ? "not pushed" : nil, commit.commit.relativeDate].compactMap { $0 }.joined(separator: ", ")
+    static func spoken(_ commit: HistoryCommit, by agent: HistoryAgent? = nil, on branch: String, isUnpushed: Bool) -> String {
+        [commit.subject, agent?.name, branch, isUnpushed ? "not pushed" : nil, commit.commit.relativeDate].compactMap { $0 }.joined(separator: ", ")
     }
 
     static func tooltip(ofBase base: HistoryBase, unpushed: Int, fetched: String?) -> String {

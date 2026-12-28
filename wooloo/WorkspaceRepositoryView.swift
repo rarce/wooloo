@@ -17,6 +17,7 @@ struct WorkspaceRepositoryView: View {
     @StateObject var model = WorkspaceRepositoryModel()
     @StateObject var history = WorkspaceHistoryModel()
     var historyActions = WorkspaceHistoryActions()
+    var panes: [ReviewWorktrees.Pane] = []
     var selectedTab = 0
     @Binding var selectedCommit: WorkspaceCommit?
     @State private var addRequest: AddWorktreeRequest?
@@ -51,7 +52,7 @@ struct WorkspaceRepositoryView: View {
             if showsGraph {
                 // Under an open commit it stays as it is, with its scroll position, for the way back.
                 WorkspaceHistoryView(location: location, refresh: "\(refreshVersion)|\(model.reloadVersion)", model: history,
-                                     actions: historyActions, focus: $focus) { open($0) }
+                                     actions: historyActions, panes: panes, focus: $focus) { open($0) }
                     .opacity(selectedCommit == nil ? 1 : 0)
                     .allowsHitTesting(selectedCommit == nil)
                     .accessibilityHidden(selectedCommit != nil)

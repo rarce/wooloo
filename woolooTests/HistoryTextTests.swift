@@ -36,6 +36,14 @@ final class HistoryTextTests: XCTestCase {
         XCTAssertEqual(HistoryText.spoken(group(), base: "main", merge: HistoryMerge(commit: "m", number: 5)), "topic, Merged into main as #5")
     }
 
+    func testTheAgentGoesFirst() {
+        let agent = HistoryAgent(name: "dev-2", state: .blocked)
+        XCTAssertEqual(HistoryText.spoken(group(), agent: agent, base: "main", merge: nil), "dev-2, needs you, topic")
+        XCTAssertEqual(HistoryText.tooltip(of: group(), agent: agent, base: "main", merge: nil), "topic\ndev-2, needs you\n/work/topic")
+        let commit = HistoryCommit(id: "abc", shortHash: "ab", parents: [], subject: "Fix it", author: "Ada", date: Date())
+        XCTAssertEqual(HistoryText.spoken(commit, by: agent, on: "topic", isUnpushed: false), "Fix it, dev-2, topic, just now")
+    }
+
     func testACommitSaysItsBranchAndWhetherItIsPushed() {
         let commit = HistoryCommit(id: "abc", shortHash: "ab", parents: [], subject: "Fix it", author: "Ada", date: Date())
         XCTAssertEqual(HistoryText.spoken(commit, on: "topic", isUnpushed: true), "Fix it, topic, not pushed, just now")

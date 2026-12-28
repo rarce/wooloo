@@ -61,6 +61,8 @@ struct WorkspaceHistoryRow: View {
         }
     }
 
+    private func agent(of group: HistoryGroup) -> HistoryAgent? { group.worktree.flatMap { model.agents[$0.path] } }
+
     private func isUnpushed(_ commit: HistoryCommit) -> Bool { graph?.reading.unpushed.contains(commit.id) == true }
 
     // MARK: Words
@@ -69,7 +71,7 @@ struct WorkspaceHistoryRow: View {
         switch row.content {
         case .commit(let commit, _): HistoryCommitWords(commit: commit)
         case .group(let group, let isFolded):
-            HistoryGroupWords(group: group, status: HistoryText.status(of: group, merge: nil), isFolded: isFolded, toggle: toggle)
+            HistoryGroupWords(group: group, agent: agent(of: group), status: HistoryText.status(of: group, merge: nil), isFolded: isFolded, toggle: toggle)
         case .base: HistoryNote(text: base, status: unpushedInBase > 0 ? "↑\(unpushedInBase)" : "", isTitle: true)
         case .run(let count, let isOpen): HistoryNote(text: HistoryText.commits(count), symbol: isOpen ? "chevron.down" : "ellipsis")
         case .cut: HistoryNote(text: "Older commits")
@@ -84,7 +86,7 @@ struct WorkspaceHistoryRow: View {
     private var tooltip: String {
         switch row.content {
         case .commit(let commit, _): HistoryText.tooltip(of: commit, isUnpushed: isUnpushed(commit))
-        case .group(let group, _): HistoryText.tooltip(of: group, base: base, merge: nil)
+        case .group(let group, _): HistoryText.tooltip(of: group, agent: agent(of: group), base: base, merge: nil)
         case .base: baseTooltip
         case .run(_, let isOpen): isOpen ? "Fold these commits of \(base)" : "Show these commits of \(base)"
         case .cut: "Only the newest \(WorkspaceFiles.historyWorkLimit) commits of the branches are read"
@@ -104,8 +106,8 @@ struct WorkspaceHistoryRow: View {
 
     private var spoken: String {
         switch row.content {
-        case .commit(let commit, let group): HistoryText.spoken(commit, on: group?.name ?? base, isUnpushed: isUnpushed(commit))
-        case .group(let group, _): HistoryText.spoken(group, base: base, merge: nil)
+        case .commit(let commit, let group): HistoryText.spoken(commit, by: group.flatMap(agent), on: group?.name ?? base, isUnpushed: isUnpushed(commit))
+        case .group(let group, _): HistoryText.spoken(group, agent: agent(of: group), base: base, merge: nil)
         case .base: "\(base), " + baseTooltip.replacingOccurrences(of: "\n", with: ", ")
         case .run(let count, _): "\(HistoryText.commits(count)) of \(base)"
         case .cut(let group): "Older commits of \(group.name) are not shown"
@@ -168,6 +170,7 @@ private struct HistoryCommitWords: View {
 /// The header of a branch.
 private struct HistoryGroupWords: View {
     let group: HistoryGroup
+    let agent: HistoryAgent?
     let status: String
     let isFolded: Bool
     let toggle: () -> Void
@@ -177,6 +180,7 @@ private struct HistoryGroupWords: View {
         chevron
         name
         Spacer(minLength: 4)
+        if let state = agent?.state { AgentStatusDot(state: state) }
         if !status.isEmpty {
             Text(status)
                 .font(.system(size: typography.caption))
@@ -202,8 +206,12 @@ private struct HistoryGroupWords: View {
 
     private var name: some View {
         HStack(spacing: 4) {
+            if let name = agent?.name {
+                Text(name).fontWeight(.semibold).lineLimit(1).layoutPriority(2)
+                Text("·").foregroundStyle(.secondary)
+            }
             Text(group.name)
-                .fontWeight(.semibold)
+                .fontWeight(agent?.name == nil ? .semibold : .regular)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .layoutPriority(1)
@@ -248,6 +256,15 @@ private struct HistoryGroupMenu: View {
     let toggle: () -> Void
 
     var body: some View {
+        if let worktree = group.worktree {
+            if let review = actions.review {
+                Button("Review Changes", systemImage: "plus.forwardslash.minus") { review(group) }
+            }
+            if let openSpace = actions.openSpace, !group.isCurrent {
+                Button("Open Space", systemImage: "square.stack") { openSpace(worktree.path, repository) }
+            }
+            if actions.review != nil || (actions.openSpace != nil && !group.isCurrent) { Divider() }
+        }
         if !group.commits.isEmpty {
             Button(isFolded ? "Expand" : "Collapse", action: toggle)
             Divider()

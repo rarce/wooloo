@@ -59,11 +59,15 @@ enum HistoryFixture {
     }
 
     static let pictures = [("alone", base()), ("work", work())]
+    static let panes = [ReviewWorktrees.Pane(cwd: "/repo/wooloo", agent: "dev-1", agentStatus: "blocked"),
+                        .init(cwd: "/work/dev-2", agent: "dev-2", agentStatus: "working"),
+                        .init(cwd: "/work/dev", agent: "restart-dev", agentStatus: "idle"),
+                        .init(cwd: "/work/new", agent: "writer", agentStatus: "done")]
 
     @MainActor
     static func panel(_ model: WorkspaceHistoryModel) -> some View {
         WorkspaceRepositoryView(location: space, refreshVersion: 0, onChange: {}, onNewSpace: nil, onOpenCommitFile: { _, _, _ in },
-                                historyPath: .constant(nil), history: model, selectedCommit: .constant(nil))
+                                historyPath: .constant(nil), history: model, panes: panes, selectedCommit: .constant(nil))
     }
 
     /// A model that shows `reading` and whatever `replace` puts in its place.

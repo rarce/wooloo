@@ -578,7 +578,8 @@ private struct DestinationContentView: View {
                                      onOpenReview: { root, target in commands.openReview(root: root, entering: target) },
                                      canOpenReview: commands.canOpenReview,
                                      commandTarget: window.explorer,
-                                     spaces: herdr.session?.spaces ?? [])
+                                     spaces: herdr.session?.spaces ?? [],
+                                     panes: HistoryAgents.panes(of: herdr.session))
                     .frame(width: filesSidebarWidth)
             }
         }

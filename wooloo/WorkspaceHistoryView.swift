@@ -2,8 +2,8 @@ import SwiftUI
 
 /// What the rows of the graph can do outside their list. Defaulted, so a view without a window around it only shows them.
 struct WorkspaceHistoryActions {
-    /// Opens Review Changes of a worktree; nil when this window can't open one now.
-    var review: ((_ worktree: String) -> Void)?
+    /// Opens Review Changes of a branch's worktree; nil when this window can't open one now.
+    var review: ((HistoryGroup) -> Void)?
     /// Opens or selects the Space of a worktree, given the repository's main checkout.
     var openSpace: ((_ worktree: String, _ repository: String?) -> Void)?
     var showBranches: () -> Void = {}
@@ -20,6 +20,8 @@ struct WorkspaceHistoryView: View {
     let refresh: String
     @ObservedObject var model: WorkspaceHistoryModel
     var actions = WorkspaceHistoryActions()
+    /// Of every Space of the connection, for the names on the headers.
+    var panes: [ReviewWorktrees.Pane] = []
     @FocusState.Binding var focus: WorkspaceHistoryFocus?
     let onOpenCommit: (WorkspaceCommit) -> Void
     @Environment(\.woolooTypography) private var typography
@@ -30,6 +32,7 @@ struct WorkspaceHistoryView: View {
     var body: some View {
         VStack(spacing: 0) { content }
             .task(id: "\(location?.identity ?? "")|\(refresh)") { model.refresh(at: location) }
+            .onChange(of: panes, initial: true) { _, panes in model.show(panes) }
     }
 
     @ViewBuilder private var content: some View {
@@ -118,7 +121,7 @@ struct WorkspaceHistoryView: View {
         switch row.content {
         case .commit(let commit, _): onOpenCommit(commit.commit)
         case .group(let group, _):
-            if let review = actions.review, let worktree = group.worktree { review(worktree.path) } else { model.toggle(row) }
+            if let review = actions.review, group.worktree != nil { review(group) } else { model.toggle(row) }
         case .run: model.toggle(row)
         case .more: model.showMore()
         case .branches: actions.showBranches()

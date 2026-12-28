@@ -162,6 +162,22 @@ final class WorkspaceHistoryModelTests: XCTestCase {
         XCTAssertNil(model.selection)
     }
 
+    /// The state of an agent changes without another read, whichever way its folder is spelled.
+    func testTheAgentsOfTheWorktreesFollowTheSession() async throws {
+        let sandbox = try WorkspaceGitSandbox()
+        defer { sandbox.tearDown() }
+        try sandbox.repository("repo")
+        try sandbox.sh("git worktree add -q -b topic ../topic && ln -s ../topic link && mkdir ../topic/src", in: "repo")
+        let model = WorkspaceHistoryModel()
+        await model.show([.init(cwd: sandbox.path("repo/link/src/"), agent: "dev", agentStatus: "working")])?.value
+        await model.refresh(at: sandbox.location("repo"))?.value
+        XCTAssertEqual(model.agents, [sandbox.path("topic"): HistoryAgent(name: "dev", state: .working)])
+        await model.show([.init(cwd: sandbox.path("repo/link/src/"), agent: "dev", agentStatus: "blocked")])?.value
+        XCTAssertEqual(model.agents, [sandbox.path("topic"): HistoryAgent(name: "dev", state: .blocked)])
+        await model.show([])?.value
+        XCTAssertEqual(model.agents, [:])
+    }
+
     /// The base of the crew goes first, as in Review.
     func testTheReadUsesTheCrewsBase() async throws {
         let sandbox = try WorkspaceGitSandbox()
