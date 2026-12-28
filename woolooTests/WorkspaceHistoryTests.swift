@@ -186,6 +186,17 @@ final class WorkspaceHistoryTests: XCTestCase {
         }
     }
 
+    /// Without a commit to name, `git log --stdin` would answer with HEAD.
+    func testABranchWithoutCommitsReadsNone() throws {
+        try repository()
+        try sandbox.sh("git worktree add -q -b new ../new HEAD~1", in: "repo")
+        try both { location in
+            let reading = try read(location)
+            XCTAssertEqual(HistoryGraph(reading).groups.map(\.name), ["new"])
+            XCTAssertEqual(reading.work.map(\.subject), [])
+        }
+    }
+
     func testFurtherPages() throws {
         try repository()
         try both { location in
