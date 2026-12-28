@@ -5,12 +5,12 @@ History answers someone who supervises several agents: what each of them committ
 ## What it shows
 
 - **The base** is one line on the left: the branch that Review compares with (`reviewBranchBase`; a crew's base goes first), or HEAD in a repository without one.
-- **Each branch with work the base lacks** is a group above the commit it left. The branches are those checked out in a worktree and the local ones, 30 at most; a row leads to the Branches tab for the rest. Branches that exist only on a remote are not shown.
-- **The header** has the crew role or the agent in that worktree, its state, the branch, and what is not as usual: "↑2" (commits that no remote has), "Not published", "12 behind", "Merged #588".
+- **Each branch with work the base lacks** is a group above the commit it left. The branches are those checked out in a worktree and the local ones, 30 at most; a row leads to the Branches tab for the rest. Worktrees where nothing was done yet are the first to give way. Branches that exist only on a remote are not shown.
+- **The header** has the crew role (in Spaces of this Mac, where the crew's manifest is) or the agent in that worktree, its state, the branch, and the counts of the list of Spaces: "↑2" (its own commits that no remote has) and "↓12" (what landed on the base since). Or "Merged #588". Whether the branch was ever published is in its tooltip and in what VoiceOver says. Of several agents in one worktree, it names the one that most needs the person.
 - **A filled dot** is pushed, a hollow one is not. The accent marks the Space's own branch.
 - **Runs of the base's commits** between two forks are folded in one row, and so are merged branches.
 
-"Behind" and "Merged" are as old as the last fetch, which the tooltip of the base's name gives. wooloo doesn't fetch for this.
+"↓" and "Merged" are as old as the last fetch, which the tooltip of the base's name gives. wooloo doesn't fetch for this.
 
 | | |
 |---|---|
@@ -31,17 +31,24 @@ session panes, crew manifest  ──▶ HistoryAgents ──▶ names and states
 
 `WorkspaceHistoryModel` holds it together: one read at a time, answers for another Space dropped, and selection, folds and pages kept across refreshes. Everything but the views is Foundation-only and runs on Linux (`scripts/linux_logic_tests.py`).
 
-**An unchanged repository costs one short command.** The script first computes a checksum of the refs, the worktrees, the crew's base and the last fetch. If it is the one the app sent, it answers `same` and stops. Anything new that the graph shows must be part of that checksum, or it will not refresh (`testEveryChangeTheGraphShowsIsSeen`).
+**An unchanged repository costs one short command.** The script first computes a checksum of the refs, the worktrees, the base and the last fetch. If it is the one the app sent, it answers `same` and stops. Anything new that the graph shows must be part of that checksum, or it will not refresh (`testEveryChangeTheGraphShowsIsSeen`).
 
 **Every value is text of someone else.** Fields end in NUL, names are compared as bytes, and no name is passed to Git where an option could be.
 
 **A branch is a chain of first parents.** A merge of the base into it is one row and moves its fork up. A commit in several branches belongs to one of them: the Space's own branch first, then those in a worktree, then the most recent. The others stand on top of it.
 
-**Merged means an equal patch.** This repository squashes, so ancestry can't tell. `git patch-id` finds the commit of the base with the patch of the whole branch, among the 200 newest that landed since the branch left; a comparison of both patches confirms it, since the ids ignore white space. A later commit that undoes it takes the mark away. There is no "not merged": without a proof, or when a read fails, there is just no mark.
+**Merged needs two proofs.** This repository squashes, so ancestry can't tell. `git patch-id` finds candidates among the 200 newest commits of the base that landed since the branch left. Then:
+
+1. *It is the squash:* merging the branch where the commit landed gives that commit's files, to the byte (`git merge-tree`). Comparing patches is not enough: the same line added to another of several equal blocks has the same patch.
+2. *It is still there:* making the commit's change once more on the newest base changes nothing. Where later work touched the same lines Git can't say, and the lines decide: none that the commit took out may be back, and in a file where it only added, some must be left. A revert, whole or in part, alone or with other work, fails this. Comparing with the patch of a revert does not find them all, because the lines around it may have changed.
+
+The first is asked once for each pair, the second again with each new commit on the base; the mark stays meanwhile. What can't be read counts as unknown, and there is no "not merged": without both proofs there is just no mark. `merge-tree` writes objects, so they go to a temporary folder that ends with the script, and the merge drivers of the person's configuration don't run.
 
 ## Limits
 
-- 200 commits of the base at first and with each Show Older Commits; 200 commits of the branches together.
+- 200 commits of the base at first and with each Show Older Commits; 100 of each branch.
+- "↓" counts a merge on the base as one, and there is none for a branch that left from inside such a merge.
 - Clones apart are not seen, only the worktrees of one repository.
-- A branch that was squashed with changes made during the merge, or that got commits afterwards, has another patch and no mark.
+- A branch that was squashed with changes made during the merge, or that got commits afterwards, has no mark. One can also lose it when later work takes out part of what it brought.
+- "Merged" needs Git 2.40 on the Space's host, and History, like the rest of wooloo's worktrees, Git 2.36.
 - herdr-core panes that run on another host name no branch.

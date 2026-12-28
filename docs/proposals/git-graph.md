@@ -282,8 +282,10 @@ Sizes are rough: product lines, then test lines.
 - **No `--topo-order`:** the chains are rebuilt from the hashes, so the order of `git log` doesn't matter.
 - **The base has a header of its own,** with its name and, in the tooltip, the last fetch.
 - **The sizes follow the text** (11 and 8 pt at a text size of 11) instead of `typography.metric`, which adds the same points to a dot as to a row.
-- **Two checks more for "Merged".** `git patch-id` ignores white space, so both patches are compared before the mark. And a revert has to be looked for: the squash commit is still in `main` after it.
-- **`-R` also swaps the `a/` and `b/` of the paths,** which are part of the id, so the reverse patches are asked for with the prefixes swapped.
+- **Patch ids don't prove a merge,** they only find candidates. Two equal patches may be in different places of a file, and a revert has another patch once the lines around it changed. So `git merge-tree` decides: the branch merged there must give the commit's files, and the commit's change made again on the newest base must change nothing.
+- **"↑2 ↓12" on every branch,** as in the list of Spaces, instead of "Not published" and "12 behind", which left no room for the agent in a narrow sidebar.
+- **A limit for each branch** instead of 200 commits for all, or a long one leaves the others without any.
+- **"Behind" has no number** for a branch that left from inside a merge of the base: its place there is by date.
 
 ## Not verified
 
