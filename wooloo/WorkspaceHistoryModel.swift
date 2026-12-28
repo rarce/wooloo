@@ -26,9 +26,12 @@ final class WorkspaceHistoryModel: ObservableObject {
     @Published private(set) var agents: [String: HistoryAgent] = [:]
     @Published var selection: HistoryRowID?
     private(set) var folds = HistoryFolds()
+    /// The branches whose work is in the base by a squash.
+    private(set) var merged: [Data: HistoryMerge] = [:]
 
     /// Replaced by tests, which answer when they want to.
     private let read: @Sendable (WorkspaceFileLocation, Request) async -> Result<Answer, Error>
+    private let readPatches: @Sendable (WorkspaceFileLocation, HistoryMerged.Question) async -> HistoryPatches?
     private var location: WorkspaceFileLocation?
     private var limit = HistoryGraph.page
     /// Counts the refreshes asked for; a read that ends after another one was asked is followed by one more.
@@ -38,9 +41,15 @@ final class WorkspaceHistoryModel: ObservableObject {
     private var panes: [ReviewWorktrees.Pane] = []
     /// The canonical spelling of the folders seen, so a change of an agent's state touches no disk.
     private var spellings: [String: String] = [:]
+    /// By commits, whose patches never change, so it outlives the Space.
+    private var patches = HistoryPatches()
+    /// Reads the patches, apart from the graph's reads, which don't wait for it.
+    private(set) var merging: Task<Void, Never>?
 
-    init(read: @escaping @Sendable (WorkspaceFileLocation, Request) async -> Result<Answer, Error> = WorkspaceHistoryModel.read) {
+    init(read: @escaping @Sendable (WorkspaceFileLocation, Request) async -> Result<Answer, Error> = WorkspaceHistoryModel.read,
+         readPatches: @escaping @Sendable (WorkspaceFileLocation, HistoryMerged.Question) async -> HistoryPatches? = WorkspaceHistoryModel.readPatches) {
         self.read = read
+        self.readPatches = readPatches
     }
 
     /// Whether what is published is of `location`, and not of the Space shown before.
@@ -83,6 +92,9 @@ final class WorkspaceHistoryModel: ObservableObject {
     private func reset() {
         worker?.cancel()
         worker = nil
+        merging?.cancel()
+        merging = nil
+        merged = [:]
         graph = nil
         rows = []
         error = nil
@@ -107,7 +119,10 @@ final class WorkspaceHistoryModel: ObservableObject {
             roles = answer.roles
             if let graph = answer.graph {
                 self.graph = graph
+                let search = HistoryMerged(graph)
+                merged = search.marks(patches)
                 rebuild()
+                findMerged(search, at: location)
             }
             await matchAgents()
         case .failure(let failure):
@@ -120,8 +135,28 @@ final class WorkspaceHistoryModel: ObservableObject {
     }
 
     private func rebuild() {
-        rows = graph?.rows(folds: folds) ?? []
+        rows = graph?.rows(folds: folds, merged: merged) ?? []
         if let selection, !rows.contains(where: { $0.id == selection }) { self.selection = nil }
+    }
+
+    // MARK: Merged branches
+
+    /// Asks for the patches the marks need, a few at a time. Without an answer there is no mark, and no other try until the
+    /// repository changes.
+    private func findMerged(_ search: HistoryMerged, at location: WorkspaceFileLocation) {
+        merging?.cancel()
+        merging = Task { [weak self, readPatches] in
+            while let question = self.flatMap({ search.question($0.patches) }) {
+                guard let answer = await readPatches(location, question), !Task.isCancelled, let self else { return }
+                self.patches.merge(answer)
+                if search.question(self.patches) == question { break }
+            }
+            guard !Task.isCancelled, let self else { return }
+            let marks = search.marks(self.patches)
+            guard marks != self.merged else { return }
+            self.merged = marks
+            self.rebuild()
+        }
     }
 
     // MARK: Agents
@@ -186,7 +221,11 @@ final class WorkspaceHistoryModel: ObservableObject {
 
     var selectedRow: HistoryRow? { selection.flatMap { id in rows.first { $0.id == id } } }
 
-    // MARK: The read
+    // MARK: The reads
+
+    nonisolated static func readPatches(_ location: WorkspaceFileLocation, _ question: HistoryMerged.Question) async -> HistoryPatches? {
+        await WorkspaceFiles.blocking(at: location, priority: .utility) { try? WorkspaceFiles.historyPatches(question, at: location) }
+    }
 
     nonisolated static func read(_ location: WorkspaceFileLocation, _ request: Request) async -> Result<Answer, Error> {
         await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {

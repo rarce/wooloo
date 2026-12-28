@@ -70,14 +70,24 @@ enum HistoryFixture {
                                 historyPath: .constant(nil), history: model, panes: panes, selectedCommit: .constant(nil))
     }
 
+    /// `docs/crew-pages` is the base's #588.
+    static func patches(_ question: HistoryMerged.Question) -> HistoryPatches {
+        var patches = HistoryPatches()
+        for commit in question.forward { patches.forward[commit.id] = commit.id == "m3" ? "same" : "" }
+        for commit in question.reverse { patches.reverse[commit.id] = "" }
+        for branch in question.branches { patches.branches[branch] = branch.tip == "d2" ? "same" : "" }
+        for pair in question.exact { patches.exact[pair] = true }
+        return patches
+    }
+
     /// A model that shows `reading` and whatever `replace` puts in its place.
     @MainActor
     static func model(_ reading: HistoryReading) -> (model: WorkspaceHistoryModel, replace: (HistoryReading) -> Void) {
         let current = Locked(reading)
-        let model = WorkspaceHistoryModel { _, request in
+        let model = WorkspaceHistoryModel(read: { _, request in
             let reading = current.value
             return .success(.init(graph: request.signature == reading.signature ? nil : HistoryGraph(reading)))
-        }
+        }, readPatches: { _, question in patches(question) })
         return (model, { current.value = $0 })
     }
 }

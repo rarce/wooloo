@@ -22,7 +22,7 @@ final class WorkspaceHistoryModelTests: XCTestCase {
     }
 
     private let reads = Reads()
-    private lazy var model = WorkspaceHistoryModel { [reads] in await reads.read($0, $1) }
+    private lazy var model = WorkspaceHistoryModel(read: { [reads] in await reads.read($0, $1) }, readPatches: { _, _ in nil })
 
     private func space(_ name: String) -> WorkspaceFileLocation {
         WorkspaceFileLocation(machine: nil, session: "test", workspaceID: name, workspaceLabel: name, root: "/" + name)
@@ -160,6 +160,40 @@ final class WorkspaceHistoryModelTests: XCTestCase {
         await answer(graph("2", commits: 1))
         await second?.value
         XCTAssertNil(model.selection)
+    }
+
+    /// The mark comes after the graph, folds the branch and stays while a further commit is looked at.
+    func testAMergedBranchFoldsOnceItsPatchIsFound() async throws {
+        let sandbox = try WorkspaceGitSandbox()
+        defer { sandbox.tearDown() }
+        try sandbox.repository("repo")
+        try sandbox.sh("""
+            git switch -q -c topic && echo two > b.txt && git add . && git commit -qm Topic
+            git switch -q main && git merge -q --squash topic >/dev/null && git commit -qm 'Topic (#12)'
+            """, in: "repo")
+        let model = WorkspaceHistoryModel()
+        await model.refresh(at: sandbox.location("repo"))?.value
+        let header = HistoryRowID.group(HistoryGraph.branchID(Data("topic".utf8)))
+        await model.merging?.value
+        XCTAssertEqual(model.merged.values.map(\.number), [12])
+        XCTAssertEqual(model.rows.first { $0.id == header }?.isFolded, true)
+
+        try sandbox.sh("git commit -q --allow-empty -m More", in: "repo")
+        await model.refresh(at: sandbox.location("repo"))?.value
+        await model.merging?.value
+        XCTAssertEqual(model.merged.values.map(\.number), [12])
+        let row = try XCTUnwrap(model.rows.first { $0.id == header })
+        model.toggle(row)
+        XCTAssertEqual(model.rows.first { $0.id == header }?.isFolded, false)
+    }
+
+    func testWithoutPatchesThereIsNoMark() async {
+        let first = model.refresh(at: space("a"))
+        await answer(graph("1"))
+        await first?.value
+        await model.merging?.value
+        XCTAssertEqual(model.merged, [:])
+        XCTAssertNil(model.error)
     }
 
     /// The state of an agent changes without another read, whichever way its folder is spelled.

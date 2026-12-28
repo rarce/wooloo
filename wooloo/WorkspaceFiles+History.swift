@@ -88,4 +88,63 @@ extension WorkspaceFiles {
         fi
         printf 'worktrees\0%s\0end\0' "$trees"
         """#
+
+    // MARK: Merged branches
+
+    /// The answers to `question`. A commit or branch without an answer, such as one that changes nothing, gets an empty id,
+    /// so it is not asked for again. The patches stay on the host.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func historyPatches(_ question: HistoryMerged.Question, at location: WorkspaceFileLocation) throws -> HistoryPatches {
+        func lines(_ name: String, _ lines: [String]) -> String { "\(name)=\(quote(lines.joined(separator: "\n")))\n" }
+        let values = lines("forward", question.forward.map { "\($0.id) \($0.parent)" })
+            + lines("reverse", question.reverse.map { "\($0.id) \($0.parent)" })
+            + lines("branches", question.branches.map { "\($0.from) \($0.tip)" })
+            + lines("pairs", question.exact.map { "\($0.branch.from) \($0.branch.tip) \($0.commit)" })
+        let section = GitSection([], limit: 1_000_000, script: historyPlaces + values + historyPatchScript, usesGit: true)
+        let output = String(decoding: try gitBatch(location, [section])[0].get(), as: UTF8.self)
+
+        var patches = HistoryPatches()
+        for commit in question.forward { patches.forward[commit.id] = "" }
+        for commit in question.reverse { patches.reverse[commit.id] = "" }
+        for branch in question.branches { patches.branches[branch] = "" }
+        for pair in question.exact { patches.exact[pair] = false }
+        for line in output.split(separator: "\n") {
+            let words = line.split(separator: " ").map(String.init)
+            switch words.first {
+            case "forward" where words.count == 3: patches.forward[words[2]] = words[1]
+            case "reverse" where words.count == 3: patches.reverse[words[2]] = words[1]
+            case "branch" where words.count == 4: patches.branches[.init(from: words[1], tip: words[2])] = words[3]
+            case "exact" where words.count == 4:
+                patches.exact[.init(branch: .init(from: words[1], tip: words[2]), commit: words[3])] = true
+            default: break
+            }
+        }
+        return patches
+    }
+
+    /// `diff-tree --stdin` compares the first commit of each line with the second, or the first commit of all with nothing.
+    /// The exact comparison leaves out what a change elsewhere in the file moves: the blobs' names and the line numbers.
+    private static let historyPatchScript = #"""
+        export GIT_NO_LAZY_FETCH=1
+        # -R swaps the prefixes of the paths too, which are part of the id.
+        patches() { git diff-tree --stdin --root -p -U3 --no-renames --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ "$@"; }
+        ids() { patches "$@" | git patch-id --stable; }
+        text() { printf '%s\n' "$1" | patches --binary --full-index | sed -e 1d -e '/^index /d' -e 's/^@@ .*/@@/' | git hash-object --stdin; }
+
+        [ -z "$forward" ] || printf '%s\n' "$forward" | sed 's/ $//' | ids | sed 's/^/forward /'
+        [ -z "$reverse" ] || printf '%s\n' "$reverse" | sed 's/ $//' | ids -R --src-prefix=b/ --dst-prefix=a/ | sed 's/^/reverse /'
+        [ -z "$branches" ] || printf '%s\n' "$branches" | while read -r from tip; do
+            start=$(git merge-base "$from" "$tip") || continue
+            id=$(printf '%s\n' "$tip $start" | ids)
+            [ -z "$id" ] || printf 'branch %s %s %s\n' "$from" "$tip" "${id%% *}"
+        done
+        [ -z "$pairs" ] || printf '%s\n' "$pairs" | while read -r from tip commit; do
+            start=$(git merge-base "$from" "$tip") || continue
+            parent=$(git rev-parse --verify --quiet "$commit^1")
+            if [ "$(text "$tip $start")" = "$(text "$commit${parent:+ $parent}")" ]; then
+                printf 'exact %s %s %s\n' "$from" "$tip" "$commit"
+            fi
+        done
+        exit 0
+        """#
 }
