@@ -10,6 +10,9 @@ final class TUIQuestionWatchTests: XCTestCase {
     private var screens: [String: String] = [:]
     private var reads: [String] = []
     private var cost: TimeInterval = 0
+    /// Panes that the server refuses, and panes that it never answers for.
+    private var refused: Set<String> = []
+    private var hanging: Set<String> = []
     private lazy var watch = TUIQuestionWatch(now: { [unowned self] in clock })
 
     private let prompt = "● Done.\n\n────────────────────────\n❯\n────────────────────────\n  ? for shortcuts\n"
@@ -32,10 +35,21 @@ final class TUIQuestionWatchTests: XCTestCase {
         return try JSONDecoder().decode(HerdrSnapshot.self, from: JSONSerialization.data(withJSONObject: object))
     }
 
-    private func resolve(_ snapshot: HerdrSnapshot, path: String = "/a.sock") -> HerdrSnapshot {
-        watch.resolve(snapshot, path: path) { pane in
+    /// As the event stream does: looks at what is due, then applies what is known.
+    private func resolve(_ snapshot: HerdrSnapshot) -> HerdrSnapshot {
+        _ = look(snapshot)
+        return watch.apply(to: snapshot)
+    }
+
+    private func look(_ snapshot: HerdrSnapshot) -> Bool {
+        watch.look(at: snapshot, until: clock.addingTimeInterval(TUIQuestionWatch.budget)) { pane, timeout in
             reads.append(pane)
+            if hanging.contains(pane) {
+                clock.addTimeInterval(timeout)
+                throw Unreadable()
+            }
             clock.addTimeInterval(cost)
+            if refused.contains(pane) { return nil }
             guard let text = screens[pane] else { throw Unreadable() }
             return text
         }
@@ -157,15 +171,76 @@ final class TUIQuestionWatchTests: XCTestCase {
         XCTAssertEqual(resolve(all).agents.filter { $0.agentStatus == "blocked" }.count, 5)
     }
 
-    func testAnotherServerOrALostConnectionStartsAgain() throws {
+    func testALostConnectionStartsAgain() throws {
         screens = ["w1:p1": prompt]
         let done = try snapshot([("w1:p1", "done", 3)])
         _ = resolve(done)
-        _ = resolve(done, path: "/b.sock")
-        XCTAssertEqual(reads.count, 2, "the same pane ID in another session")
         watch.reset()
         XCTAssertNil(watch.nextLook)
-        _ = resolve(done, path: "/b.sock")
-        XCTAssertEqual(reads.count, 3)
+        _ = resolve(done)
+        XCTAssertEqual(reads.count, 2)
+    }
+
+    /// A snapshot read after a command says what the stream knows: it reads no screen, and it neither finds nor ends a
+    /// question, which the stream alone publishes.
+    func testApplyingReadsNothingAndEndsNothing() throws {
+        screens = ["w1:p1": form("Red or blue?")]
+        let done = try snapshot([("w1:p1", "done", 3)])
+        XCTAssertEqual(status(watch.apply(to: done)), "done")
+        XCTAssertEqual(reads, [])
+        XCTAssertTrue(look(done), "found")
+        XCTAssertEqual(status(watch.apply(to: done)), "blocked")
+        XCTAssertEqual(status(watch.apply(to: try snapshot([("w1:p1", "working", 4)]))), "working")
+        XCTAssertEqual(status(watch.apply(to: try snapshot([("w1:p1", "done", 5)]))), "done", "another stop")
+        screens = ["w1:p1": prompt]
+        clock.addTimeInterval(60)
+        for _ in 0..<3 { XCTAssertEqual(status(watch.apply(to: done)), "blocked") }
+        XCTAssertEqual(reads.count, 1)
+        XCTAssertFalse(look(done), "one look without it")
+        clock.addTimeInterval(TUIQuestionWatch.closeInterval)
+        XCTAssertTrue(look(done), "closed: to publish")
+        XCTAssertEqual(status(watch.apply(to: done)), "done")
+        XCTAssertFalse(look(done))
+    }
+
+    /// A pane the server refuses says nothing of the others.
+    func testARefusedPaneIsSkippedAlone() throws {
+        screens = ["w1:p2": form("Red or blue?")]
+        refused = ["w1:p1"]
+        let both = try snapshot([("w1:p1", "done", 3), ("w1:p2", "done", 4)])
+        XCTAssertEqual(resolve(both).agents.map(\.agentStatus), ["done", "blocked"])
+        XCTAssertEqual(reads, ["w1:p1", "w1:p2"])
+        clock.addTimeInterval(TUIQuestionWatch.openInterval)
+        _ = resolve(both)
+        XCTAssertEqual(reads, ["w1:p1", "w1:p2", "w1:p2"], "the refused one waits")
+    }
+
+    /// A pane that never answers holds a snapshot no longer than the budget, and the next round starts with the others.
+    func testAPaneThatNeverAnswersDoesNotKeepTheOthersFromBeingRead() throws {
+        hanging = ["w1:p1"]
+        screens = ["w1:p2": form("Red or blue?")]
+        let both = try snapshot([("w1:p1", "done", 3), ("w1:p2", "done", 4)])
+        let start = clock
+        XCTAssertEqual(resolve(both).agents.map(\.agentStatus), ["done", "done"])
+        XCTAssertEqual(clock.timeIntervalSince(start), TUIQuestionWatch.budget, accuracy: 0.001)
+        XCTAssertEqual(reads, ["w1:p1"])
+        clock.addTimeInterval(TUIQuestionWatch.retryInterval + 1)
+        XCTAssertEqual(resolve(both).agents.map(\.agentStatus), ["done", "blocked"])
+        XCTAssertEqual(reads.prefix(2), ["w1:p1", "w1:p2"])
+    }
+
+    /// The last read of a round has only what is left of the budget: running out of it is no failure of that pane.
+    func testAReadCutShortGoesFirstInTheNextRound() throws {
+        cost = 1.2
+        screens = ["w1:p1": prompt]
+        hanging = ["w1:p2"]
+        let both = try snapshot([("w1:p1", "done", 3), ("w1:p2", "done", 4)])
+        let start = clock
+        _ = resolve(both)
+        XCTAssertEqual(clock.timeIntervalSince(start), TUIQuestionWatch.budget, accuracy: 0.001)
+        hanging = []
+        screens["w1:p2"] = form("Red or blue?")
+        XCTAssertEqual(status(resolve(both), "w1:p2"), "blocked")
+        XCTAssertEqual(reads, ["w1:p1", "w1:p2", "w1:p2"])
     }
 }

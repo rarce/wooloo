@@ -10,17 +10,19 @@ import Foundation
 /// Nothing is read of an agent that works or that Herdr calls blocked, so a Herdr that notices the question by itself leaves
 /// nothing to do here. Herdr's configuration and detection rules are not touched.
 ///
-/// One per connection. The event stream and the snapshots read after a command share it, so they agree on what is asked.
+/// One per connection. Only its event stream looks (`look`): it has the timer, and it publishes what it finds. A snapshot read
+/// after a command, in any window, just applies what is known (`apply`), without reading a screen.
 final class TUIQuestionWatch: @unchecked Sendable {
-    /// The text at the end of a pane's screen.
-    typealias Reader = (_ paneID: String) throws -> String
+    /// The text at the end of a pane's screen, asked for at most this long. Nil when the server refuses that pane; it throws
+    /// when the server does not answer.
+    typealias Reader = (_ paneID: String, _ timeout: TimeInterval) throws -> String?
 
     static let openInterval: TimeInterval = 1
     /// How soon a form that is no longer seen is looked for again before it counts as closed: between an answer and the
     /// `working` that follows, Herdr still says what it said before.
     static let closeInterval: TimeInterval = 0.5
     static let retryInterval: TimeInterval = 5
-    /// The most time the reads of one snapshot may take; the panes left are read right after it.
+    /// The most time that the reads for one snapshot may hold it; the panes left are read right after it.
     static let budget: TimeInterval = 1.5
 
     private struct Look {
@@ -33,7 +35,6 @@ final class TUIQuestionWatch: @unchecked Sendable {
     private let lock = NSLock()
     private let now: () -> Date
     private var looks: [String: Look] = [:]
-    private var path = ""
 
     init(now: @escaping () -> Date = { Date() }) { self.now = now }
 
@@ -43,37 +44,66 @@ final class TUIQuestionWatch: @unchecked Sendable {
     /// Forgets what was read, when the connection is lost: a server that starts again counts from the beginning.
     func reset() { lock.withLock { looks = [:] } }
 
-    /// `snapshot`, with the agents whose question Herdr missed shown as blocked. Blocks while it reads screens.
-    /// `path` is the server's socket: another one is another session, whose panes can have the same IDs.
-    func resolve(_ snapshot: HerdrSnapshot, path: String, read: Reader) -> HerdrSnapshot {
-        lock.withLock {
-            if self.path != path { looks = [:]; self.path = path }
-            let start = now()
-            var kept: [String: Look] = [:]
-            var stopped = false
-            for agent in snapshot.agents where Self.mayHideAQuestion(agent) {
-                let last = looks[agent.paneID].flatMap { $0.seq == agent.stateChangeSeq ? $0 : nil }
-                if let last, last.next.map({ $0 > now() }) ?? true { kept[agent.paneID] = last; continue }
-                if stopped || now().timeIntervalSince(start) > Self.budget {
-                    var look = last ?? Look(seq: agent.stateChangeSeq)
-                    look.next = now().addingTimeInterval(stopped ? Self.retryInterval : 0)
-                    kept[agent.paneID] = look
-                    continue
-                }
-                do {
-                    let question = ClaudeQuestionScreen.question(on: try read(agent.paneID))
-                    kept[agent.paneID] = look(agent.stateChangeSeq, after: last, sees: question)
-                } catch {
-                    // What a screen that cannot be read says is unknown: an open question stays, and the server is left alone.
-                    stopped = true
-                    var look = last ?? Look(seq: agent.stateChangeSeq)
-                    look.next = now().addingTimeInterval(Self.retryInterval)
-                    kept[agent.paneID] = look
-                }
-            }
-            looks = kept
-            return snapshot.asking(kept.compactMapValues(\.question))
+    /// `snapshot`, with the agents whose question is known shown as blocked. Reads nothing and does not wait for a read.
+    func apply(to snapshot: HerdrSnapshot) -> HerdrSnapshot { snapshot.asking(known(in: snapshot)) }
+
+    private func known(in snapshot: HerdrSnapshot) -> [String: AgentQuestion] {
+        let looks = lock.withLock { self.looks }
+        return Dictionary(snapshot.agents.compactMap { agent in
+            guard Self.mayHideAQuestion(agent), let look = looks[agent.paneID], look.seq == agent.stateChangeSeq,
+                  let question = look.question else { return nil }
+            return (agent.paneID, question)
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Reads the screens that are due among the agents of `snapshot`, until `deadline`. Whether that changed what is known of
+    /// them: a snapshot read by then may have been completed with what was known before, so the caller then publishes a newer
+    /// one. Blocks while it reads. Only one thread at a time may call it.
+    func look(at snapshot: HerdrSnapshot, until deadline: Date, read: Reader) -> Bool {
+        let before = known(in: snapshot)
+        let last = lock.withLock { looks }
+        var kept: [String: Look] = [:]
+        var due: [(agent: HerdrAgent, last: Look?)] = []
+        for agent in snapshot.agents where Self.mayHideAQuestion(agent) {
+            let look = last[agent.paneID].flatMap { $0.seq == agent.stateChangeSeq ? $0 : nil }
+            if let look, look.next.map({ $0 > now() }) ?? true { kept[agent.paneID] = look } else { due.append((agent, look)) }
         }
+        // The one that has waited longest first, so a slow pane cannot keep the others from their turn.
+        due = due.enumerated().sorted {
+            let (left, right) = ($0.element.last?.next ?? .distantPast, $1.element.last?.next ?? .distantPast)
+            return left == right ? $0.offset < $1.offset : left < right
+        }.map(\.element)
+        var stopped = false
+        for (agent, last) in due {
+            // What a screen that was not read says is unknown: an open question stays.
+            var unread = last ?? Look(seq: agent.stateChangeSeq)
+            let left = deadline.timeIntervalSince(now())
+            guard !stopped, left > 0 else {
+                unread.next = now().addingTimeInterval(stopped ? Self.retryInterval : 0)
+                kept[agent.paneID] = unread
+                continue
+            }
+            do {
+                if let text = try read(agent.paneID, left) {
+                    kept[agent.paneID] = look(agent.stateChangeSeq, after: last, sees: ClaudeQuestionScreen.question(on: text))
+                } else {
+                    unread.next = now().addingTimeInterval(Self.retryInterval)
+                    kept[agent.paneID] = unread
+                }
+            } catch {
+                if left < Self.budget / 2, now() >= deadline {
+                    // It had little time: it goes first in the next round, with all of it.
+                    unread.next = now()
+                } else {
+                    // The server is left alone for a while, and then this pane comes after the others.
+                    stopped = true
+                    unread.next = now().addingTimeInterval(Self.retryInterval + 0.01)
+                }
+                kept[agent.paneID] = unread
+            }
+        }
+        lock.withLock { looks = kept }
+        return known(in: snapshot) != before
     }
 
     private func look(_ seq: UInt64, after last: Look?, sees question: AgentQuestion?) -> Look {

@@ -18,6 +18,9 @@ final class HerdrStoreTests: XCTestCase {
                                       ["pane_id": "w1:p3", "workspace_id": "w1", "tab_id": "w1:t2"]]
         var focus = ("w1", "w1:t1", "w1:p1")
         var layouts: [[String: Any]] = []
+        var agents: [[String: Any]] = []
+        /// What `pane.read` answers for the end of each pane's screen.
+        var screens: [String: String] = [:]
         var reload: [String: Any] = ["status": "applied"]
         var zoomedTabs: Set<String> = []
         /// When set, `pane.send_input` waits for it before answering, keeping the request in flight.
@@ -38,7 +41,7 @@ final class HerdrStoreTests: XCTestCase {
 
         func snapshot() -> [String: Any] {
             ["result": ["snapshot": [
-                "workspaces": workspaces, "tabs": tabs, "panes": panes, "agents": [], "layouts": layouts,
+                "workspaces": workspaces, "tabs": tabs, "panes": panes, "agents": agents, "layouts": layouts,
                 "focused_workspace_id": focus.0, "focused_tab_id": focus.1, "focused_pane_id": focus.2
             ] as [String: Any]]]
         }
@@ -79,6 +82,8 @@ final class HerdrStoreTests: XCTestCase {
             }
             switch method {
             case "session.snapshot": return state.snapshot()
+            case "pane.read" where params["source"] as? String == "detection":
+                return ["result": ["read": ["text": state.screens[params["pane_id"] as? String ?? ""] ?? ""]]]
             case "pane.read": return ["result": ["read": ["text": "text of \(params["pane_id"] ?? "")"]]]
             case "workspace.create":
                 state.workspaces.append(["workspace_id": "w2", "label": "new", "active_tab_id": "w2:t1"])
@@ -1929,6 +1934,85 @@ final class HerdrStoreTests: XCTestCase {
 
     private func makeDestinations(notifier: HerdrNotifier? = nil, pool: HerdrMetadataPool? = nil) -> HerdrDestinations {
         HerdrDestinations(store: HerdrStore(sessionDefaults: sessionDefaults), notifier: notifier, pool: pool)
+    }
+
+    // MARK: The questions Herdr misses, in a window as the app runs it (#497)
+
+    private static let restingScreen = "● Done.\n────────────────────────\n❯\n────────────────────────\n  ? for shortcuts\n"
+    private static let askingScreen = "────────────────────────\n  Ask · Pick\n\n  Red or blue?\n  ❯ 1. [ ] Red\n\n  space to toggle · esc to cancel\n"
+
+    /// A window whose snapshots come from the pool's event stream, with a Claude at rest in `w1:p1`.
+    private func windowWithClaude(showing screen: String) -> (HerdrDestinations, HerdrNotifier) {
+        state.update {
+            $0.agents = [["pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "claude", "agent_status": "done",
+                          "state_change_seq": 3]]
+            $0.screens = ["w1:p1": screen]
+        }
+        let notifier = HerdrNotifier()
+        let window = HerdrDestinations(store: store, notifier: notifier, pool: HerdrMetadataPool(notifier: notifier))
+        window.start()
+        return (window, notifier)
+    }
+
+    private var claudeStatus: String? { store.snapshot?.agents.first?.agentStatus }
+
+    /// Sends a command of the window and waits for the snapshot it reads, which a silent change of the label gives away.
+    private func command(_ label: String) async {
+        state.update { $0.workspaces[0]["label"] = label }
+        store.zoomPane()
+        await waitUntil("snapshot of the command \(label)") { store.snapshot?.workspaces.first?.label == label }
+    }
+
+    private var screenReads: Int {
+        server.requests.filter { $0.method == "pane.read" && $0.params["source"] as? String == "detection" }.count
+    }
+
+    /// Open, command, Esc, command. Herdr reports nothing for Esc.
+    func testACommandAfterEscDoesNotBringTheQuestionBack() async throws {
+        let (window, notifier) = windowWithClaude(showing: Self.askingScreen)
+        defer { window.stop(); notifier.reset() }
+        await waitUntil("asking") { claudeStatus == "blocked" }
+        XCTAssertNotNil(store.metadataSource)
+        await command("one")
+        XCTAssertEqual(claudeStatus, "blocked")
+        state.update { $0.screens["w1:p1"] = Self.restingScreen }
+        await waitUntil("closed") { claudeStatus == "done" }
+        let reads = screenReads
+        for label in ["two", "three", "four"] {
+            await command(label)
+            XCTAssertEqual(claudeStatus, "done", label)
+        }
+        XCTAssertEqual(screenReads, reads, "a command reads no screen")
+    }
+
+    /// Command, open, command, within a second: the form comes after Herdr said `done`, so the second look finds it.
+    func testACommandRightAfterAFormOpensKeepsTheQuestion() async throws {
+        let (window, notifier) = windowWithClaude(showing: Self.restingScreen)
+        defer { window.stop(); notifier.reset() }
+        await waitUntil("connected") { claudeStatus == "done" }
+        try await Task.sleep(nanoseconds: 400_000_000)
+        await command("one")
+        state.update { $0.screens["w1:p1"] = Self.askingScreen }
+        await waitUntil("asking") { claudeStatus == "blocked" }
+        await command("two")
+        XCTAssertEqual(claudeStatus, "blocked")
+    }
+
+    /// A stream that ends late clears its own state, not that of the one that replaced it.
+    func testAnEndedStreamDoesNotClearTheQuestionsOfTheNext() async throws {
+        state.update {
+            $0.agents = [["pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "claude", "agent_status": "done",
+                          "state_change_seq": 3]]
+            $0.screens = ["w1:p1": Self.askingScreen]
+        }
+        await connect()
+        let ended = store.tuiQuestions
+        store.stop()
+        await connect()
+        await waitUntil("asking") { claudeStatus == "blocked" }
+        ended.reset()
+        await command("one")
+        XCTAssertEqual(claudeStatus, "blocked")
     }
 
     func testRemovingDestinationReleasesOnlyThisWindowsSharedLease() async throws {

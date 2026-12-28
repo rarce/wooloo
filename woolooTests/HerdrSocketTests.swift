@@ -63,6 +63,16 @@ final class HerdrSocketTests: XCTestCase {
         }
     }
 
+    /// A screen read holds up a snapshot, so it has its own, shorter time; a refusal is about that pane alone.
+    func testAScreenReadIsRefusedOrRunsOutOfItsOwnTime() throws {
+        server.setResponder { _, _ in ["error": ["code": "pane_not_found", "message": "pane not found"]] }
+        XCTAssertNil(try HerdrSocket.screenEnd(path: server.path, paneID: "w1:p1", timeout: 1))
+        server.setResponder { _, _ in Thread.sleep(forTimeInterval: 2); return nil }
+        let start = Date()
+        XCTAssertThrowsError(try HerdrSocket.screenEnd(path: server.path, paneID: "w1:p1", timeout: 0.2))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.5)
+    }
+
     func testMissingFieldsAndClosedConnectionsAreErrors() {
         server.setResponder { method, _ in method == "workspace.create" ? ["result": ["workspace": [:]]] : nil }
         XCTAssertThrowsError(try HerdrSocket.createWorkspace(path: server.path, sourceWorkspaceID: nil)) {
@@ -202,12 +212,48 @@ final class HerdrEventStreamTests: XCTestCase {
             finished.fulfill()
         }
         waitUntil { seen.withLock { states } == ["blocked"] }
-        // A snapshot read after a command shares what the stream knows.
+        // A snapshot read after a command applies what the stream knows.
         XCTAssertEqual(try TUISessionBackend(socketPath: asking.path, questions: watch).snapshot().agents.first?.agentStatus, "blocked")
         update(label: "\(rule)\n❯\n\(rule)\n  ? for shortcuts\n")
         waitUntil { seen.withLock { states } == ["blocked", "done"] }
         stream.cancel()
         wait(for: [finished], timeout: 3)
+    }
+
+    /// A command can read its snapshot while the stream looks, and complete it with what was known before: what the look finds
+    /// comes with a later order, or the window would drop it.
+    func testWhatALookFindsComesWithAnOrderLaterThanTheLook() throws {
+        let rule = String(repeating: "─", count: 40)
+        let orders = NSLock()
+        var duringTheLook: UInt64 = 0
+        let asking = try FakeHerdrServer { method, _ in
+            guard method == "pane.read" else {
+                return ["result": ["snapshot": [
+                    "workspaces": [["workspace_id": "w1", "label": "a"]], "tabs": [["tab_id": "w1:t1", "workspace_id": "w1", "label": "1"]],
+                    "panes": [["pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent_status": "done"]],
+                    "agents": [["pane_id": "w1:p1", "workspace_id": "w1", "tab_id": "w1:t1", "agent": "claude", "agent_status": "done",
+                                "state_change_seq": 3] as [String: Any]],
+                    "layouts": [] as [Any]
+                ] as [String: Any]]]
+            }
+            orders.withLock { duringTheLook = HerdrSnapshotOrder.next() }
+            return ["result": ["read": ["text": "\(rule)\n  Ask · Color\n\n  Red?\n  ❯ 1. [ ] Red\n\n  space to toggle · esc to cancel\n"]]]
+        }
+        defer { asking.stop() }
+        let stream = HerdrEventStream()
+        let finished = expectation(description: "stream returned")
+        var first: (status: String?, order: UInt64, look: UInt64)?
+        Thread.detachNewThread { [path = asking.path] in
+            try? stream.run(path: path) { snapshot, order in
+                orders.withLock { if first == nil { first = (snapshot.agents.first?.agentStatus, order, duringTheLook) } }
+                stream.cancel()
+            }
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 5)
+        let delivered = try XCTUnwrap(orders.withLock { first })
+        XCTAssertEqual(delivered.status, "blocked")
+        XCTAssertGreaterThan(delivered.order, delivered.look)
     }
 
     func testCancelEndsTheStream() {

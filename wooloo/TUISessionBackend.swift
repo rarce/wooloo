@@ -7,7 +7,7 @@ struct TUISessionBackend: SessionBackend {
     let socketPath: String
     /// The binary client endpoint for live terminal surfaces, `herdr-client.sock`.
     var surfacePath = ""
-    /// The questions Herdr does not notice, which the snapshots here and the watcher's share.
+    /// The questions Herdr does not notice: the watcher finds them, and the snapshots read here apply them.
     var questions = TUIQuestionWatch()
 
     var kind: BackendKind { .tui }
@@ -112,7 +112,7 @@ struct TUISessionBackend: SessionBackend {
         }
     }
 
-    func snapshot() throws -> HerdrSnapshot { questions.resolve(try HerdrSocket.snapshot(path: socketPath), path: socketPath) }
+    func snapshot() throws -> HerdrSnapshot { questions.apply(to: try HerdrSocket.snapshot(path: socketPath)) }
 
     func makeWatcher() -> any SessionWatcher { TUISessionWatcher(socketPath: socketPath, questions: questions) }
 
@@ -150,13 +150,6 @@ struct TUISessionBackend: SessionBackend {
             let details = (response["diagnostics"] as? [String] ?? []).joined(separator: "\n")
             throw HerdrConfigError.validation("Herdr reload: \(status). \(details)")
         }
-    }
-}
-
-extension TUIQuestionWatch {
-    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork.run")
-    func resolve(_ snapshot: HerdrSnapshot, path: String) -> HerdrSnapshot {
-        resolve(snapshot, path: path) { try HerdrSocket.screenEnd(path: path, paneID: $0) }
     }
 }
 
