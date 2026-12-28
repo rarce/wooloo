@@ -18,6 +18,7 @@ Measure every change with `scripts/terminal-bench.sh` and `scripts/terminal-e2e.
 ## Explorer
 
 - [ ] Stream transfers between this Mac and SSH machines above 256 MB. Pasting between machines, Download and Upload hold each item's tar archive in memory and refuse one over `WorkspaceFiles.maximumImportBytes` (256 MB). Streaming `tar` between the two processes through a pipe, with progress and cancellation, would lift the cap; an SSH-to-SSH paste would then pipe one `ssh` into the other instead of staging a temporary folder on this Mac.
+- [ ] When a stable Herdr honours the state Claude Code reports (its PR 6349, only in the preview of 2026-12-05), raise the bundled version and remove `TUIQuestionWatch` and `ClaudeQuestionScreen` (#497). A person's own older Herdr would miss questions again, so decide then which versions still need them.
 
 ## herdr-core terminals
 

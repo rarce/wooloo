@@ -1,0 +1,49 @@
+## Context
+
+Measured on Linux on 2026-12-28 with herdr 0.9.5 and claude 2.1.358, in a session of its own:
+
+- The form is on the screen before Herdr says `idle` or `done` (about 50 to 250 ms before, in four of four).
+- Esc closes a form and Herdr reports nothing: same state, same `state_change_seq`.
+- After an answer there is a moment (60 ms seen) with the form gone and Herdr still at `done`, before `working`.
+- `/theme` ends with the very keys of a question ("enter to select · esc to cancel").
+- What Claude reports by OSC 7501 does not change while the person moves through a form of several questions. Two questions
+  sent in one message go from `blocked` to `blocked` with another `msg`.
+
+## Decisions
+
+- **D1. wooloo recognises the form.** Options weighed:
+  - *Raise the bundled Herdr*: the proper way, once a stable release has PR 6349. None has. It would also not reach a Herdr
+    the person installed.
+  - *An override of Claude's detection manifest* (`~/.config/herdr/agent-detection/claude.toml`): it works, but the folder is
+    shared by every session and client of the person's Herdr, it hides the later updates of the manifest, and it needs a
+    setting, a way back and a rule to step aside. It would also have to be installed on each SSH host. A rule on the keys
+    alone takes `/theme` for a question.
+  - *Only for the server wooloo manages*: Herdr has one configuration folder for all sessions, so there is no such place
+    without moving the server's whole configuration (`XDG_CONFIG_HOME`), which its terminals inherit. And most of the cases
+    seen are in the person's own Herdr.
+  - *`pane.report_agent`*: accepted, but the screen's state wins.
+  - *`pane.output_matched` subscriptions*: Herdr would read every pane continuously, matches one line at a time, and does not
+    say when the match ends.
+- **D2. When a screen is read** (`TUIQuestionWatch`). Only of a Claude agent that Herdr calls `idle` or `done`: once per
+  `state_change_seq`, once more a second later, and each second while its form is open. A form counts as closed after two
+  looks without it, half a second apart, so the moment after an answer is not taken for a finished turn. `working` or
+  `blocked` from Herdr ends it at once. The read is `pane.read` with source `detection`, the text Herdr's rules see, which
+  does not depend on the scroll. The reads happen before the snapshot is delivered, so there is no "Done" alert first.
+- **D3. Limits on the reads.** A snapshot waits 1.5 s at most between reads; the panes left are read right after it. A read
+  that fails stops the round for 5 s, and leaves an open question open.
+- **D4. The rule asks for the whole form** (`ClaudeQuestionScreen`): the keys last on the screen, a numbered option above
+  them, and the "Ask" header right under a rule. A quoted form has the prompt under it; a draft has the prompt's mark in it;
+  menus have no such header. When the wording changes, it stops matching and wooloo is back at what Herdr says.
+- **D5. It steps aside by itself.** An agent Herdr calls `blocked` is not read. With a Herdr that has PR 6349 nothing is left
+  to correct, and the code can go (`TODO.md`).
+- **D6. Which question it is** (`AgentQuestion`: kind and words). herdr-core gives both. On the TUI the words are read from the
+  form, whatever its width; a form of several questions gives none, since it shows another as the person moves. When Herdr
+  itself reports the question, nothing is known. Two questions differ only when both say something and it is not the same.
+- **D7. The seen question** is remembered with its words, so one asked in the same turn during a lost connection is marked.
+
+## Risks
+
+- A window of up to about 1.5 s in which a closed form still shows "needs you".
+- On a slow SSH line the first snapshot can come up to 1.5 s later when many Claude agents are at rest.
+- Herdr's own TUI, its sounds and other clients still miss the question: only Herdr can correct that.
+- Another agent's forms, and Claude's other dialogs, are still Herdr's to notice.
