@@ -154,6 +154,7 @@
 		C44054000000000000000014 /* CrewRevokeWordsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C44054000000000000000013 /* CrewRevokeWordsTests.swift */; };
 		C44054000000000000000024 /* CrewRosterStarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C44054000000000000000023 /* CrewRosterStarTests.swift */; };
 		C44054000000000000000028 /* CrewPlacementFormTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C44054000000000000000027 /* CrewPlacementFormTests.swift */; };
+		C4405400000000000000006B /* CrewPlacementModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4405400000000000000006A /* CrewPlacementModelTests.swift */; };
 		C44054000000000000000016 /* CrewRevokeModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C44054000000000000000015 /* CrewRevokeModelTests.swift */; };
 		C47000000000000000000002 /* CrewRemoteHub.swift in Sources */ = {isa = PBXBuildFile; fileRef = C47000000000000000000001 /* CrewRemoteHub.swift */; };
 		C53000000000000000000002 /* CrewStarHealth.swift in Sources */ = {isa = PBXBuildFile; fileRef = C53000000000000000000001 /* CrewStarHealth.swift */; };
@@ -750,6 +751,7 @@
 		C44054000000000000000013 /* CrewRevokeWordsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRevokeWordsTests.swift; sourceTree = "<group>"; };
 		C44054000000000000000023 /* CrewRosterStarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRosterStarTests.swift; sourceTree = "<group>"; };
 		C44054000000000000000027 /* CrewPlacementFormTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewPlacementFormTests.swift; sourceTree = "<group>"; };
+		C4405400000000000000006A /* CrewPlacementModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewPlacementModelTests.swift; sourceTree = "<group>"; };
 		C44054000000000000000015 /* CrewRevokeModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRevokeModelTests.swift; sourceTree = "<group>"; };
 		C47000000000000000000001 /* CrewRemoteHub.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewRemoteHub.swift; sourceTree = "<group>"; };
 		C53000000000000000000001 /* CrewStarHealth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrewStarHealth.swift; sourceTree = "<group>"; };
@@ -1662,6 +1664,7 @@
 				C44054000000000000000013 /* CrewRevokeWordsTests.swift */,
 				C44054000000000000000023 /* CrewRosterStarTests.swift */,
 				C44054000000000000000027 /* CrewPlacementFormTests.swift */,
+				C4405400000000000000006A /* CrewPlacementModelTests.swift */,
 				C44054000000000000000015 /* CrewRevokeModelTests.swift */,
 				C44000000000000000000009 /* CrewHostsTests.swift */,
 				C4400000000000000000000B /* CrewHostsPathTests.swift */,
@@ -2396,6 +2399,7 @@
 				C44054000000000000000014 /* CrewRevokeWordsTests.swift in Sources */,
 				C44054000000000000000024 /* CrewRosterStarTests.swift in Sources */,
 				C44054000000000000000028 /* CrewPlacementFormTests.swift in Sources */,
+				C4405400000000000000006B /* CrewPlacementModelTests.swift in Sources */,
 				C44054000000000000000016 /* CrewRevokeModelTests.swift in Sources */,
 				C4400000000000000000000A /* CrewHostsTests.swift in Sources */,
 				C4400000000000000000000C /* CrewHostsPathTests.swift in Sources */,
