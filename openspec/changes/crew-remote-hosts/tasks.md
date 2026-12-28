@@ -204,4 +204,5 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
   4.7; 14 is 6.1 and 6.2; 12 has no step, since the list works with nothing but `ssh` from this Mac.
 - [ ] 6.3 **Single-host regression:** run the whole Crew test suite and live check 13 on a crew with no placed
   role; the output strings of `wooloo-crew send`, labels, launch parameters and files on disk are unchanged. The suite runs in CI; live check 13 is section 1 of the list for a Mac.
-- [ ] 6.4 Update `docs/crew.md` and `docs/crew-claude-nativo.md`; archive this change.
+- [x] 6.4a Update `docs/crew.md` and `docs/crew-claude-nativo.md`.
+- [ ] 6.4b Archive this change, once the checks on a Mac (0.2, 6.2, 6.3) are done.

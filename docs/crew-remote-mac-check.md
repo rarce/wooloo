@@ -91,7 +91,7 @@ Check 12 needs no step: herdr-core reaches the other machine only with your `ssh
 
 `dev` has to be idle, with its input empty, before each step.
 
-- [ ] **5.1** (#504) In `dev`'s menu: **Restart Claude on build-box**. See: `dev` exits and comes back in the same terminal (`H ls` before and after) and the same conversation: ask it, through `lead`, for the first word it was asked for. No tick, and no new tab. The result names the version of Claude of the other machine: compare with `claude --version` there.
+- [ ] **5.1** (#504) In `dev`'s menu: **Restart Claude on build-box**. See: `dev` exits and comes back in the same terminal (`H ls` before and after) and the same conversation: ask it, through `lead`, for the first word it was asked for. No tick, and no new tab. If a suggestion of Claude, in grey, is in its input, that is no draft: it restarts all the same. The result names the version of Claude of the other machine: compare with `claude --version` there.
 - [ ] **5.2** Leave a draft in `dev` and restart it. See: "has a draft", and the draft is whole. Clear it. Give `dev` something long through `lead` and restart it while it works. See: the item is off, or it is left alone, with the reason.
 - [ ] **5.3** `cut_after_exit build-box/tN`, and restart `dev` in the app. See: Terminal says `build-box: off`; the app says that `dev` may be stopped and that Bring Up resumes it. `line build-box on`, wait for the state to come back, and **Start Crew…**. See: `dev` in the same conversation. (If `dev` was back before the line was cut, say so and go on.)
 - [ ] **5.4** **Restart Idle Roles**, if it is there. See: it counts and restarts roles of this Mac only.

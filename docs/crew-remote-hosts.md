@@ -1,8 +1,8 @@
 # Crew roles on other hosts
 
 Design for issue #440: a crew whose roles run on machines added to herdr-core (`hc machine add`), while
-wooloo keeps one crew, one board and one messaging path. This is the design phase only; no product code
-exists. The openspec change is `openspec/changes/crew-remote-hosts/` (proposal, design that points here, tasks,
+wooloo keeps one crew, one board and one messaging path. The code is written, and what needs a real Claude or a
+Mac is still to be checked (`docs/crew-remote-mac-check.md`); `docs/crew.md` says how it is used. The openspec change is `openspec/changes/crew-remote-hosts/` (proposal, design that points here, tasks,
 spec delta). Everything about single-host crews stays as `docs/crew.md` and `docs/crew-claude-nativo.md` say.
 
 The research below was done against herdr-core **v0.1.23** (`crates/herdr-core/src`, tag `v0.1.23`), the
