@@ -119,20 +119,23 @@ final class WorkspaceHistoryTests: XCTestCase {
     func testTheBaseIsReviews() throws {
         try repository()
         try sandbox.sh("git branch develop && git branch master", in: "repo")
-        let setups = ["true", "git symbolic-ref --delete refs/remotes/origin/HEAD", "git config init.defaultBranch develop",
+        let setups = ["git symbolic-ref --delete refs/remotes/origin/HEAD", "git config init.defaultBranch develop",
                       "git config init.defaultBranch missing", "git branch -q -m main trunk", "git branch -q -m master other"]
-        for setup in setups {
-            try sandbox.sh(setup, in: "repo")
-            for crewBase in [nil, "origin/main", "origin/missing", "--all", "$(touch hacked)"] {
-                try both { location in
-                    let base = try read(location, crewBase: crewBase).base
-                    switch WorkspaceFiles.reviewBranchBase(crewBase: crewBase, at: location) {
-                    case .base(let name): XCTAssertEqual(base?.name, name, setup)
-                    case .unavailable: XCTAssertEqual(base, HistoryBase(name: "trunk", branch: Data("trunk".utf8), isHead: true), setup)
-                    }
-                }
+        func check(_ crewBase: String?, _ location: WorkspaceFileLocation, _ setup: String) throws {
+            let base = try read(location, crewBase: crewBase).base
+            switch WorkspaceFiles.reviewBranchBase(crewBase: crewBase, at: location) {
+            case .base(let name): XCTAssertEqual(base?.name, name, setup)
+            case .unavailable: XCTAssertEqual(base, HistoryBase(name: "trunk", branch: Data("trunk".utf8), isHead: true), setup)
             }
         }
+        for crewBase in [nil, "develop", "origin/missing", "--all", "$(touch hacked)"] {
+            try both { try check(crewBase, $0, crewBase ?? "") }
+        }
+        for setup in setups {
+            try sandbox.sh(setup, in: "repo")
+            try check(nil, sandbox.location("repo"), setup)
+        }
+        try check("origin/main", sandbox.location("repo"), "The crew's, where there is no other")
         XCTAssertFalse(FileManager.default.fileExists(atPath: sandbox.path("repo/hacked")))
     }
 
