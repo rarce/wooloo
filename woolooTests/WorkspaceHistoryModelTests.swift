@@ -286,6 +286,33 @@ final class WorkspaceHistoryModelTests: XCTestCase {
         XCTAssertEqual(isFolded(model), false)
     }
 
+    private func toggle(_ model: WorkspaceHistoryModel) throws {
+        model.toggle(try XCTUnwrap(model.rows.first { $0.id == topic }))
+    }
+
+    /// Also when someone opened it and folded it again: the new commits must be seen.
+    func testABranchFoldedByHandOpensWhenItsMarkGoes() async throws {
+        for next in [squashed(tip: "t3"), squashed(squash: "x1")] {
+            let patches = Patches()
+            let model = await landedModel(patches)
+            try toggle(model)
+            try toggle(model)
+            await show(squashed(extra: 1), in: model)
+            XCTAssertEqual(isFolded(model), true, "It still has its mark")
+            await show(next, in: model)
+            XCTAssertEqual(model.landed, [:])
+            XCTAssertEqual(isFolded(model), false)
+        }
+    }
+
+    func testABranchThatNeverLandedStaysFoldedByHand() async throws {
+        let model = WorkspaceHistoryModel(read: { [reads] in await reads.read($0, $1) }, readPatches: { _, _ in nil })
+        await show(squashed(), in: model)
+        try toggle(model)
+        await show(squashed(tip: "t3"), in: model)
+        XCTAssertEqual(isFolded(model), true)
+    }
+
     /// Without the branch below it, its commits are more than those that landed.
     func testABranchThatShowsMoreCommitsIsLookedAtAgain() async throws {
         let patches = Patches()

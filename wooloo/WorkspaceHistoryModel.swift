@@ -164,7 +164,9 @@ final class WorkspaceHistoryModel: ObservableObject {
     // MARK: Landed branches
 
     /// A branch that landed folds by itself, but not under the selection. Its header still says who works there.
+    /// One that loses its mark opens, also when it was folded by hand meanwhile: what it shows now has not landed.
     private func mark(_ landed: [Data: HistoryLanding]) {
+        for id in self.landed.keys where landed[id] == nil && folds.groups[id] == true { folds.groups[id] = nil }
         for group in graph?.groups ?? [] where landed[group.id] != nil && !folds.isFolded(group, landed: self.landed) && holdsSelection(group) {
             folds.groups[group.id] = false
         }

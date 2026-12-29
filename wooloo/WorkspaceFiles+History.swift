@@ -170,19 +170,23 @@ extension WorkspaceFiles {
     /// script, it stops the commands that still run and removes their folder.
     private static let historyWatch = #"""
 
-        scratch= worker= late=
+        scratch= worker= timer= late=
         cleanup() {
             trap '' HUP INT PIPE TERM USR1
+            # Parents first: a shell whose Git ended before it would start the next one.
             running=$({ ps -A -o pid= -o ppid= 2>/dev/null || ps -o pid= -o ppid= 2>/dev/null; } | awk -v root=$$ '
                 { parent[$1] = $2 }
                 END {
                     for (id in parent) {
                         next_id = parent[id]
                         for (n = 0; n < 64 && next_id != root && (next_id in parent); n++) next_id = parent[next_id]
-                        if (next_id == root) print id
+                        if (next_id == root) { depth[id] = n; if (n > deepest) deepest = n }
                     }
+                    for (n = 0; n <= deepest; n++) for (id in depth) if (depth[id] == n) print id
                 }')
-            kill -9 $running $worker 2>/dev/null
+            # By name too, for a host without `ps`.
+            kill -9 $timer $worker $running 2>/dev/null
+            timer= worker=
             for try in 1 2 3; do
                 [ -n "$scratch" ] && [ -e "$scratch" ] || break
                 rm -rf "$scratch" 2>/dev/null
@@ -204,8 +208,10 @@ extension WorkspaceFiles {
         work &
         worker=$!
         { sleep "$seconds"; kill -USR1 $$; } >/dev/null 2>&1 &
+        timer=$!
         wait "$worker"
         code=$?
+        [ -n "$late" ] || worker=
         if [ -n "$late" ]; then
             cleanup
             printf '\nlate\nend\n'

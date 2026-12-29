@@ -8,7 +8,7 @@ History answers someone who supervises several agents: what each of them committ
 - **Each branch with work the base lacks** is a group above the commit it left. The branches are those checked out in a worktree and the local ones, 30 at most; a row leads to the Branches tab for the rest. Worktrees where nothing was done yet are the first to give way. Branches that exist only on a remote are not shown.
 - **The header** has the crew role (in Spaces of this Mac, where the crew's manifest is) or the agent in that worktree, its state, the branch, and the counts of the list of Spaces: "↑2" (its own commits that no remote has) and "↓12" (what landed on the base since). Or "Landed as #588", when it went into the base as one squashed commit; without a pull request in its title, the short hash: "Landed as 1a2b3c4". Whether the branch was ever published is in its tooltip and in what VoiceOver says. Of several agents in one worktree, it names the one that most needs the person.
 - **A filled dot** is pushed, a hollow one is not. The accent marks the Space's own branch.
-- **Runs of the base's commits** between two forks are folded in one row. A branch that landed is folded too, whether or not somebody works there or its commit was reverted: only commits that went into the base are hidden, and the header still has the agent and its state. With a new commit it no longer says that it landed, and opens. It never folds by itself under the selection, and what the person opens stays open.
+- **Runs of the base's commits** between two forks are folded in one row. A branch that landed is folded too, whether or not somebody works there or its commit was reverted: only commits that went into the base are hidden, and the header still has the agent and its state. With a new commit it no longer says that it landed, and opens, even if it was folded by hand meanwhile. It never folds by itself under the selection, and what the person opens stays open.
 
 **"Landed" says what happened, not what the base has now.** A later revert, whole or in part, keeps the mark; the tooltip and VoiceOver say so: "Landed on origin/main as #588 (it may have been reverted since)". A branch that landed again names the newest of its commits. "Merged" is left for what Git calls so, a tip that is in the base; such a branch is not in the graph, or it is a worktree with "No commits of its own".
 
@@ -53,5 +53,9 @@ That stays true, so a mark is not asked for again. It goes when the tip of the b
 - A branch that was squashed with changes made during the merge, or that got commits afterwards, has no mark. Nor has one whose last commit has a later date than the squash, as when it was amended since or the clock of its machine is ahead.
 - Whether the change is still in the base is not told. A rule for that lost the mark with any later work on the same lines: of the last 100 pull requests, only 21 would have kept it.
 - After wooloo starts, a branch that landed more than 200 commits ago has no mark.
+- "(#77)" at the end of a title is taken for a pull request. In a squash made by hand it may be an issue.
+- A stack that landed whole in one pull request has no mark, nor has a branch that landed, went on and landed again.
+- "↓" has no number after a `git pull` that merged the branch's own remote.
+- In a very slow repository the search may run for long. What fails three times in a row is given up until another Space is shown, whatever the cause.
 - "Landed" needs Git 2.40 on the Space's host, and History, like the rest of wooloo's worktrees, Git 2.36.
 - herdr-core panes that run on another host name no branch.

@@ -184,7 +184,7 @@ final class HistoryLandedTests: XCTestCase {
 
     /// The script for `commits` with a stand-in for Git that writes its process id to `pids` and sleeps when `slow` matches its
     /// arguments, in a temporary folder of its own.
-    private func start(_ commits: [String], slow: String, seconds: Int, output: Pipe = Pipe()) throws -> Process {
+    private func start(_ commits: [String], slow: String, seconds: Int, with functions: String = "", output: Pipe = Pipe()) throws -> Process {
         try sandbox.write(["tmp/keep": "", "slow-git": """
             #!/bin/sh
             input=
@@ -198,7 +198,7 @@ final class HistoryLandedTests: XCTestCase {
         question.commits = commits.map { .init(id: $0, parent: "") }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "git() { '\(sandbox.path("slow-git"))' \"$@\"; }\n" + WorkspaceFiles.historyPatchScript(question, seconds: seconds)]
+        process.arguments = ["-c", "git() { '\(sandbox.path("slow-git"))' \"$@\"; }\n" + functions + "\n" + WorkspaceFiles.historyPatchScript(question, seconds: seconds)]
         process.currentDirectoryURL = URL(fileURLWithPath: sandbox.path("repo"))
         process.environment = ProcessInfo.processInfo.environment.merging(["TMPDIR": sandbox.path("tmp")]) { $1 }
         process.standardOutput = output
@@ -262,6 +262,33 @@ final class HistoryLandedTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0)
         XCTAssertEqual(text.split(separator: "\n"), ["late", "end"])
         try assertStopped("late")
+    }
+
+    /// A shell whose Git was killed before it would start the next one.
+    func testItStopsParentsBeforeTheirChildren() throws {
+        let ids = (0..<12).map { 99_999_900 + ($0 * 7) % 12 }
+        let rows = zip(ids, ["$$"] + ids.map(String.init)).map { "\"\($0) \($1)\"" }.sorted()
+        let process = try start([], slow: "nothing", seconds: 10, with: """
+            ps() { printf '%s\\n' \(rows.joined(separator: " ")); }
+            kill() { [ "$1" != -9 ] || echo "$*" >> '\(sandbox.path("killed"))'; command kill "$@"; }
+            """)
+        process.waitUntilExit()
+        let killed = try sandbox.read("killed", in: ".").split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
+        XCTAssertEqual(killed.filter(ids.contains), ids)
+    }
+
+    /// Its timer would signal a process id that may be another's by then.
+    func testNoTimerIsLeftWithoutPs() throws {
+        let process = try start([], slow: "nothing", seconds: 20, with: "ps() { return 1; }")
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        var isLeft = true
+        for _ in 0..<50 where isLeft {
+            isLeft = try sandbox.sh("ps -A -ww -o args=", in: ".").contains(sandbox.path("slow-git"))
+            if isLeft { usleep(20_000) }
+        }
+        XCTAssertFalse(isLeft)
+        XCTAssertEqual(try folders(), [])
     }
 
     /// Only a script that was killed itself leaves its folder.
