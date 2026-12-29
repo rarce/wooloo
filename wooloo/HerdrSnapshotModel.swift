@@ -4,9 +4,9 @@ import Foundation
 // They stay Foundation-only so the backend-neutral model and its tests build anywhere.
 
 struct HerdrSnapshot: Decodable, Equatable {
-    let workspaces: [HerdrWorkspace]
-    let tabs: [HerdrTab]
-    let panes: [HerdrPane]
+    var workspaces: [HerdrWorkspace]
+    var tabs: [HerdrTab]
+    var panes: [HerdrPane]
     var agents: [HerdrAgent]
     let layouts: [HerdrLayout]
     let focusedWorkspaceID: String?
@@ -82,7 +82,7 @@ extension HerdrSnapshot {
 struct HerdrWorkspace: Decodable, Equatable, Identifiable {
     let workspaceID: String
     let label: String
-    let agentStatus: String?
+    var agentStatus: String?
     let activeTabID: String?
     let worktree: HerdrWorktree?
     /// herdr-core only, never decoded: the label is not a stored name.
@@ -110,7 +110,7 @@ struct HerdrTab: Decodable, Equatable, Identifiable {
     let tabID: String
     let workspaceID: String
     let label: String
-    let agentStatus: String?
+    var agentStatus: String?
     /// herdr-core only, never decoded: the label is not a stored name.
     var automaticName = false
     /// herdr-core only, never decoded: why this tab cannot go to Unfiled, when a role in it keeps
@@ -132,7 +132,7 @@ struct HerdrPane: Decodable, Equatable, Identifiable {
     let workspaceID: String
     let tabID: String
     let cwd: String?
-    let agentStatus: String?
+    var agentStatus: String?
 
     var id: String { paneID }
 
@@ -162,6 +162,9 @@ struct HerdrAgent: Decodable, Equatable, Identifiable, Sendable {
     var pinned = false
     /// The pid of the program in front in the agent's terminal (herdr-core only).
     var processID: Int64? = nil
+    /// What it asks while it is blocked, when that is known (never decoded): from its report in herdr-core, from its screen
+    /// when Herdr missed the question (`TUIQuestionWatch`).
+    var question: AgentQuestion? = nil
 
     /// Tells an agent from another one that runs later in the same pane.
     struct Identity: Equatable, Sendable {

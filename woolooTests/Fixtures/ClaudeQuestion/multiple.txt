@@ -1,0 +1,33 @@
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Toppings
+
+  Toppings?
+  ❯ 1. [ ] Ham
+           Ham topping
+    2. [ ] Corn
+           Corn topping
+    3. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel

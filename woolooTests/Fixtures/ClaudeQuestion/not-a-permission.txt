@@ -1,0 +1,33 @@
+❯ Call AskUserQuestion once with TWO questions, both multiSelect false: 'Size?' options S,M and 'Color?' options
+  Red,Blue.
+
+● Declined to answer Claude's questions:
+  ⎿  · Size? (S / M)
+     · Color? (Red / Blue)
+
+❯ Call AskUserQuestion once: 'Toppings?' options Ham, Corn, multiSelect true.
+
+● Declined to answer Claude's questions:
+  ⎿  · Toppings? (Ham / Corn)
+
+❯ Run exactly this with the Bash tool: touch n1.txt
+
+  Creating empty file n1.txt in the working directory
+  ⎿  $ touch n1.txt
+
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ Create empty file n1.txt in the working directory
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch n1.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to /src/proj1 from this project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────── rev ─

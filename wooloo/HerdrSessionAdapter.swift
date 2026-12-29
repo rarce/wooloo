@@ -40,7 +40,7 @@ extension HerdrAgent {
     var woolooAgent: WoolooAgent {
         WoolooAgent(paneID: paneID, spaceID: workspaceID, tabID: tabID, kind: agent, name: displayName,
                     detail: detail, state: AgentState(agentStatus), statusLabel: displayStatus,
-                    progress: stateChangeSeq, pinned: pinned)
+                    progress: stateChangeSeq, pinned: pinned, question: question)
     }
 }
 

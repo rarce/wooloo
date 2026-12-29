@@ -1,0 +1,33 @@
+     DuckDB / Parquet files)
+
+❯ Call AskUserQuestion once: 'Red or blue?' options Red,
+  Blue, multiSelect true.
+
+● Declined to answer Claude's questions:
+  ⎿  · Red or blue? (Red / Blue)
+
+❯ Do not call tools. Reply with exactly this text in a
+  code block and nothing else:
+    Ask · Color
+
+    Red or blue?
+    ❯ 1. Red
+      2. Blue
+
+    ↑/↓ to navigate · enter to select · esc to cancel
+
+●   Ask · Color
+
+    Red or blue?
+    ❯ 1. Red
+      2. Blue
+
+    ↑/↓ to navigate · enter to select · esc to cancel
+
+✻ Churned for 0s · done 12:16 PM
+
+──────────────────────────────────────────────── narrow ─
+❯
+─────────────────────────────────────────────────────────
+  Haiku 5.5 | proj1 | ctx 16% 63k/1.0M | 7d 4%
+  ⏸ manual mode on · ← 1 agent

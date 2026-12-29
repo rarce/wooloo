@@ -193,6 +193,9 @@ final class HerdrDestinations: ObservableObject {
     func becameFrontmost() {
         guard isRunning else { return }
         Self.frontmost = self
+        // What came while another window, Settings or a sheet had the keyboard is in view now. A mark that stays past this
+        // visit would keep the next question silent (#497).
+        acknowledgeVisiblePane()
     }
 
     private func makeStore(_ descriptor: HerdrWindowConnection) -> HerdrStore {

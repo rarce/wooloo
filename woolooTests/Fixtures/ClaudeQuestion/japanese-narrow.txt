@@ -1,0 +1,48 @@
+           Claude Code v2.1.358
+ ▐▛███▛█   Haiku 5.5 with medium effort
+▝▜██████▀  Claude Ultra
+ ▝▝   ▝▝   /…/s/396275657852/scratchpad/proj1
+
+
+❯ Call AskUserQuestion once, multiSelect true,
+  header DB, options A and B, question exactly:
+  新しいレポートサービスをステージング環境に最初
+  にデプロイするとき、どのデータベースを使います
+  か？設定は
+  /srv/reports/staging/2026/service/config.toml
+  です
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+─────────────────────────────────────────────────
+  Ask · DB
+
+  │ 新しいレポートサービスをステージング環境に
+  │ 最初にデプロイするとき、どのデータベースを
+  │ 使いますか？設定は /srv/reports/staging/202
+  │ 6/service/config.toml です
+  ❯ 1. [ ] A
+           選択肢 A
+    2. [ ] B
+           選択肢 B
+    3. [ ] Type something else
+       Submit
+
+  space to toggle · esc to cancel
+
+──────────────────────────────────────────── rv ─
