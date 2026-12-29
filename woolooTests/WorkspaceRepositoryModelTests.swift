@@ -9,7 +9,7 @@ final class AddWorktreeRequestTests: XCTestCase {
     }
 
     private func listing(_ branches: [WorkspaceBranch]) -> WorkspaceRepositoryListing {
-        WorkspaceRepositoryListing(commits: [], branches: branches, worktrees: [], root: "/work/app")
+        WorkspaceRepositoryListing(branches: branches, worktrees: [], root: "/work/app")
     }
 
     func testFirstFreeLocalBranchIsCheckedOutBesideTheRepository() throws {
@@ -70,10 +70,9 @@ final class WorkspaceRepositoryModelTests: XCTestCase {
         (model.listing?.worktrees ?? []).map { ($0.path as NSString).lastPathComponent }.sorted()
     }
 
-    func testLoadListsCommitsBranchesAndWorktrees() {
+    func testLoadListsBranchesAndWorktrees() {
         XCTAssertNil(model.error)
         XCTAssertFalse(model.isLoading)
-        XCTAssertEqual(model.listing?.commits.map(\.subject), ["Second", "Initial"])
         XCTAssertEqual(model.listing?.branches.filter { !$0.isRemote }.map(\.name).sorted(), ["main", "other"])
         XCTAssertEqual(worktrees, ["repo"])
     }
@@ -99,7 +98,7 @@ final class WorkspaceRepositoryModelTests: XCTestCase {
     }
 
     func testCommitFilesAreLoadedForTheSelectedCommit() async throws {
-        let head = try XCTUnwrap(model.listing?.commits.first?.id)
+        let head = try XCTUnwrap(sandbox.shownCommits(at: repo).first?.id)
         await model.loadCommitFiles(head, at: repo)
         XCTAssertEqual(model.commitFiles?.map(\.path).sorted(), ["a.txt", "b.txt"])
         XCTAssertEqual(model.commitFiles?.first { $0.path == "b.txt" }?.status, "A")

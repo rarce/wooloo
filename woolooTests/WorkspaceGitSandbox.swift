@@ -79,6 +79,14 @@ final class WorkspaceGitSandbox {
         }
     }
 
+    /// The commits that Explorer > History shows for `location`, from top to bottom.
+    func shownCommits(at location: WorkspaceFileLocation) throws -> [HistoryCommit] {
+        guard let reading = try WorkspaceFiles.history(at: location) else { return [] }
+        return HistoryGraph(reading).rows().compactMap { row in
+            if case .commit(let commit, _) = row.content { commit } else { nil }
+        }
+    }
+
     func read(_ file: String, in name: String) throws -> String {
         try String(contentsOfFile: path(name) + "/" + file, encoding: .utf8)
     }

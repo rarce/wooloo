@@ -103,7 +103,8 @@ final class WorkspaceFilesBenchmarks: XCTestCase {
     }
 
     private func measure(location: WorkspaceFileLocation, target: String, repository: String) throws {
-        let head = try XCTUnwrap(WorkspaceFiles.repository(at: location).commits.first?.id, "no commits in \(repository)")
+        let head = try XCTUnwrap(WorkspaceFiles.history(at: location)?.main.first?.id, "no commits in \(repository)")
+        let signature = try WorkspaceFiles.history(at: location)?.signature
         let operations: [(String, () throws -> Void)] = [
             // What one refresh of the Files sidebar runs: the listing, then the Git bar, which
             // loads the branch status and repository, then the repository panel. Over SSH all
@@ -117,6 +118,9 @@ final class WorkspaceFilesBenchmarks: XCTestCase {
             ("file-list", { _ = try WorkspaceFiles.listing(at: location) }),
             ("git-bar", { _ = try WorkspaceFiles.gitBar(at: location) }),
             ("repository", { _ = try WorkspaceFiles.repository(at: location) }),
+            // Explorer > History: the whole read, and the check of a refresh that finds nothing new.
+            ("history", { _ = try WorkspaceFiles.history(at: location) }),
+            ("history-unchanged", { _ = try WorkspaceFiles.history(since: signature, at: location) }),
             ("open-file", { _ = try WorkspaceFiles.read(Self.changedPath, at: location) }),
             ("open-change", { _ = try WorkspaceFiles.diff(Self.changedPath, at: location) }),
             ("open-untracked", { _ = try WorkspaceFiles.diff(Self.untrackedPath, at: location) }),

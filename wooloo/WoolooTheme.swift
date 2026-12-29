@@ -268,13 +268,17 @@ extension WoolooTheme {
     /// `success` as text.
     var successText: Color { addedText }
 
+    /// The lines and dots of the History graph: the Space's own branch, and everything else.
+    var graphOwnLine: Color { stateText(\.accent) }
+    var graphLine: Color { dimText }
+
     private func stateText(_ hue: KeyPath<HerdrPalette, UInt32>) -> Color {
         Self.stateTextColors[id]?[hue].map { Color(nsColor: $0) } ?? Self.color(herdr[keyPath: hue])
     }
 
     private static let stateTextColors: [String: [KeyPath<HerdrPalette, UInt32>: NSColor]] = Dictionary(uniqueKeysWithValues: all.map { theme in
         let grounds = theme.stateTextGrounds
-        let hues: [KeyPath<HerdrPalette, UInt32>] = [\.yellow, \.green, \.red, \.blue, \.peach]
+        let hues: [KeyPath<HerdrPalette, UInt32>] = [\.yellow, \.green, \.red, \.blue, \.peach, \.accent]
         return (theme.id, Dictionary(uniqueKeysWithValues: hues.map {
             ($0, theme.makeReadable(Self.nsColor(theme.herdr[keyPath: $0]), on: grounds))
         }))

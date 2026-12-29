@@ -13,13 +13,17 @@ struct WorkspaceRepositoryView: View {
     /// A Space-relative file whose history the History tab shows instead of the branch's.
     @Binding var historyPath: String?
 
-    /// Explorer owns navigation; snapshot tests can inject the repository model.
+    /// Explorer owns navigation; snapshot tests can inject the models.
     @StateObject var model = WorkspaceRepositoryModel()
+    @StateObject var history = WorkspaceHistoryModel()
+    var historyActions = WorkspaceHistoryActions()
+    var panes: [ReviewWorktrees.Pane] = []
     var selectedTab = 0
     @Binding var selectedCommit: WorkspaceCommit?
     @State private var addRequest: AddWorktreeRequest?
     @State private var removal: Removal?
     @State private var selectedCommitFile: String?
+    @FocusState private var focus: WorkspaceHistoryFocus?
 
     private enum Removal {
         case worktree(WorkspaceWorktree)
@@ -44,29 +48,16 @@ struct WorkspaceRepositoryView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if isLoading {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let error {
-                hint(error).foregroundStyle(theme.warningText)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            } else if let listing {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        if selectedTab == 0 {
-                            if let selectedCommit { commitDetail(selectedCommit) }
-                            else if let historyPath { fileHistory(historyPath) }
-                            else { history(listing) }
-                        }
-                        else { branches(listing) }
-                    }
-                    .padding(.vertical, 4)
-                }
-                .id("\(selectedTab)|\(selectedCommit?.id ?? "")")
-            } else {
-                hint("Select a Space to browse its repository")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        ZStack {
+            if showsGraph {
+                // Under an open commit it stays as it is, with its scroll position, for the way back.
+                WorkspaceHistoryView(location: location, refresh: "\(refreshVersion)|\(model.reloadVersion)", model: history,
+                                     actions: historyActions, panes: panes, focus: $focus) { open($0) }
+                    .opacity(selectedCommit == nil ? 1 : 0)
+                    .allowsHitTesting(selectedCommit == nil)
+                    .accessibilityHidden(selectedCommit != nil)
             }
+            if !showsGraph || selectedCommit != nil { page }
         }
         .background(theme.sidebarBackground)
         .task(id: identity) { await model.load(location) }
@@ -123,6 +114,55 @@ struct WorkspaceRepositoryView: View {
         }
     }
 
+    /// The branch's history, and not one file's or the Branches tab.
+    private var showsGraph: Bool { selectedTab == 0 && historyPath == nil }
+
+    @ViewBuilder private var page: some View {
+        if selectedTab == 0 {
+            scrolling {
+                if let selectedCommit { commitDetail(selectedCommit) } else if let historyPath { fileHistory(historyPath) }
+            }
+            .focusable()
+            .focusEffectDisabled()
+            .focused($focus, equals: .commit)
+            .onKeyPress(.escape) {
+                guard selectedCommit != nil else { return .ignored }
+                closeCommit()
+                return .handled
+            }
+        } else if isLoading {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let error {
+            hint(error).foregroundStyle(theme.warningText)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else if let listing {
+            scrolling { branches(listing) }
+        } else {
+            hint("Select a Space to browse its repository")
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+
+    private func scrolling<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0, content: content)
+                .padding(.vertical, 4)
+        }
+        .id("\(selectedTab)|\(selectedCommit?.id ?? "")")
+    }
+
+    private func open(_ commit: WorkspaceCommit) {
+        selectedCommitFile = nil
+        selectedCommit = commit
+        // The page is not there yet to take the keyboard, which Escape needs.
+        DispatchQueue.main.async { focus = .commit }
+    }
+
+    private func closeCommit() {
+        selectedCommit = nil
+        DispatchQueue.main.async { focus = showsGraph ? .graph : .commit }
+    }
+
     private func hint(_ text: String) -> some View {
         Text(text).font(.system(size: typography.body)).foregroundStyle(.secondary).padding(10)
     }
@@ -135,10 +175,6 @@ struct WorkspaceRepositoryView: View {
             .padding(.horizontal, 11)
             .padding(.top, 10)
             .padding(.bottom, 5)
-    }
-
-    private func history(_ listing: WorkspaceRepositoryListing) -> some View {
-        commitList(listing.commits)
     }
 
     /// The commits that changed one file, under a header that goes back to the whole history.
@@ -179,10 +215,7 @@ struct WorkspaceRepositoryView: View {
         Group {
             if commits.isEmpty { hint("No commits") }
             ForEach(commits) { commit in
-                Button {
-                    selectedCommitFile = nil
-                    selectedCommit = commit
-                } label: {
+                Button { open(commit) } label: {
                     commitSummary(commit)
                 }
                 .buttonStyle(.plain)
@@ -208,9 +241,7 @@ struct WorkspaceRepositoryView: View {
 
     private func commitDetail(_ commit: WorkspaceCommit) -> some View {
         Group {
-            Button {
-                selectedCommit = nil
-            } label: {
+            Button { closeCommit() } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "chevron.left").font(.system(size: typography.caption, weight: .semibold))
                     Text(historyPath.map { "History of \(($0 as NSString).lastPathComponent)" } ?? "History")
