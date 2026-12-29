@@ -76,6 +76,7 @@
 		C3000000000000000000E107 /* WoolooSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E108 /* WoolooSessionTests.swift */; };
 		E5000000000000000000A003 /* AgentOrderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5000000000000000000A004 /* AgentOrderTests.swift */; };
 		E5000000000000000000A007 /* AgentQueuesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5000000000000000000A008 /* AgentQueuesTests.swift */; };
+		E5000000000000000000B105 /* AgentRowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5000000000000000000B106 /* AgentRowTests.swift */; };
 		C3000000000000000000E205 /* SessionCommandTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E206 /* SessionCommandTests.swift */; };
 		C3000000000000000000E207 /* TUISessionBackendTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E208 /* TUISessionBackendTests.swift */; };
 		C3000000000000000000E503 /* WoolooHostProfilesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E504 /* WoolooHostProfilesTests.swift */; };
@@ -244,6 +245,8 @@
 		C3000000000000000000E103 /* WoolooSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E104 /* WoolooSession.swift */; };
 		E5000000000000000000A001 /* AgentOrder.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5000000000000000000A002 /* AgentOrder.swift */; };
 		E5000000000000000000A005 /* AgentQueues.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5000000000000000000A006 /* AgentQueues.swift */; };
+		E5000000000000000000B103 /* AgentRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5000000000000000000B104 /* AgentRowView.swift */; };
+		E5000000000000000000B101 /* AgentRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5000000000000000000B102 /* AgentRow.swift */; };
 		C3000000000000000000E101 /* HerdrSnapshotModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3000000000000000000E102 /* HerdrSnapshotModel.swift */; };
 		A10000000000000000000016 /* TerminalPaneView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* TerminalPaneView.swift */; };
 		A10000000000000000000018 /* HerdrSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000019 /* HerdrSurface.swift */; };
@@ -698,6 +701,7 @@
 		C3000000000000000000E108 /* WoolooSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WoolooSessionTests.swift; sourceTree = "<group>"; };
 		E5000000000000000000A004 /* AgentOrderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentOrderTests.swift; sourceTree = "<group>"; };
 		E5000000000000000000A008 /* AgentQueuesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentQueuesTests.swift; sourceTree = "<group>"; };
+		E5000000000000000000B106 /* AgentRowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentRowTests.swift; sourceTree = "<group>"; };
 		C3000000000000000000E206 /* SessionCommandTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionCommandTests.swift; sourceTree = "<group>"; };
 		C3000000000000000000E208 /* TUISessionBackendTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TUISessionBackendTests.swift; sourceTree = "<group>"; };
 		C3000000000000000000E504 /* WoolooHostProfilesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WoolooHostProfilesTests.swift; sourceTree = "<group>"; };
@@ -865,6 +869,8 @@
 		C3000000000000000000E104 /* WoolooSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WoolooSession.swift; sourceTree = "<group>"; };
 		E5000000000000000000A002 /* AgentOrder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentOrder.swift; sourceTree = "<group>"; };
 		E5000000000000000000A006 /* AgentQueues.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentQueues.swift; sourceTree = "<group>"; };
+		E5000000000000000000B104 /* AgentRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentRowView.swift; sourceTree = "<group>"; };
+		E5000000000000000000B102 /* AgentRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentRow.swift; sourceTree = "<group>"; };
 		C3000000000000000000E102 /* HerdrSnapshotModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrSnapshotModel.swift; sourceTree = "<group>"; };
 		A10000000000000000000017 /* TerminalPaneView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPaneView.swift; sourceTree = "<group>"; };
 		A10000000000000000000019 /* HerdrSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HerdrSurface.swift; sourceTree = "<group>"; };
@@ -1325,6 +1331,8 @@
 				C3000000000000000000E104 /* WoolooSession.swift */,
 				E5000000000000000000A002 /* AgentOrder.swift */,
 				E5000000000000000000A006 /* AgentQueues.swift */,
+				E5000000000000000000B104 /* AgentRowView.swift */,
+				E5000000000000000000B102 /* AgentRow.swift */,
 				C3000000000000000000E102 /* HerdrSnapshotModel.swift */,
 				D02100000000000000000002 /* HerdrDestinations.swift */,
 				D02300000000000000000002 /* HerdrConnectionsView.swift */,
@@ -1710,6 +1718,7 @@
 				C3000000000000000000E108 /* WoolooSessionTests.swift */,
 				E5000000000000000000A004 /* AgentOrderTests.swift */,
 				E5000000000000000000A008 /* AgentQueuesTests.swift */,
+				E5000000000000000000B106 /* AgentRowTests.swift */,
 				C3000000000000000000E206 /* SessionCommandTests.swift */,
 				C3000000000000000000E208 /* TUISessionBackendTests.swift */,
 				C3000000000000000000E504 /* WoolooHostProfilesTests.swift */,
@@ -2097,6 +2106,8 @@
 				C3000000000000000000E103 /* WoolooSession.swift in Sources */,
 				E5000000000000000000A001 /* AgentOrder.swift in Sources */,
 				E5000000000000000000A005 /* AgentQueues.swift in Sources */,
+				E5000000000000000000B103 /* AgentRowView.swift in Sources */,
+				E5000000000000000000B101 /* AgentRow.swift in Sources */,
 				C3000000000000000000E101 /* HerdrSnapshotModel.swift in Sources */,
 				D02100000000000000000001 /* HerdrDestinations.swift in Sources */,
 				D02300000000000000000001 /* HerdrConnectionsView.swift in Sources */,
@@ -2470,6 +2481,7 @@
 				C3000000000000000000E107 /* WoolooSessionTests.swift in Sources */,
 				E5000000000000000000A003 /* AgentOrderTests.swift in Sources */,
 				E5000000000000000000A007 /* AgentQueuesTests.swift in Sources */,
+				E5000000000000000000B105 /* AgentRowTests.swift in Sources */,
 				C3000000000000000000E205 /* SessionCommandTests.swift in Sources */,
 				C3000000000000000000E207 /* TUISessionBackendTests.swift in Sources */,
 				C3000000000000000000E503 /* WoolooHostProfilesTests.swift in Sources */,

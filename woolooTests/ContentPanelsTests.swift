@@ -764,13 +764,15 @@ final class ContentPanelsTests: XCTestCase {
         let reviewer = try XCTUnwrap(rows.first { $0.name == "reviewer" })
         XCTAssertNil(reviewer.state, "With no terminal the role has no state of its own")
         XCTAssertEqual(reviewer.declared, "blocked")
-        XCTAssertEqual(reviewer.notRunningLine, "Not running · board: blocked")
+        XCTAssertEqual(reviewer.stateWord, "Not running")
+        XCTAssertEqual(reviewer.boardLine, "The board says blocked")
         XCTAssertFalse(reviewer.live)
         XCTAssertFalse(reviewer.needsYou, "The board's word is not Herdr's state")
         XCTAssertNil(reviewer.now, "A blank task is no task")
         XCTAssertEqual(reviewer.addresses, [])
         XCTAssertEqual(reviewer.spokenState, "not running, the board says blocked")
-        XCTAssertNil(lead.notRunningLine)
+        XCTAssertEqual(lead.stateWord, "Working")
+        XCTAssertNil(lead.boardLine)
         XCTAssertEqual(lead.spokenState, "working")
     }
 
@@ -785,7 +787,8 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertEqual(row.addresses, [])
         XCTAssertNil(row.restart)
         XCTAssertEqual(row.place, place)
-        XCTAssertNil(row.notRunningLine)
+        XCTAssertEqual(row.stateWord, "Needs you")
+        XCTAssertNil(row.boardLine)
         XCTAssertNil(row.placeLine)
         XCTAssertNil(CrewRoster.writerAddress(writer: "dev", terminals: [far]))
         XCTAssertEqual(CrewBoardWords.terminalLine(tab: "dev", state: "live", machine: "build-box"), "dev on build-box · live")
@@ -861,11 +864,12 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertEqual(row.declared, "waiting")
         XCTAssertFalse(row.needsYou)
         XCTAssertEqual(row.spokenState, "not running, the board says waiting")
-        XCTAssertEqual(row.notRunningLine, "Not running · board: waiting")
+        XCTAssertEqual(row.boardLine, "The board says waiting")
         let bare = try XCTUnwrap(CrewRoster.rows(roles: ["x"], writer: nil, terminals: [], board: nil).first)
         XCTAssertNil(bare.state)
         XCTAssertNil(bare.declared)
-        XCTAssertEqual(bare.notRunningLine, "Not running")
+        XCTAssertEqual(bare.stateWord, "Not running")
+        XCTAssertNil(bare.boardLine)
         XCTAssertEqual(bare.spokenState, "not running")
     }
 
@@ -1023,22 +1027,11 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertNil(CrewRoster.writerAddress(writer: nil, terminals: terminals))
     }
 
-    func testTheCrewTabCountsPendingDecisions() {
-        XCTAssertNil(PanelTab.agents(crewDecisions: 0)[1].count)
-        XCTAssertEqual(PanelTab.agents(crewDecisions: 2)[1].displayTitle, "Crew (2)")
-        XCTAssertNil(PanelTab.agents(crewDecisions: 2)[0].count)
-    }
-
-    func testAgentsTabsMoveDecisionBadgeToBoardAndFitTitlesAtDefaultSidebarWidth() {
-        let tabs = PanelTab.agents(crewDecisions: 2, showBoard: true)
-        XCTAssertEqual(tabs.map(\.id), ["agents", "crew", "board"])
-        XCTAssertNil(tabs[0].count)
-        XCTAssertNil(tabs[1].count)
-        XCTAssertEqual(tabs[2].displayTitle, "Board (2)")
-
-        let strip = PanelTabStrip(tabs: tabs, selection: .constant("board"), prefersTitles: true)
-        XCTAssertNotNil(strip.titlePadding(in: 190))
-        XCTAssertEqual(strip.visibleTabs(in: 190), tabs)
+    func testTheAgentsTabsCarryNoCountsAndFitAtDefaultSidebarWidth() {
+        let tabs = PanelTab.agents(showBoard: true)
+        XCTAssertEqual(tabs.map(\.displayTitle), ["Agents", "Crew", "Board"])
+        XCTAssertEqual(PanelTab.agents().map(\.id), ["agents", "crew"])
+        XCTAssertEqual(PanelTabStrip(tabs: tabs, selection: .constant("board"), prefersTitles: true).visibleTabs(in: 190), tabs)
     }
 
     func testCrewBoardTabPolicyHandlesActiveStatesAndSpaceSwitchLoading() {

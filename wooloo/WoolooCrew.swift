@@ -309,6 +309,8 @@ struct CrewRosterRow: Equatable, Identifiable {
     let addresses: [String]
     /// The machine where the crew places the role, and what is to be known of it; nil for a role of this Mac.
     var place: CrewRosterStar.Place? = nil
+    /// What it asks, as its terminal reports it.
+    var says: String? = nil
     /// A second terminal of the role on another machine.
     var copy: CrewRosterStar.Copy? = nil
     /// Whether a newer Claude is installed than the role runs, and whether it may restart now; nil without a terminal.
@@ -320,21 +322,30 @@ struct CrewRosterRow: Equatable, Identifiable {
     /// Only a live terminal can need a person: the board's word is stale once the role stops.
     var needsYou: Bool { live && state?.needsYou == true }
 
-    /// "Not running · board: blocked" for a role without a terminal; nil while it runs.
-    /// A role on a machine is never said to be not running: that its terminal is not listed does not tell.
-    var notRunningLine: String? {
-        guard !live else { return nil }
-        return (place.map { $0.line ?? "Checking \($0.machine)…" } ?? "Not running") + (declared.map { " · board: " + $0 } ?? "")
+    /// The state beside the role's name: its terminal's, or "Not running".
+    /// A role on a machine is never said to be not running: that its terminal is not listed does not tell. `placeLine` says what is known.
+    var stateWord: String? {
+        if live { return AgentRowText.word(state ?? .unknown) }
+        return place == nil ? "Not running" : nil
     }
 
-    /// What is to be known of a running role's machine; nil when it reaches the hub.
-    var placeLine: String? { live ? place?.line : nil }
+    /// What is to be known of the role's machine; nil when it runs there and reaches the hub.
+    var placeLine: String? { live ? place?.line : place.map { $0.line ?? "Checking \($0.machine)…" } }
+
+    /// What the board still says of a role without a terminal; nil while it runs.
+    var boardLine: String? { live ? nil : declared.map { "The board says " + $0 } }
 
     /// The state in words, for VoiceOver where only its mark is drawn.
     var spokenState: String {
         if live { return state?.spokenName ?? "unknown" }
         return (place.map { $0.line ?? "Checking \($0.machine)…" } ?? "not running") + (declared.map { ", the board says " + $0 } ?? "")
     }
+}
+
+/// The actions of the Crew tab, for the "⋯" menu that the AGENTS header draws.
+struct CrewRosterMenu: Equatable {
+    let identity: [String]
+    let actions: [CrewRosterAction]
 }
 
 /// The one line the Crew tab shows when the board can't be used as it should.
@@ -502,7 +513,8 @@ enum CrewRoster {
             return CrewRosterRow(name: name, isWriter: name == writer,
                                  state: live ? AgentState.mostUrgent(reported) ?? reported.first : nil,
                                  live: live, declared: declared?.isEmpty == false ? declared : nil,
-                                 now: task, addresses: local.map(\.address), place: star.places[name], copy: star.copies[name],
+                                 now: task, addresses: local.map(\.address), place: star.places[name],
+                                 says: matches.lazy.compactMap(CoreSessionBackend.question).first, copy: star.copies[name],
                                  restart: local.first.map { CrewRestart.offer(CrewRestart.Facts($0), installed: installed) }
                                      ?? offer(on: star.places[name], in: matches))
         }

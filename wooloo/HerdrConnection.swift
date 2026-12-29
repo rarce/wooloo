@@ -510,7 +510,12 @@ final class HerdrStore: ObservableObject {
             }
             snapshotValue = newValue
             sessionCache = nil
-            if let newValue { cachedSnapshot = newValue }
+            if let newValue {
+                cachedSnapshot = newValue
+                agentTimes.observe(newValue.agents.map { ($0.paneID, AgentState($0.agentStatus), $0.stateChangeSeq) }, at: Date())
+            } else {
+                agentTimes.interrupt()
+            }
             publishedSnapshots.send((newValue, snapshotOrder))
         }
     }
@@ -547,6 +552,8 @@ final class HerdrStore: ObservableObject {
     }
     private(set) var cachedSnapshot: HerdrSnapshot? { didSet { cachedSessionCache = nil } }
     private var snapshotValue: HerdrSnapshot?
+    /// Since when each agent is in its state. It changes only with `snapshot`, which publishes.
+    private(set) var agentTimes = AgentTimes()
     private let publishedSnapshots = CurrentValueSubject<(snapshot: HerdrSnapshot?, order: UInt64), Never>((nil, 0))
     /// Each published snapshot, starting with the current one, like `@Published`'s publisher.
     /// Made once: SwiftUI's `onReceive` subscribes again to a publisher that is not the same,
@@ -1032,6 +1039,7 @@ final class HerdrStore: ObservableObject {
         if machine == nil && remember { rememberLocalSession() }
         snapshot = nil
         cachedSnapshot = nil
+        agentTimes = AgentTimes()
         paneText = [:]
         lastPaneByTab = [:]
         lastTabBySpace = [:]
@@ -1383,6 +1391,12 @@ final class HerdrStore: ObservableObject {
         // The order of the tabs, pinned agents first, each group in it: a state never moves a row (#500).
         guard let session else { return agents.filter(\.pinned) + agents.filter { !$0.pinned } }
         return AgentOrder.listed(agents, in: session)
+    }
+
+    /// Whether `visibleAgents` follows a sort other than the order of the tabs.
+    func reordersAgents(followHerdrView: Bool = true) -> Bool {
+        guard followHerdrView, let view = agentViewState?.view else { return false }
+        return !view.sort.isEmpty || agentPrioritySort
     }
 
     func reloadAgentViewSettings() {

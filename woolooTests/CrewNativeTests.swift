@@ -687,7 +687,7 @@ final class CrewNativeTests: XCTestCase {
         XCTAssertEqual(star.places, ["fx-dev": .init(machine: "build-box")])
         XCTAssertEqual(core.lock.withLock { core.calls.filter { $0.method.hasSuffix(".list") }.count }, 0, "core is not asked")
         let rows = { CrewRoster.rows(roles: ["fx-dev"], writer: nil, terminals: [], board: nil, star: $0) }
-        XCTAssertEqual(rows(star).first?.notRunningLine, "Checking build-box…")
+        XCTAssertEqual(rows(star).first?.placeLine, "Checking build-box…")
         XCTAssertEqual(rows(star.unread).first?.spokenState, "Could not be checked")
     }
 
