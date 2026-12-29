@@ -102,6 +102,9 @@ enum CrewMachines {
     /// The line to run on the machine: `probeScript` under `/bin/sh -c`.
     static func probeLine(root: String) -> String { posix(probeScript(root: root)) }
 
+    /// The line that asks which `claude` the machine runs, found as `probeScript` finds it.
+    static let claudeVersionLine = posix("claude --version")
+
     /// The shell script that asks about a role's place, with `root` quoted. It prints one `key=value` line for each fact
     /// and always exits zero, so that a missing program is an answer and not a failure to ask.
     static func probeScript(root: String) -> String {

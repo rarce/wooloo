@@ -59,8 +59,16 @@ untested. It does not exercise macOS, launchd or a real network (the line is an 
 network), several unix users on M, or two hubs to one M, and it does not read `~/.config/herdr-core/config.toml` settings
 (`notes`, `draft_wait`).
 
+## The list for a Mac
+
+`mac/checks.sh` was tried whole on 2026-12-22, in bash and in zsh, with the two hosts of `run.sh` (herdr-core 0.1.23) and stand-ins for `xcodebuild`,
+`open`, `defaults` and Claude: both machines added through one `ssh`, a line that is cut and one that hangs, the exit that cuts a line, what the other
+machine reads and is denied, and a cleanup that refuses while there is an access and leaves nothing behind afterwards. The name of a core's session is
+twice in the path of its socket, which can't be longer than 103 bytes on macOS, so the sessions of the other machine have short names.
+`scripts/tests/test_crew_remote_guide.py` checks in CI what each command reaches.
+
 ## Files
 
 `Dockerfile` (one image for both hosts), `run.sh` (network, containers, key, cores, `hc machine add`), `all.sh`,
 `checks/lib.sh` (shared helpers: the launch parameters of §8 as `role_params`), `tools/fake-claude`, `tools/rpc.py` (a one-call
-JSON-RPC client for a core's socket), `mac/session.sh` and `mac/place.py` (the commands of `docs/crew-remote-mac-check.md`, and the placement of its role), `tools/draft.py` (a person typing a draft into the hub terminal).
+JSON-RPC client for a core's socket), `mac/checks.sh` (the commands of `docs/crew-remote-mac-check.md`, the list for a person at a Mac), `tools/draft.py` (a person typing a draft into the hub terminal).

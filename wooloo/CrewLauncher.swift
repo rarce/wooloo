@@ -236,6 +236,8 @@ enum CrewLauncher {
                       space: CrewPlanner.woolooSpace(own, wanted: space), connection: connection, hc: hc, session: session, tools: tools,
                       commonDirectory: commonDirectory, cancellation: cancellation)
         run.followsRevoke = afterRevoke != nil
+        let notes = CrewHubNotes.files(in: CrewHubNotes.directory(in: runtimeRoot)), core = here.core
+        run.noteHub = { try notes.record($0, crew, core) }
         if let remoteInput {
             let roles = manifest.roles.map { CrewRemotePlan.Role(name: $0.name, worktree: $0.worktree) }
             let hub = CrewRemotePlan.hubRole(hosts: hosts, writer: manifest.board.writer, roles: roles)
@@ -269,7 +271,10 @@ enum CrewLauncher {
         do {
             try run.execute(preview.plan)
         } catch is CancellationError {
-            throw CancellationError()
+            // A machine may have been given access to a lead that was not resumed yet, which no cancel takes back.
+            guard !run.remote.granted.isEmpty || !run.remote.mayHaveAccess.isEmpty,
+                  let exposed = run.exposedHub(run.remote.hub, in: try? CrewPlanTerminal.read(on: connection, crew: crew)) else { throw CancellationError() }
+            throw Failure("the start was cancelled. \(exposed)")
         } catch {
             throw Failure(run.failureMessage(error, terminals: { try CrewPlanTerminal.read(on: connection, crew: crew) }))
         }

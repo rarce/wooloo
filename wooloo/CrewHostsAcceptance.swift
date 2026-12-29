@@ -2,7 +2,7 @@ import Foundation
 
 /// What the person accepted about roles that run on another machine, kept on this Mac and outside the repository: one
 /// file per crew holding, for each machine, the exact words of the confirmation (`CrewHostsConsent`) they accepted.
-/// A start that would run a role there asks again unless the machine, the hub and the words are the same.
+/// A start that would run a role there asks again unless the machine (its core's id, not only its name), the hub and the words are the same.
 struct CrewHostsAcceptance: Sendable {
     /// What was accepted for the crew: nothing for none, or for a record that cannot be read.
     var accepted: @Sendable (_ crew: String) -> [CrewHostsConsent.Accepted]
@@ -28,6 +28,7 @@ struct CrewHostsAcceptance: Sendable {
         let machine: String
         let hub: String
         let text: String
+        let core: String?
     }
 
     private struct Record: Codable {
@@ -48,13 +49,13 @@ struct CrewHostsAcceptance: Sendable {
                 guard lstat(path, &status) == 0, status.st_mode & S_IFMT == S_IFREG, status.st_size <= maxBytes,
                       let data = FileManager.default.contents(atPath: path),
                       let record = try? JSONDecoder().decode(Record.self, from: data), record.version == 1 else { return [] }
-                return record.accepted.map { CrewHostsConsent.Accepted(machine: $0.machine, hub: $0.hub, text: $0.text) }
+                return record.accepted.map { CrewHostsConsent.Accepted(machine: $0.machine, hub: $0.hub, text: $0.text, core: $0.core) }
             },
             record: { crew, answers in
                 guard let path = path(crew, in: directory) else { throw WriteFailure(reason: "not a crew id") }
                 var kept = files(in: directory).accepted(crew).filter { held in !answers.contains { $0.machine == held.machine } }
                 kept += answers
-                let record = Record(version: 1, accepted: kept.map { Answer(machine: $0.machine, hub: $0.hub, text: $0.text) })
+                let record = Record(version: 1, accepted: kept.map { Answer(machine: $0.machine, hub: $0.hub, text: $0.text, core: $0.core) })
                 do {
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                             attributes: [.posixPermissions: 0o700])

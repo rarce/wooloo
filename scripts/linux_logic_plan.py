@@ -98,6 +98,7 @@ APP_EXTRACTED = {
     "HerdrConnection.swift": ["enum HerdrSnapshotOrder"],
     "HerdrConnections.swift": ["enum HerdrSessionName", "struct HerdrLocalSession"],
     "HerdrRuntime.swift": ["enum HerdrRuntimePaths", "enum HerdrRuntimeError"],
+    "HerdrSurface.swift": ["struct HerdrPaneScrollback"],
     "ReviewFileList.swift": ["enum ReviewFileListLayout", "struct ReviewPosition"],
     "WorkspaceBrowserView.swift": ["struct WorkspaceTreeNode", "struct WorkspaceTree", "struct WorkspaceTreeRow",
                                    "final class WorkspaceTreeBuilderNode"],
@@ -116,6 +117,10 @@ TEST_PATCHES = [
     Patch("CoreConnectionTests.swift",
           "CoreSessionBackend(target: try HerdrCoreSupport.target(session: machine.session, machine: machine))",
           """throw XCTSkip("HerdrCoreSupport is not compiled on Linux")"""),
+    # Linux's Foundation reads no xz: the tests of the recorded histories skip themselves.
+    Patch("CoreFindWideningTests.swift",
+          "try JSONDecoder().decode([Recording].self, from: (Data(contentsOf: file) as NSData).decompressed(using: .lzma) as Data)",
+          """try { throw XCTSkip("\\(file.lastPathComponent) can't be read on Linux") }()"""),
     Patch("ListeningPortsTests.swift", "SOCK_STREAM", "Int32(SOCK_STREAM.rawValue)"),
     Patch("ListeningPortsTests.swift", "        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)\n", ""),
     # What the document store's tests share, which are in TESTS_EXCLUDED.
@@ -155,6 +160,7 @@ TEST_FILES_EXCLUDED = {
         "EditorWorktreeTests.swift", "ReviewOutsideFolderTests.swift",
     ), "tests EditorWorktree, which uses FSEvents"),
     **dict.fromkeys((
+        "CrewPlacementModelTests.swift", "CrewRevokeModelTests.swift",
         "WorkspaceGitBarTests.swift", "WorkspaceRepositoryModelTests.swift",
         "WorkspaceSearchModelTests.swift",
     ), "tests a model that is in a view's source"),
@@ -275,6 +281,12 @@ TESTS_EXCLUDED = {
         "CrewLauncherRestartTests/testADraftOnTheScreenRefusesAndAScreenItCannotReadRefuses",
         "CrewRestartTests/testOnlyAFaintTextWithTheCursorAtItsStartIsASuggestion",
         "CrewLauncherRestartTests/testASuggestionInThePromptDoesNotStopARestartAndTheSameWordsTypedDo",
+        "CrewLauncherMachineTests/testARoleWithSomethingTypedInItsPromptIsNotReplaced",
+        "CrewLauncherMachineTests/testAnEditAboutARoleThatIsDoneWithDoesNotStopTheOther",
+        "CrewLauncherRevokeTests/testACancelledExitOnAMachineIsToldForWhatTheScreenProves",
+        "CrewLauncherRevokeTests/testASuggestionDoesNotHoldBackTheReplacementOfARole",
+        "CrewLauncherRevokeTests/testARoleOnAMachineIsLeftAloneBeforeExit",
+        "CrewLauncherRevokeTests/testASuggestionOnAMachineIsNoDraftBeforeExitNorAfterACancelledOne",
     ), "needs the terminal engine"),
     **dict.fromkeys((
         "BlockingWorkTests/testWorkerRunsCallsInOrderOnItsQueue",

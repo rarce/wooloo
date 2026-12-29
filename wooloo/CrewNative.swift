@@ -149,6 +149,125 @@ extension CoreSessionBackend {
         }
     }
 
+    /// The connection for a Revoke. Unlike a plan it opens one when the shared one is gone: a list of terminals that is too large ends the
+    /// connection that asked for it, and the machines' access would then be the one thing that can't be ended.
+    private func revokeConnection() throws -> (connection: CoreConnection, isOwn: Bool) {
+        if let open = try? connectedCrewSession() { return (open, false) }
+        return (try connect(), true)
+    }
+
+    /// The live terminals of `crew` in the project of `directory`: those of this Mac, and on a machine only that of the role that the crew places
+    /// there. `star` is where its `roles` run, with nothing in it for a crew of this Mac. **For such a crew nothing is asked of core but its list**,
+    /// and the hosts file is looked for; one with a role on a machine asks core for its machines too, never a machine.
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    func crewRosterNow(root directory: String, crew: String, roles: [String] = [], writer: String? = nil) throws
+        -> (terminals: [CoreTerminal], star: CrewRosterStar) {
+        let connection = try connectedCrewSession()
+        // A row of a machine that can't be read is left out; the crew's own terminals do not depend on it.
+        let records = try connection.call("terminal.list", [:], as: CoreTerminalRows<CoreTerminal>.self).terminals
+        let loaded = CrewPlanner.mainCheckout(of: directory).map { CrewHostsStore.load(path: $0 + "/.git/" + CrewHosts.file) } ?? .missing
+        var hosts = CrewHosts()
+        if case .hosts(let read) = loaded { hosts = read }
+        let all = records.map(CrewPlanTerminal.init)
+        let terminals = zip(records, all).filter { record, terminal in
+            record.crewID == crew && record.state == "live" && record.labels["crew.tab"] != nil
+                && (!record.address.contains("/") || CrewPlanner.placedRole(of: terminal, hosts: hosts) != nil)
+        }.map(\.0)
+        let here = CrewRemotePlan.Here(core: connection.hello?.core.id ?? "", session: target.arguments[2])
+        return (terminals, .read(roles: roles, writer: writer, crew: crew, hosts: loaded, terminals: all, here: here,
+                                 machines: { try? CrewMachines.list(on: connection, timeout: 3) }))
+    }
+
+    /// Where the crew of `directory` places its `roles`, from the hosts file alone: what the roster knows before core's first list, or without one.
+    func crewRosterPlaces(root directory: String, roles: [String]) async throws -> CrewRosterStar {
+        try checkLocalCrewTarget()
+        return try await BlockingWork.run {
+            .placed(roles: roles, hosts: CrewPlanner.mainCheckout(of: directory).map { CrewHostsStore.load(path: $0 + "/.git/" + CrewHosts.file) } ?? .missing)
+        }
+    }
+
+    /// Whether the crew of `directory` may give a machine access. The roster asks it for every crew, most of which have no role on a machine: for
+    /// those it looks for two files of this Mac and at the terminals the app already knows, starts no process and makes no call to core. `crew` is
+    /// what the roster knows it by, for a repository whose folder these files don't tell.
+    func crewGivesAccess(root directory: String, crew known: String? = nil, runtimeRoot: URL = HerdrRuntimePaths.supportRoot) async throws -> Bool {
+        try checkLocalCrewTarget()
+        return try await BlockingWork.run { self.crewGivesAccessNow(root: directory, crew: known, runtimeRoot: runtimeRoot) }
+    }
+
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    func crewGivesAccessNow(root directory: String, crew known: String?, runtimeRoot: URL) -> Bool {
+        let checkout = CrewPlanner.mainCheckout(of: directory)
+        guard let crew = checkout.map({ CrewRoot.crewID(root: $0) }) ?? known else { return false }
+        return CrewRevokeWords.offers(
+            hosts: checkout.map { CrewHostsStore.load(path: $0 + "/.git/" + CrewHosts.file) } ?? .missing,
+            marked: cachedLiveCrewTerminals(crew: crew).contains { $0.labels[CrewRemoteHub.markLabel] != nil },
+            noted: CrewHubNotes.files(in: CrewHubNotes.directory(in: runtimeRoot)).isNoted(crew),
+            // Ended ones too: a machine reads a hub's record until it is removed.
+            listed: {
+                try? CrewPlanTerminal.known(on: self.connectedCrewSession()).contains {
+                    !$0.address.contains("/") && $0.labels["crew.project"] == crew && $0.labels[CrewRemoteHub.markLabel] != nil
+                }
+            })
+    }
+
+    /// What a Revoke would do. `asksMachines` false says only what it ends, which this Mac's core tells at once; true adds what the crew does
+    /// afterwards, and waits for the machines.
+    func crewRevocation(root directory: String, space: String, asksMachines: Bool,
+                        runtimeRoot: URL = HerdrRuntimePaths.supportRoot) async throws -> CrewLauncher.Revocation {
+        try checkLocalCrewTarget()
+        let session = target.arguments[2], notes = CrewHubNotes.files(in: CrewHubNotes.directory(in: runtimeRoot))
+        // Unlimited: a machine that hangs would hold one of this Mac's places.
+        return try await BlockingWork.run(limited: false) {
+            let root = try CrewManifest.mainRootBlocking(of: directory)
+            let (connection, isOwn) = try self.revokeConnection()
+            defer { if isOwn { connection.close() } }
+            guard asksMachines else {
+                let (ends, says) = try CrewLauncher.revokeEnds(root: root, session: session, on: connection, host: .live, notes: notes)
+                return .init(ends: ends, says: says)
+            }
+            return try CrewLauncher.revocation(root: root, appSpace: self.appSpaceID(of: space), session: session, on: connection, host: .live,
+                                               hostsAcceptance: .files(in: CrewHostsAcceptance.directory(in: runtimeRoot)), notes: notes)
+        }
+    }
+
+    /// Ends what the person confirmed (`CrewLauncher.revoke`), and starts the crew again unless they chose not to. Nothing of the layout is read
+    /// before the end: it needs core's list.
+    func revokeCrewAccess(root directory: String, space: String, confirmed: String, expected: [CrewLauncher.Revocation.Role]?, startsAgain: Bool,
+                          crewCLI: URL = CrewRuntime.bundledCLI, runtimeRoot: URL = HerdrRuntimePaths.supportRoot, cancellation: ProcessCancellation?,
+                          tools: CrewLauncher.Tools = .live, progress: @escaping @Sendable (String) -> Void) async throws -> CrewReply {
+        try checkLocalCrewTarget()
+        let session = target.arguments[2]
+        return try await BlockingWork.run(limited: false) {
+            let root = try CrewManifest.mainRootBlocking(of: directory)
+            let (connection, isOwn) = try self.revokeConnection()
+            defer { if isOwn { connection.close() } }
+            let reply = try CrewLauncher.revoke(root: root, space: space, appSpace: self.appSpaceID(of: space), confirmed: confirmed, expected: expected,
+                                                startsAgain: startsAgain, on: connection, hc: self.target.executable, session: session, crewCLI: crewCLI,
+                                                runtimeRoot: runtimeRoot, cancellation: cancellation, tools: tools, reconnect: { try self.connect() },
+                                                progress: progress)
+            // Files the terminals it made; reconciliation does it too, when the app connects again.
+            try? self.mutate { _, _ in () }
+            return reply
+        }
+    }
+
+    /// What the machine picker of the crew of `directory` offers. Core is asked for its machines, and no machine for anything.
+    func crewPlacements(root directory: String) async throws -> CrewPlacementFacts {
+        try checkLocalCrewTarget()
+        return try await BlockingWork.run { try self.crewPlacementsNow(root: directory) }
+    }
+
+    @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
+    func crewPlacementsNow(root directory: String) throws -> CrewPlacementFacts {
+        let connection = try connectedCrewSession()
+        let root = try CrewManifest.mainRootBlocking(of: directory)
+        let (manifest, _) = try CrewPlanner.load(root: root)
+        let common = try CrewRoot.commonDirectory(of: root, git: CrewManifest.workspaceGit)
+        return CrewPlacementFacts(hosts: CrewHostsStore.load(path: CrewBoardPath.join(common, CrewHosts.file)),
+                                  machines: try? CrewMachines.list(on: connection, timeout: 3), writer: manifest.board.writer,
+                                  roles: manifest.roles.map(\.name), worktreeRoles: Set(manifest.roles.filter(\.worktree).map(\.name)), session: target.arguments[2])
+    }
+
     /// Puts `role` on a machine, or on this Mac when `place` is nil (`CrewPlacementChange.save`). `accepted` moves it although its machine did not answer.
     func placeCrewRole(_ role: String, from machine: String?, to place: CrewPlacementChange.Place?, accepted: CrewPlacementChange.Unanswered? = nil,
                        root directory: String, runtimeRoot: URL = HerdrRuntimePaths.supportRoot,

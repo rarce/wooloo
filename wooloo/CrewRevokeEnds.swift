@@ -58,6 +58,20 @@ struct CrewRevokeEnds: Codable, Equatable, Sendable {
         highest = terminals.compactMap { Self.number(of: $0.address) }.max() ?? 0
     }
 
+    /// The hub that a start noted, for when core's list can't be read. Which terminals came later is not known then, so none counts as a hub made since:
+    /// one that carries the mark is said and left alone (`Found.markedSince`), as any that the person did not confirm.
+    init(noted hub: CrewHubNotes.Note, crew: String, hubRole: String?, core: String, root: String?, hosts: CrewHosts?, manifest: String?) {
+        self.root = root
+        self.hosts = hosts.map(Hosts.init)
+        self.manifest = manifest
+        self.core = core
+        self.crew = crew
+        self.hubRole = hubRole ?? hub.role
+        hubs = [Item(address: hub.address, createdMs: hub.createdMs)]
+        records = []
+        highest = .max
+    }
+
     var isEmpty: Bool { hubs.isEmpty && records.isEmpty }
 
     // MARK: What the person confirms

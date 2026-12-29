@@ -28,7 +28,7 @@ final class ViewSnapshotTests: XCTestCase {
     /// until asynchronous loads settle: once `ready`, `settle` captures in a row, 0.1 s apart,
     /// must match the one before. A spinner drawn offscreen does not move, so views that show
     /// one while loading pass a `ready` that checks their model.
-    private func render<Content: View>(_ content: Content, size: NSSize, settle: Int = 1,
+    private func render<Content: View>(_ content: Content, size: NSSize, theme: WoolooTheme = ViewSnapshotTests.theme, settle: Int = 1,
                                        ready: () -> Bool = { true }) -> NSBitmapImageRep {
         let defaults = snapshotDefaults ?? .standard
         // These snapshots cover layout with fixed fixtures. Inline blame includes live commit ages
@@ -55,16 +55,16 @@ final class ViewSnapshotTests: XCTestCase {
         defer { EditorDiskClock.clockFormat = savedClock }
         let host = NSHostingView(rootView: content
             .defaultAppStorage(defaults)
-            .environment(\.woolooTheme, Self.theme)
+            .environment(\.woolooTheme, theme)
             .environment(\.woolooTypography, WoolooTypography())
-            .preferredColorScheme(Self.theme.colorScheme)
+            .preferredColorScheme(theme.colorScheme)
             .frame(width: size.width, height: size.height)
             // Views that leave their background to the window, such as the settings sheet.
             .background(SwiftUI.Color(nsColor: .windowBackgroundColor)))
         host.frame = NSRect(origin: .zero, size: size)
         let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.appearance = NSAppearance(named: Self.theme.isDark ? .darkAqua : .aqua)
+        window.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
         window.contentView = host
         rendered = host
         defer { window.close(); rendered = nil }
@@ -240,6 +240,203 @@ final class ViewSnapshotTests: XCTestCase {
             attachment.name = "crew-" + state + ".png"
             attachment.lifetime = .keepAlways
             add(attachment)
+        }
+    }
+
+    private func attach(_ bitmap: NSBitmapImageRep, _ name: String) throws {
+        let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
+        attachment.name = name + ".png"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    /// Each picture is attached to the results, in a dark and a light theme, at the sheet's usual size and at its smallest with long names.
+    private func eachLook(_ sizes: (usual: NSSize, small: NSSize), _ body: @MainActor (_ theme: WoolooTheme, _ size: NSSize, _ long: Bool, _ name: String) throws -> Void) throws {
+        for id in [WoolooTheme.fallbackID, "catppuccin-latte"] {
+            let theme = try XCTUnwrap(WoolooTheme.named(id)), tone = theme.isDark ? "dark" : "light"
+            try body(theme, sizes.usual, false, tone)
+            try body(theme, sizes.small, true, tone + "-small")
+        }
+    }
+
+    func testRevokeSheetStates() throws {
+        try eachLook((NSSize(width: 560, height: 460), NSSize(width: 440, height: 340))) { theme, size, long, look in
+            let lead = long ? "release-coordinator-and-integration-lead" : "lead", dev = long ? "backend-developer-for-the-payments-service" : "dev"
+            let machine = long ? "build-server-in-the-frankfurt-office" : "build-box"
+            let space = CrewSpace(id: "revoke", label: long ? "A Space whose name goes on for longer than anyone would like it to" : "Release review",
+                                  root: "/workspace/review", context: "fixture", backend: CoreSessionBackend(target: .local(hc: "/unused", session: "fixture")))
+            func ends(_ hubs: [String]) -> CrewRevokeEnds {
+                CrewRevokeEnds(terminals: hubs.map { CrewPlanTerminal(address: $0, state: "live", labels: ["crew.project": "crew-1", "crew.remote": "1"]) },
+                               crew: "crew-1", hubRole: lead, core: "core-1", root: space.root, hosts: nil, manifest: nil)
+            }
+            let placed = "\(dev) is still placed on \(machine), so it gets access to \(lead)'s new terminal. To keep \(machine) out, take \(dev) off it first."
+            let first = CrewLauncher.Revocation(ends: ends(["t3"]), says: [placed])
+            var whole = first
+            whole.lead = "resume (session 1)"
+            whole.replaceIfIdle = [.init(role: dev, machine: machine, address: "\(machine)/t2", session: "2")]
+            whole.strays = [long ? "old-laptop-that-nobody-uses-any-more" : "old-laptop"]
+            let done = CrewReply.native(root: space.root)
+            var revoked = done
+            revoked.warnings = ["Revoked: \(lead)'s terminal was ended, and 1 record of an ended terminal was removed.", "\(dev) was started again on \(machine), which has access to \(lead)'s new terminal."]
+            // What a look that never ends, or a machine that does not answer, leaves on the screen.
+            func hang() async throws -> CrewLauncher.Revocation { try await Task.sleep(for: .seconds(3600)); throw CancellationError() }
+            @MainActor func show(_ state: String, _ work: CrewRevokeModel.Work, confirming: Bool = false,
+                                 until ready: @escaping @MainActor (CrewRevokeModel) -> Bool) throws {
+                let model = CrewRevokeModel()
+                model.announce = { _ in }
+                var asked = false
+                let bitmap = render(CrewRevokeSheet(space: space, model: model, work: work), size: size, theme: theme, settle: 2) {
+                    if confirming, !asked, model.phase == .ready, let shown = model.revocation?.ends {
+                        asked = true
+                        Task { await model.revoke(shown, work) }
+                    }
+                    return ready(model)
+                }
+                try attach(bitmap, "crew-revoke-\(state)-\(look)")
+            }
+            let answers: @MainActor (Bool) async throws -> CrewLauncher.Revocation = { $0 ? whole : first }
+            let refuse: @MainActor (String, [CrewLauncher.Revocation.Role]?, Bool, ProcessCancellation, @escaping @Sendable (String) -> Void) async throws -> CrewReply
+                = { _, _, _, _, _ in throw CancellationError() }
+            try show("asking", .init(look: { asks in asks ? try await hang() : first }, revoke: refuse)) { $0.phase == .ready }
+            try show("ready", .init(look: answers, revoke: refuse)) { $0.isComplete }
+            try show("nothing", .init(look: { _ in .init(ends: ends([]), says: []) }, revoke: refuse)) { $0.isComplete }
+            // The words are the launcher's own: core that can't be reached, and so no list and no note. That folder has no crew, so the role's name is put here.
+            var unread = ""
+            do {
+                let core = FakeCore()
+                core.repliesTooLarge = { ["events.subscribe", "terminal.list"].contains($0.method) }
+                let connection = CoreConnection(transport: core.connect())
+                try connection.open()
+                defer { connection.close() }
+                XCTAssertThrowsError(try CrewLauncher.revokeEnds(root: "/private/tmp", session: "wooloo", on: connection, host: .live)) { unread = $0.localizedDescription }
+            }
+            try show("commands", .init(look: { _ in throw CrewLauncher.Failure(unread.replacingOccurrences(of: "the lead's", with: "\(lead)'s")) }, revoke: refuse)) { $0.problem != nil }
+            try show("running", .init(look: answers, revoke: { _, _, _, _, said in
+                said("Waiting for a message to \(dev) on \(machine) to end")
+                _ = try await hang()
+                return done
+            }), confirming: true) { $0.phase == .running("Waiting for a message to \(dev) on \(machine) to end", stopping: false) }
+            @MainActor func ended(_ model: CrewRevokeModel) -> Bool { if case .done = model.phase { true } else { false } }
+            try show("revoked", .init(look: answers, revoke: { _, _, _, _, _ in revoked }), confirming: true, until: ended)
+            try show("failed", .init(look: answers, revoke: { _, _, _, _, _ in
+                throw CrewLauncher.Failure("\(lead)'s terminal was ended, but another command was still changing this crew and may have given access again. Revoke again. "
+                    + "A message to \(dev) on \(machine) is still being sent: it may be typed there after this.")
+            }), confirming: true, until: ended)
+        }
+    }
+
+    /// The Crew tab with roles on other machines: one that is well, one that can't reach the lead, one whose machine is not connected, one that is not
+    /// listed, and an old copy of a role.
+    func testCrewRosterWithMachines() throws {
+        try eachLook((NSSize(width: 276, height: 520), NSSize(width: 176, height: 900))) { theme, size, long, look in
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(".herdr"), withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            _ = try WorkspaceFiles.run("/usr/bin/git", ["-C", root.path, "init", "-q"], limit: 4096)
+            let suffix = long ? "-for-the-payments-service" : "", machine = long ? "-in-the-frankfurt-office" : ""
+            let roles = ["lead"] + ["dev", "qa", "docs", "ops"].map { $0 + suffix }
+            let definition = "version=1\n[workspace]\nlabel=\"Release review\"\n[board]\nwriter=\"lead\"\ntab=\"status\"\n"
+                + roles.map { "[[roles]]\nname=\"\($0)\"\nprompt=\"Work.\"\n" }.joined()
+            try definition.write(to: root.appendingPathComponent(".herdr/crew.toml"), atomically: true, encoding: .utf8)
+            var hosts = CrewHosts()
+            for (role, name) in zip(roles.dropFirst(), ["build-box", "studio", "mini", "rack"]) {
+                hosts = try hosts.placing(role: role, on: name + machine, root: "/srv/review")
+                hosts = try hosts.launched(XCTUnwrap(hosts.placement(on: name + machine)), on: name + machine, by: "fixture", core: name)
+            }
+            try hosts.encode().write(to: root.appendingPathComponent(".git/" + CrewHosts.file), atomically: true, encoding: .utf8)
+            let core = FakeCore(), crew = try CrewNative.inspect(root.path).crew
+            func terminal(_ address: String, _ role: String, _ state: String, hub: String? = nil) -> CoreTerminal {
+                var labels = ["crew.project": crew, "crew.tab": role, "crew.core": address == "t1" ? "aaaa" : "bbbb"]
+                if let hub { labels.merge(["crew.hub": hub, "crew.hub.core": "aaaa", "crew.hub.server": core.coreID, "crew.hub.session": "fixture"]) { $1 } }
+                return CoreTerminal(address: address, labels: labels, state: "live", status: CoreStatus(state: state, app: "claude", msg: nil, title: nil))
+            }
+            core.lock.withLock {
+                core.terminals += [terminal("t1", "lead", "working"), terminal("build-box\(machine)/t2", roles[1], "working", hub: "t1"),
+                                   terminal("studio\(machine)/t4", roles[2], "idle", hub: "t9"), terminal("old-laptop\(machine)/t7", roles[4], "idle", hub: "t1")]
+                core.machines = [("build-box", "connected"), ("studio", "connected"), ("mini", "down"), ("rack", "connected"), ("old-laptop", "connected")].map {
+                    ["name": $0.0 + machine, "state": $0.1, "id": $0.0]
+                }
+            }
+            let backend = CoreSessionBackend(target: .local(hc: "/unused", session: "fixture"), makeTransport: { _ in core.connect() })
+            _ = try backend.connection()
+            defer { backend.disconnect() }
+            let space = CrewSpace(id: "roster", label: "Release review", root: root.path, context: "local", backend: backend)
+            let model = CrewBoardModel()
+            let panel = CrewRosterPanel(space: space, unavailable: "", editing: false, boardModel: model, start: CrewStartModel(), restart: CrewRestartModel(),
+                                        manage: { _, _ in }, focus: { _ in false })
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(8).background(theme.sidebarBackground)
+            try attach(render(panel, size: size, theme: theme, settle: 3) { core.callsTo("machine.list").count > 0 }, "crew-roster-machines-\(look)")
+        }
+    }
+
+    /// The access that a start gives to a machine, before the person accepts it.
+    func testCrewMachineConsent() throws {
+        try eachLook((NSSize(width: 860, height: 600), NSSize(width: 700, height: 480))) { theme, size, long, look in
+            let lead = long ? "release-coordinator-and-integration-lead" : "lead", dev = long ? "backend-developer-for-the-payments-service" : "dev"
+            let machines = long ? ["build-server-in-the-frankfurt-office", "second-build-server-in-the-frankfurt-office"] : ["build-box"]
+            let space = CrewSpace(id: "consent", label: "Release review", root: "/workspace/review", context: "fixture",
+                                  backend: CoreSessionBackend(target: .local(hc: "/unused", session: "fixture")))
+            var planned = false
+            let view = CrewSpaceView(space: space, previewOnOpen: true, request: { operation, _, _, _ in
+                var payload: [String: Any] = ["version": 1, "root": space.root, "crew": "crew-1", "supported": true, "exists": true, "revision": "one",
+                                              "writer": lead, "instances": [], "actions": [], "warnings": [],
+                                              "roles": [["name": lead, "agent": "claude"], ["name": dev, "agent": "claude"]]]
+                if operation == .plan {
+                    planned = true
+                    payload["preview"] = "reviewed"
+                    payload["actions"] = [["role": lead, "action": "create"], ["role": dev, "action": "create"]]
+                    payload["consents"] = machines.map { ["machine": $0, "hub": lead, "text": CrewHostsConsent.text(machine: $0, hub: lead)] }
+                    payload["consentsFingerprint"] = "one"
+                }
+                return try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject: payload))
+            }, focus: { _ in false })
+            try attach(render(view, size: size, theme: theme, settle: 2) { planned }, "crew-consent-\(look)")
+        }
+    }
+
+    /// The Machine page of a role, in the sheet: what is chosen, what a machine that doesn't answer asks, what came of it, and the lead, which stays.
+    func testCrewMachinePage() throws {
+        try eachLook((NSSize(width: 860, height: 600), NSSize(width: 700, height: 480))) { theme, size, long, look in
+            let lead = long ? "release-coordinator-and-integration-lead" : "lead", dev = long ? "backend-developer-for-the-payments-service" : "dev"
+            let suffix = long ? "-in-the-frankfurt-office" : "", box = "build-box" + suffix, studio = "studio" + suffix
+            let space = CrewSpace(id: "machines", label: "Release review", root: "/workspace/review", context: "fixture",
+                                  backend: CoreSessionBackend(target: .local(hc: "/unused", session: "fixture")))
+            let payload: [String: Any] = ["version": 1, "root": space.root, "crew": "crew-1", "supported": true, "exists": true, "revision": "one", "writer": lead,
+                                          "instances": [], "actions": [], "warnings": [], "roles": [["name": lead, "agent": "claude"], ["name": dev, "agent": "claude"]]]
+            let reply = try JSONDecoder().decode(CrewReply.self, from: JSONSerialization.data(withJSONObject: payload))
+            var hosts = try CrewHosts().placing(role: dev, on: box, root: "/srv/review")
+            hosts = try hosts.launched(XCTUnwrap(hosts.placement(on: box)), on: box, by: "fixture", core: "box-1")
+            let machines = [CrewMachines.Machine(name: box, state: "unreachable", id: "box-1"), .init(name: studio, state: "connected", id: "studio-1")]
+            let place = CrewPlacementChange.Place(machine: studio, root: "/srv/review")
+            let moved = try CrewHosts().placing(role: dev, on: studio, root: "/srv/review")
+            let question = CrewPlacementChange.Unanswered(role: dev, machine: box, now: box, why: .silent, hub: lead)
+            @MainActor func show(_ state: String, role: String, hosts: CrewHosts, choosing: Bool = false, _ outcome: CrewPlacementChange.Outcome? = nil,
+                                 until ready: @escaping @MainActor (CrewPlacementModel) -> Bool) throws {
+                let model = CrewPlacementModel(), facts = CrewPlacementFacts(hosts: .hosts(hosts), machines: machines, writer: lead, roles: [lead, dev])
+                model.announce = { _ in }
+                let work = CrewPlacementModel.Work(load: { facts }, save: { _, _, _, _ in
+                    guard let outcome else { try await Task.sleep(for: .seconds(3600)); throw CancellationError() }
+                    return outcome
+                })
+                var view = CrewSpaceView(space: space, initialRole: role, request: { _, _, _, _ in reply }, focus: { _ in false }, placements: work, placement: model)
+                view.opensMachinePage = true
+                var asked = false
+                let bitmap = render(view, size: size, theme: theme, settle: 2) {
+                    if choosing, !asked, model.facts != nil {
+                        asked = true
+                        model.choose(.init(machine: place.machine, folder: place.root), for: role)
+                        if state != "chosen" { Task { await model.save(role, to: place, work) } }
+                    }
+                    return ready(model)
+                }
+                try attach(bitmap, "crew-machine-\(state)-\(look)")
+            }
+            try show("lead", role: lead, hosts: CrewHosts()) { $0.facts != nil }
+            try show("here", role: dev, hosts: CrewHosts()) { $0.facts != nil }
+            try show("chosen", role: dev, hosts: hosts, choosing: true) { $0.pending == [dev] }
+            try show("checking", role: dev, hosts: hosts, choosing: true) { $0.saving != nil }
+            try show("unanswered", role: dev, hosts: hosts, choosing: true, .unanswered(question)) { $0.questions[dev] != nil }
+            try show("saved", role: dev, hosts: hosts, choosing: true, .saved(moved, warnings: ["\(box) keeps its access to \(lead) until you press Revoke"])) { $0.said[dev] != nil }
         }
     }
 

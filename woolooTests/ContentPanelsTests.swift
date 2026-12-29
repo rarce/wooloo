@@ -639,6 +639,11 @@ final class ContentPanelsTests: XCTestCase {
                        ["Manage Crew…", "Crew Board…"])
         XCTAssertEqual(CrewRosterAction.actions(exists: nil, supported: false).map(\.title),
                        ["Manage Crew…", "Crew Board…"])
+        // Whatever else is offered: a crew wooloo can't edit, or whose plan is refused, can still have a machine that reaches this Mac.
+        for supported in [true, false] {
+            XCTAssertEqual(CrewRosterAction.actions(exists: true, supported: supported, givesAccess: true).last?.title, "Revoke Machine Access…")
+        }
+        XCTAssertEqual(CrewRosterAction.actions(exists: nil, supported: false, givesAccess: true).last, .revoke)
     }
 
     // MARK: Behaviour of the sheet
@@ -767,6 +772,45 @@ final class ContentPanelsTests: XCTestCase {
         XCTAssertEqual(reviewer.spokenState, "not running, the board says blocked")
         XCTAssertNil(lead.notRunningLine)
         XCTAssertEqual(lead.spokenState, "working")
+    }
+
+    /// A role on a machine is a row like the others: its state is its terminal's, which can't be opened nor restarted from here.
+    func testARoleOnAMachineIsARowWithNothingToOpen() throws {
+        let place = CrewRosterStar.Place(machine: "build-box", address: "build-box/t2", openCommand: "hc attach build-box/t2")
+        let far = roleTerminal("build-box/t2", role: "dev", state: "blocked", labels: [CrewRestart.versionLabel: "2.1.0"])
+        let row = try XCTUnwrap(CrewRoster.rows(roles: ["dev"], writer: nil, terminals: [far], board: nil, installed: .init(2, 2, 0),
+                                                star: CrewRosterStar(places: ["dev": place])).first)
+        XCTAssertTrue(row.live)
+        XCTAssertTrue(row.needsYou)
+        XCTAssertEqual(row.addresses, [])
+        XCTAssertNil(row.restart)
+        XCTAssertEqual(row.place, place)
+        XCTAssertNil(row.notRunningLine)
+        XCTAssertNil(row.placeLine)
+        XCTAssertNil(CrewRoster.writerAddress(writer: "dev", terminals: [far]))
+        XCTAssertEqual(CrewBoardWords.terminalLine(tab: "dev", state: "live", machine: "build-box"), "dev on build-box · live")
+    }
+
+    /// Its restart names the machine, and never a newer Claude: no machine is asked which one it has.
+    func testARoleOnAMachineOffersItsRestartOnlyInItsOwnTerminal() throws {
+        func offer(canRestart: Bool = true, at address: String = "build-box/t2", state: String = "idle") throws -> CrewRestart.Offer? {
+            var far = CoreTerminal(address: address, labels: ["crew.tab": "dev", "crew.kind": "claude", "crew.session": "s-dev",
+                                                              CrewRestart.versionLabel: "2.1.0", CrewRestart.pidLabel: "200"],
+                                   status: CoreStatus(state: state, app: "claude-code", msg: nil, title: nil))
+            far.pid = 100
+            far.foreground = CoreTerminal.Foreground(cwd: nil, argv: ["claude", "--resume", "s-dev", "-n", "dev"], pid: 200)
+            let place = CrewRosterStar.Place(machine: "build-box", address: "build-box/t2", canRestart: canRestart)
+            let rows = CrewRoster.rows(roles: ["dev"], writer: nil, terminals: [far], board: nil, installed: .init(2, 2, 0), star: .init(places: ["dev": place]))
+            XCTAssertEqual(CrewRestart.idleRoles(rows, role: \.name, offer: { $0.restart }), [], "Restart Idle Roles is for this Mac")
+            return try XCTUnwrap(rows.first).restart
+        }
+        let ready = try XCTUnwrap(offer())
+        XCTAssertEqual(ready.title, "Restart Claude on build-box")
+        XCTAssertTrue(ready.isReady)
+        XCTAssertNil(ready.caption)
+        XCTAssertEqual(try offer(state: "working")?.unavailable, "Can't restart now: working")
+        XCTAssertNil(try offer(canRestart: false), "the row says what to do")
+        XCTAssertNil(try offer(at: "other-box/t2"))
     }
 
     func testARoleReadsHerdrSeenLikeTheAgentInbox() throws {

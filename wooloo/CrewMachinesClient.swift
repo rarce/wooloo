@@ -73,6 +73,12 @@ extension CrewMachines {
         var all: [String: Presence] { lock.withLock { held } }
     }
 
+    /// The version of the machine's `claude`; nil when it can't be told.
+    static func claudeVersion(on connection: CoreConnection, machine: String) -> String? {
+        guard let answer = try? exec(on: connection, machine: machine, line: claudeVersionLine, timeout: 10), answer.succeeded else { return nil }
+        return answer.stdout.split(whereSeparator: \.isNewline).first.map(String.init)
+    }
+
     /// Asks `machine` about `root`: nil when the answer cannot be told (it did not run, or printed something else).
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func probe(on connection: CoreConnection, machine: String, root: String) throws -> Probe? {

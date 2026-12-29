@@ -104,7 +104,7 @@ extension CrewPlanner {
     /// The main checkout of the repository that `directory` is in, read from its files as Git does: the nearest `.git` above it, which is the
     /// common directory, or in a worktree a file that names the worktree's own (`gitdir:`), which names the common one (`commondir`). Nil for a
     /// repository whose common directory is not the `.git` of a checkout. What it returns is not checked here.
-    private static func mainCheckout(of directory: String) -> String? {
+    static func mainCheckout(of directory: String) -> String? {
         func firstLine(_ path: String) -> String? {
             var status = stat()
             guard stat(path, &status) == 0, status.st_mode & S_IFMT == S_IFREG, status.st_size <= 8192,
