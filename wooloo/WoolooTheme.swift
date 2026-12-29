@@ -268,8 +268,11 @@ extension WoolooTheme {
     /// `success` as text.
     var successText: Color { addedText }
 
+    /// `accent` as text.
+    var accentText: Color { stateText(\.accent) }
+
     /// The lines and dots of the History graph: the Space's own branch, and everything else.
-    var graphOwnLine: Color { stateText(\.accent) }
+    var graphOwnLine: Color { accentText }
     var graphLine: Color { dimText }
 
     private func stateText(_ hue: KeyPath<HerdrPalette, UInt32>) -> Color {

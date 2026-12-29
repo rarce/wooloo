@@ -545,6 +545,33 @@ final class WorkspaceCommitBoxTests: XCTestCase {
         }
     }
 
+    /// GitHub's section puts the pull request of the checked out branch first, so the bar says which one it is.
+    func testTheBarSaysWhichBranchIsCheckedOut() async throws {
+        let sandbox = try WorkspaceGitSandbox()
+        defer { sandbox.tearDown() }
+        let repo = try sandbox.repository("repo", files: ["a.txt": "one\n"])
+        try sandbox.sh("git checkout -q -b topic/one", in: "repo")
+        var branches: [String?] = []
+        func bar(_ token: Int) -> some View {
+            WorkspaceGitBar(location: repo, reloadToken: token, changes: nil, onChange: {}, onOpenWorktree: nil, onError: { _, _ in },
+                            onBranch: { branches.append($0) }).frame(width: 300, height: 40)
+        }
+        let host = NSHostingView(rootView: bar(0))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 40), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        await waitUntil("the first branch") { branches.last == "topic/one" }
+        try sandbox.sh("git checkout -q -b topic/two", in: "repo")
+        host.rootView = bar(1)
+        await waitUntil("the next branch") { branches.last == "topic/two" }
+        try sandbox.sh("git checkout -q --detach", in: "repo")
+        host.rootView = bar(2)
+        await waitUntil("no branch") { branches.last == .some(nil) && branches.count > 3 }
+        XCTAssertEqual(branches, [nil, "topic/one", "topic/two", nil])
+    }
+
     /// History and Branches list no changes, so they have no commit box, and Changes gives it back as it was. Through Explorer
     /// itself: which tab is open is its own state, and its listing's `showsChanges` stays on over both.
     func testATypedMessageSurvivesLeavingChanges() async throws {
