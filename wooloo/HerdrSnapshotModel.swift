@@ -165,6 +165,9 @@ struct HerdrAgent: Decodable, Equatable, Identifiable, Sendable {
     /// What it asks while it is blocked, when that is known (never decoded): from its report in herdr-core, from its screen
     /// when Herdr missed the question (`TUIQuestionWatch`).
     var question: AgentQuestion? = nil
+    /// What the agent works on, as herdr-core's terminal title says it; empty when it says nothing (never decoded). Nil from
+    /// the TUI, whose titles are in the fields above.
+    var topic: String? = nil
 
     /// Tells an agent from another one that runs later in the same pane.
     struct Identity: Equatable, Sendable {
@@ -188,11 +191,30 @@ struct HerdrAgent: Decodable, Equatable, Identifiable, Sendable {
         let status = agentStatus ?? "unknown"
         return stateLabels?[status] ?? status
     }
-    var detail: String? {
-        for value in [tokens?["summary"], title, terminalTitleStripped] {
-            if let value, !value.isEmpty, value != displayName { return value }
+    var detail: String? { reported ?? [terminalTitleStripped].compactMap { $0 }.first { !$0.isEmpty && $0 != displayName } }
+    /// What an integration says of the agent, in whatever state it is.
+    private var reported: String? {
+        [tokens?["summary"], title].compactMap { $0 }.first { !$0.isEmpty && $0 != displayName }
+    }
+    /// What it works on. While it asks, never the question.
+    var task: String? {
+        if let topic { return topic.isEmpty ? nil : topic }
+        if let reported, reported != says { return reported }
+        // The program's own title is its task, unless it only names the program or a folder.
+        let titled = CoreNaming.topic(of: terminalTitleStripped, program: CoreProgram.resolve(app: agent, argv: []))
+        return titled == says || titled == displayName ? nil : titled
+    }
+    /// What it asks, or why it failed.
+    var says: String? {
+        switch AgentState(agentStatus) {
+        case .blocked:
+            // Herdr's TUI passes on no question: only what an integration reported may be one, never the terminal's title.
+            guard let question else { return topic == nil ? reported : detail }
+            return question.text.flatMap { $0.isEmpty ? nil : $0 } ?? AgentStatusRules.blockedDetail(kind: question.kind)
+        // From the TUI an error's only words may be the task's.
+        case .error: return topic == nil ? nil : detail
+        default: return nil
         }
-        return nil
     }
 
     enum CodingKeys: String, CodingKey {

@@ -52,8 +52,8 @@ private struct DestinationContentView: View {
     @State private var revokeSpace: CrewSpace?
     /// The crew Space that was selected last, for a Revoke once the connection is lost.
     @State private var lastCrew: CrewSpace?
-    /// The waiting and finished rows the list reports as not fully in view (#500); `AgentQueues` decides what that shows.
-    @State private var agentRowsNotInView: Set<String> = []
+    /// What the Crew tab offers in the header's "⋯" menu.
+    @State private var crewMenu: CrewRosterMenu?
     private struct AgentNavigationNotice {
         let id = UUID()
         let message: String
@@ -61,7 +61,7 @@ private struct DestinationContentView: View {
         var disconnected = false
     }
     @State private var agentNavigationNotice: AgentNavigationNotice?
-    /// The row the "Needs you" jump went to, outlined for a moment.
+    /// The row the focus went to after the filters were cleared, outlined for a moment.
     @State private var flashedAgent: String?
     /// What `SidebarMeterFit` measures: HOST and QUOTAS as the user keeps them, the notice above
     /// them, and what the list shows before the first agent row.
@@ -74,8 +74,6 @@ private struct DestinationContentView: View {
     @FocusState private var keyboardFocusedAgent: String?
     @AccessibilityFocusState(for: .voiceOver) private var voiceOverFocusedAgent: String?
     @State private var focusAfterFilterReset = false
-    /// The agent row to move to once the Agents tab replaces the Crew or Board tab.
-    @State private var focusAfterShowingAgents: String?
     @State private var agentsTab: AgentsSectionTab = .agents
     @State private var previewCrew = false
     @State private var bringUpCrew = false
@@ -647,7 +645,7 @@ private struct DestinationContentView: View {
         return VStack(alignment: .leading, spacing: 0) {
             let groups = AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: agentsInSelectedSpaceOnly,
                                                              followHerdrView: followsHerdrAgentView))
-            let queues = agentQueues(groups)
+            let queues = AgentQueues(all: allAgentGroups, listed: groups.all)
             ScrollViewReader { proxy in
                 VStack(alignment: .leading, spacing: 0) {
                     let firstVisiblePane = groups.all.first?.paneID
@@ -662,7 +660,7 @@ private struct DestinationContentView: View {
                                ? min(spacesHeight + SidebarMeterFit.padding, max(typography.metric(96), height * 0.42))
                                : nil)
                         .fixedSize(horizontal: false, vertical: true)
-                        agentsHeaderSection(groups)
+                        agentsHeaderSection(queues, proxy: proxy)
                             .padding(.horizontal, SidebarMeterFit.padding)
                             .padding(.top, SidebarMeterFit.sectionSpacing)
                             .padding(.bottom, SidebarMeterFit.rowSpacing)
@@ -670,11 +668,6 @@ private struct DestinationContentView: View {
                             agentsTabBody(groups, queues)
                                 .padding(.horizontal, SidebarMeterFit.padding)
                                 .padding(.bottom, SidebarMeterFit.padding)
-                        }
-                        .onChange(of: activeAgentsTab) { _, tab in
-                            guard tab == .agents, let pane = focusAfterShowingAgents else { return }
-                            focusAfterShowingAgents = nil
-                            moveFocusToAgentRow(pane, using: proxy)
                         }
                         .onChange(of: focusAfterFilterReset) { _, requested in
                             guard requested else { return }
@@ -686,17 +679,6 @@ private struct DestinationContentView: View {
                     }
                     // A floor for when even the summaries leave little room.
                     .frame(minHeight: min(agentRowsHeight, height / 2))
-                    // Crew and Board hide the agent list, so there the jump is always on offer; otherwise it is when a
-                    // waiting (or finished) row is out of view. `AgentQueues` decides; this only draws and goes.
-                    if queues.needsYou != nil || queues.ready != nil {
-                        Divider()
-                        if let needsYou = queues.needsYou {
-                            queueButton(.needsYou, needsYou, proxy: proxy)
-                        }
-                        if let ready = queues.ready {
-                            queueButton(.ready, ready, proxy: proxy)
-                        }
-                    }
                 }
             }
             // The list is what the window is for: HOST and QUOTAS give way to it.
@@ -863,19 +845,31 @@ private struct DestinationContentView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { spacesHeight = $0 }
     }
 
-    private func agentsHeaderSection(_ groups: AgentListGroups) -> some View {
+    /// The same line over the three tabs: who waits and who finished, in any of them, then what the tab itself offers.
+    private func agentsHeaderSection(_ queues: AgentQueues, proxy: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: SidebarMeterFit.rowSpacing) {
             HStack(spacing: 0) {
-                // Where Crew applies, the Agents tab below carries the icon.
-                sectionTitle("AGENTS", icon: crewApplies ? nil : "terminal")
-                    .layoutPriority(1)
-                Spacer()
-                if !showsNonAgentTab { agentFilters }
+                agentsTitle
+                Spacer(minLength: 0)
+                Group {
+                    if queues.needsYou > 0 {
+                        AgentCounterButton(alert: .request, count: queues.needsYou) { openNextAgent("next_waiting_agent", proxy: proxy) }
+                    }
+                    if queues.ready > 0 {
+                        AgentCounterButton(alert: .done, count: queues.ready) { openNextAgent("next_finished_agent", proxy: proxy) }
+                    }
+                }
+                .disabled(!herdr.isConnected)
+                switch activeAgentsTab {
+                case .agents: agentSpaceFilter
+                case .crew: crewActions
+                case .board: boardActions
+                }
             }
             // The same switch as Files/Changes and Issues/Pull Requests, where Crew can run.
             if crewApplies {
                 PanelTabStrip(
-                    tabs: PanelTab.agents(crewDecisions: crewDecisionCount, showBoard: showsCrewBoardTab),
+                    tabs: PanelTab.agents(showBoard: showsCrewBoardTab),
                     selection: Binding(
                         get: { activeAgentsTab.rawValue },
                         set: { agentsTab = AgentsSectionTab(rawValue: $0) ?? .agents }
@@ -885,19 +879,98 @@ private struct DestinationContentView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Agents section")
             }
-            if !showsNonAgentTab, let scope = agentScopeCaption {
-                Text(scope)
-                    .font(.system(size: typography.caption))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .padding(.horizontal, 8)
-                    .padding(.top, 3)
-                    .help(scope)
-                    .accessibilityLabel(agentScopeSpoken ?? scope)
+            if !showsNonAgentTab, agentScopeCaption != nil || herdr.agentViewState?.label != nil {
+                HStack(spacing: 6) {
+                    if let scope = agentScopeCaption {
+                        Text(scope)
+                            .font(.system(size: typography.caption))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(scope)
+                            .accessibilityLabel(agentScopeSpoken ?? scope)
+                    }
+                    Spacer(minLength: 0)
+                    agentViewMenu
+                }
+                .padding(.horizontal, 8)
+                .padding(.top, 3)
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { agentsHeaderHeight = $0 }
+    }
+
+    /// Crew and Board are the selected Space's, and say which where it fits.
+    @ViewBuilder private var agentsTitle: some View {
+        let title = sectionTitle("AGENTS", icon: nil).fixedSize()
+        if showsNonAgentTab, let space = selectedWorkspace?.label {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    title
+                    Text(space)
+                        .font(.system(size: typography.caption))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(minWidth: 40, idealWidth: 40, maxWidth: .infinity, alignment: .leading)
+                }
+                title
+            }
+            .help(space)
+        } else {
+            title
+        }
+    }
+
+    private func openNextAgent(_ command: String, proxy: ScrollViewProxy) {
+        commands.perform(command)
+        // Only as far as the row needs to be in view.
+        if !showsNonAgentTab, let pane = herdr.selectedPaneID { proxy.scrollTo(pane) }
+    }
+
+    @ViewBuilder private var crewActions: some View {
+        if let space = selectedCrew, let crewMenu, crewMenu.identity == space.identity {
+            headerMenu("Crew Actions") {
+                ForEach(crewMenu.actions, id: \.self) { action in
+                    if action == .revoke { Divider() }
+                    Button(action.title) {
+                        switch action {
+                        case .board: boardSpace = space
+                        case .revoke: revokeSpace = space
+                        case .setUp, .manage, .preview: openCrew(action == .preview, nil)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var boardActions: some View {
+        if let space = selectedCrew {
+            headerMenu("Board Actions") {
+                Button("Open Full Board…") { boardSpace = space }
+                Button("Refresh Board") { crewBoard.refresh() }
+                    .disabled(crewBoard.isRefreshing)
+                Divider()
+                Button(CrewRosterAction.manage.title) { openCrew(false, nil) }
+            }
+        }
+    }
+
+    private func headerMenu(_ title: String, @ViewBuilder items: () -> some View) -> some View {
+        Menu(content: items) {
+            Image(systemName: "ellipsis")
+                .font(.system(size: typography.body, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 23, height: typography.metric(20))
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(title)
+        .accessibilityLabel(title)
     }
 
     @ViewBuilder
@@ -917,9 +990,10 @@ private struct DestinationContentView: View {
                             board: {
                                 if crewBoardActive { agentsTab = .board } else { boardSpace = selectedCrew }
                             },
-                            fullBoard: { boardSpace = selectedCrew },
-                            agentStates: Dictionary(herdr.session?.agents.map { ($0.paneID, $0.state) } ?? [],
-                                                    uniquingKeysWith: { first, _ in first }),
+                            menuChanged: { crewMenu = $0 },
+                            agents: Dictionary(herdr.session?.agents.map { ($0.paneID, $0) } ?? [],
+                                               uniquingKeysWith: { first, _ in first }),
+                            times: herdr.agentTimes,
                             activePaneID: herdr.selectedPaneID)
                 .id(selectedCrew?.identity)
         case .board:
@@ -927,8 +1001,7 @@ private struct DestinationContentView: View {
                            boardModel: crewBoard, terminals: selectedCrewLiveTerminals,
                            focus: focusPane,
                            openFullBoard: { boardSpace = selectedCrew },
-                           manageCrew: { openCrew($0, nil) },
-                           activePaneID: herdr.selectedPaneID)
+                           manageCrew: { openCrew($0, nil) })
                 .id(selectedCrew?.identity)
         }
     }
@@ -1958,7 +2031,8 @@ private struct DestinationContentView: View {
             space: agentsInSelectedSpaceOnly ? selectedWorkspace?.label : nil)
     }
 
-    @ViewBuilder private var agentFilters: some View {
+    /// The Herdr agent view the list may follow, by its name.
+    @ViewBuilder private var agentViewMenu: some View {
         if let state = herdr.agentViewState, let label = state.label {
             let scope = agentsInSelectedSpaceOnly
                 ? "Showing agents in the selected Space."
@@ -1993,6 +2067,9 @@ private struct DestinationContentView: View {
                                                      following: followsHerdrAgentView))
             .accessibilityIdentifier("herdr-agent-view")
         }
+    }
+
+    private var agentSpaceFilter: some View {
         Button {
             agentsInSelectedSpaceOnly.toggle()
         } label: {
@@ -2016,83 +2093,6 @@ private struct DestinationContentView: View {
         AgentListGroups(herdr.visibleAgents(inSelectedSpaceOnly: false, followHerdrView: false))
     }
 
-    /// What the counters and the line above the list say (#500). The view only tells which rows are not fully in view.
-    private func agentQueues(_ groups: AgentListGroups) -> AgentQueues {
-        let all = allAgentGroups
-        let listed = Set(groups.all.map(\.paneID))
-        // Only the rows of this list count: the set also holds rows that left it (or the filter) since they reported.
-        return AgentQueues(listed: groups.all, listShown: !showsNonAgentTab,
-                           notFullyInView: agentRowsNotInView.intersection(listed),
-                           hiddenWaiting: all.needsYou.filter { !listed.contains($0.paneID) }.count,
-                           hiddenFinished: all.readyToReview.filter { !listed.contains($0.paneID) }.count)
-    }
-
-    private enum AgentQueue {
-        case needsYou, ready
-
-        var state: AgentState { self == .needsYou ? .blocked : .done }
-        var title: String { self == .needsYou ? "Needs you" : "Ready" }
-        var shortcut: String { self == .needsYou ? "⌥⌘J" : "⇧⌥⌘J" }
-        var help: String {
-            self == .needsYou ? "Show the next agent waiting for you. ⌥⌘J opens the one after it."
-                : "Show the next finished agent. ⇧⌥⌘J opens the one after it."
-        }
-        var spoken: String {
-            self == .needsYou ? "Agents that need you" : "Agents ready to review"
-        }
-    }
-
-    /// "Needs you · N" and "Ready · N" stand where the sections' titles were: they go to the first such row that is not
-    /// in view. "Needs you" is the stronger of the two.
-    private func queueButton(_ queue: AgentQueue, _ counter: AgentQueues.Counter, proxy: ScrollViewProxy) -> some View {
-        Button {
-            if showsNonAgentTab {
-                // The list is not drawn yet: the switch itself moves the focus.
-                focusAfterShowingAgents = counter.target
-                agentsTab = .agents
-            } else {
-                moveFocusToAgentRow(counter.target, using: proxy)
-            }
-        } label: {
-            // The rows' own mark, so it reads as the way to them.
-            HStack(spacing: 7) {
-                AgentStatusDot(state: queue.state)
-                Text("\(queue.title) · \(counter.count)")
-                    .font(.system(size: typography.secondary, weight: queue == .needsYou ? .semibold : .regular))
-                    .foregroundStyle(queue == .needsYou ? theme.text : theme.subtext)
-                Spacer(minLength: 0)
-                Text(queue.shortcut)
-                    .font(.system(size: typography.caption))
-                    .foregroundStyle(.secondary)
-            }
-            .lineLimit(1)
-            .sidebarRow(selected: false, height: 27)
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 2)
-        .help(queue.help)
-        .accessibilityLabel("\(queue.spoken), \(counter.count)")
-        .accessibilityHint("Moves focus to the first one that is out of view. \(queue.shortcut) opens the next.")
-    }
-
-    /// A waiting or finished row reports whether it is fully in view, for the counters.
-    @ViewBuilder private func trackedAgentRow(_ agent: WoolooAgent) -> some View {
-        if agent.state.needsYou || agent.state == .done {
-            agentRow(agent)
-                .onGeometryChange(for: Bool.self) { geometry in
-                    guard let viewport = geometry.bounds(of: .scrollView) else { return false }
-                    return AgentRequestVisibility.isClipped(rowHeight: geometry.size.height, viewport: viewport)
-                } action: { clipped in
-                    if clipped { agentRowsNotInView.insert(agent.paneID) } else { agentRowsNotInView.remove(agent.paneID) }
-                }
-                // Also when the row stops being waiting or finished, or leaves the list: it no longer reports.
-                .onDisappear { agentRowsNotInView.remove(agent.paneID) }
-        } else {
-            agentRow(agent)
-        }
-    }
-
     @ViewBuilder private func agentRows(_ groups: AgentListGroups, _ queues: AgentQueues) -> some View {
         let all = allAgentGroups
         if let line = queues.hiddenLine {
@@ -2101,7 +2101,7 @@ private struct DestinationContentView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .padding(.horizontal, 8)
-                .help("Hidden by the Space filter or the Herdr view. ⌥⌘J and ⇧⌥⌘J still reach them.")
+                .help("Hidden by the Space filter or the Herdr view. The counters above and ⌥⌘J and ⇧⌥⌘J still reach them.")
                 .accessibilityLabel("\(line). The next-agent shortcuts still reach them.")
         }
         if groups.isEmpty {
@@ -2136,56 +2136,25 @@ private struct DestinationContentView: View {
                 .padding(.horizontal, 8)
             }
         }
-        // One list, in the order of the tabs: a state never moves a row.
-        ForEach(groups.all) { trackedAgentRow($0) }
+        // In the order of the tabs, a group per Space: a state never moves a row.
+        let sections = AgentListSection.sections(groups.all, isReordered: herdr.reordersAgents(followHerdrView: followsHerdrAgentView),
+                                                 isOneSpace: agentsInSelectedSpaceOnly, space: agentSpace)
+        ForEach(sections) { section in
+            if let title = section.title { AgentGroupTitle(title, isFirst: section.id == sections.first?.id) }
+            ForEach(section.agents) { agentRow($0, namesSpace: section.namesSpace) }
+        }
     }
 
-    private func agentRow(_ agent: WoolooAgent) -> some View {
-        let location = agentLocation(agent)
-        return Button {
+    private func agentRow(_ agent: WoolooAgent, namesSpace: Bool) -> some View {
+        Button {
             focusAgent(agent)
         } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 7) {
-                    AgentStatusDot(state: agent.state)
-                    Text(location)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    Text(agent.statusLabel)
-                        .lineLimit(1)
-                }
-                .font(.system(size: typography.secondary))
-                .foregroundStyle(.secondary)
-                HStack(spacing: 5) {
-                    if agent.pinned {
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: typography.caption))
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel("Pinned")
-                    }
-                    Text(agent.name)
-                        .font(.system(size: typography.body, weight: .medium))
-                        .lineLimit(1)
-                    if let alert = notifier.attention(for: agent.paneID, contextID: herdr.contextID) {
-                        AgentAttentionBadge(alert: alert)
-                    }
-                }
-                .padding(.leading, 13)
-                if let detail = agent.detail {
-                    // A blocked agent's detail is usually its question: show it at full strength.
-                    Text(detail)
-                        .font(.system(size: typography.secondary))
-                        .foregroundStyle(agent.state.needsYou ? theme.text : theme.subtext)
-                        .lineLimit(agent.state.needsYou ? 2 : 1)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.leading, 13)
-                }
-            }
-            // Only rows taller than their minimum, such as a two-line question, gain space.
-            .padding(.vertical, 3)
-            .sidebarRow(selected: agent.paneID == herdr.selectedPaneID,
-                        height: agent.detail == nil ? 44 : 59,
-                        focused: keyboardFocusedAgent == agent.paneID || flashedAgent == agent.paneID)
+            AgentRowLabel(text: AgentRowText(agent, space: namesSpace ? agentSpace(agent).name : nil, tab: agentTab(agent)),
+                          state: agent.state, since: herdr.agentTimes.since(agent.paneID, in: agent.state),
+                          isPinned: agent.pinned)
+                .padding(.vertical, 3)
+                .sidebarRow(selected: agent.paneID == herdr.selectedPaneID, height: 38,
+                            focused: keyboardFocusedAgent == agent.paneID || flashedAgent == agent.paneID)
         }
         .buttonStyle(.plain)
         // The row draws its own focus outline.
@@ -2194,7 +2163,7 @@ private struct DestinationContentView: View {
         .focused($keyboardFocusedAgent, equals: agent.paneID)
         .accessibilityFocused($voiceOverFocusedAgent, equals: agent.paneID)
         .accessibilityAddTraits(agent.paneID == herdr.selectedPaneID ? .isSelected : [])
-        .help(agentTooltip(agent, location: location))
+        .help(agentTooltip(agent))
         .accessibilityHint("Opens this agent’s terminal pane.")
         .contextMenu {
             Button("Focus Pane", systemImage: "scope") { focusAgent(agent) }
@@ -2293,12 +2262,6 @@ private struct DestinationContentView: View {
 
     private var crewBoardSettlementKey: String {
         "\(selectedCrew?.identity.joined(separator: "|") ?? "")|\(crewBoardLoading)|\(crewBoardActive)|\(crewBoard.board?.state.rawValue ?? "")"
-    }
-
-    /// The decisions the selected Space's crew waits on its owner for, once its board is read.
-    private var crewDecisionCount: Int {
-        guard crewApplies, let space = selectedCrew, crewBoard.identity == space.identity else { return 0 }
-        return CrewRoster.decisions(crewBoard.board?.content).count
     }
 
     private var crewUnavailable: String {
@@ -2656,17 +2619,28 @@ private struct DestinationContentView: View {
         .padding(.vertical, 3)
     }
 
-    private func agentLocation(_ agent: WoolooAgent) -> String {
-        let workspace = herdr.session?.spaces.first { $0.id == agent.spaceID }?.label
-            ?? agent.spaceID ?? "Space"
-        let tabs = agent.spaceID.map { herdr.session?.tabs(in: $0) ?? [] } ?? []
-        let tab = tabs.first { $0.id == agent.tabID }?.label
-        return AgentLocation.text(space: workspace, tab: tab, tabsInSpace: tabs.count)
+    /// An agent that does not say its Space or tab takes them from its pane, as the list's order does.
+    private func agentPlace(_ agent: WoolooAgent) -> (space: String?, tab: String?) {
+        if agent.spaceID != nil, agent.tabID != nil { return (agent.spaceID, agent.tabID) }
+        let pane = herdr.session?.panes.first { $0.id == agent.paneID }
+        return (agent.spaceID ?? pane?.spaceID, agent.tabID ?? pane?.tabID)
     }
 
-    private func agentTooltip(_ agent: WoolooAgent, location: String) -> String {
-        var lines = [agent.name, location, agent.statusLabel]
-        if let detail = agent.detail { lines.append(detail) }
+    private func agentSpace(_ agent: WoolooAgent) -> (id: String, name: String) {
+        guard let id = agentPlace(agent).space else { return ("", "Space") }
+        return (id, herdr.session?.spaces.first { $0.id == id }?.label ?? id)
+    }
+
+    private func agentTab(_ agent: WoolooAgent) -> String? {
+        let place = agentPlace(agent)
+        let tabs = place.space.map { herdr.session?.tabs(in: $0) ?? [] } ?? []
+        return AgentLocation.tab(tabs.first { $0.id == place.tab }?.label, tabsInSpace: tabs.count)
+    }
+
+    private func agentTooltip(_ agent: WoolooAgent) -> String {
+        let place = [agentSpace(agent).name, agentTab(agent)].compactMap { $0 }.joined(separator: " · ")
+        var lines = [agent.name, agent.task, place, AgentRowText.word(agent.state, label: agent.statusLabel), agent.says].compactMap { $0 }
+        if let detail = agent.detail, !lines.contains(detail) { lines.append(detail) }
         return lines.joined(separator: "\n")
     }
 }
@@ -2950,34 +2924,6 @@ enum SidebarMeterFit {
         guard let meters, sidebar > 0 else { return false }
         return sidebar - other - meters < listMinimum(sidebar: sidebar, spaces: spaces,
                                                       agentsHeader: agentsHeader, agentRows: agentRows)
-    }
-}
-
-enum AgentRequestVisibility {
-    // The viewport is expressed in row-local coordinates. In a very short window,
-    // showing as much of the row as fits is sufficient to dismiss the shortcut.
-    static func isClipped(rowHeight: CGFloat, viewport: CGRect) -> Bool {
-        guard rowHeight > 0, viewport.height > 0 else { return true }
-        let visibleHeight = min(rowHeight, viewport.maxY) - max(0, viewport.minY)
-        return visibleHeight < min(rowHeight, viewport.height) - 0.5
-    }
-}
-
-struct AgentAttentionBadge: View {
-    let alert: HerdrAlertKind
-    @Environment(\.woolooTypography) private var typography
-    @Environment(\.woolooTheme) private var theme
-
-    var body: some View {
-        // The icon in the agent dots' hue for the same state; the word stays readable text.
-        let color = theme.agentStateColor(alert == .request ? .blocked : .done)
-        Label {
-            Text(alert.label).foregroundStyle(theme.subtext)
-        } icon: {
-            Image(systemName: alert.icon).foregroundStyle(color)
-        }
-        .font(.system(size: typography.caption, weight: .semibold))
-        .fixedSize()
     }
 }
 

@@ -158,6 +158,10 @@ struct WoolooAgent: Hashable, Identifiable, Sendable {
     let kind: String?
     let name: String
     let detail: String?
+    /// What it works on, when that is known apart from what it asks.
+    var task: String? = nil
+    /// What it asks while it waits for the person, or why it failed.
+    var says: String? = nil
     let state: AgentState
     /// The state as the backend labels it for display.
     let statusLabel: String
@@ -207,8 +211,13 @@ enum AgentLocation {
     /// The Space alone when it has one tab; otherwise the tab too, with Herdr's numbered tab
     /// names read as "tab 2" rather than a bare "2".
     static func text(space: String, tab: String?, tabsInSpace: Int) -> String {
-        guard let tab, !tab.isEmpty, tabsInSpace > 1 else { return space }
-        return tab.allSatisfy(\.isNumber) ? "\(space) · tab \(tab)" : "\(space) · \(tab)"
+        self.tab(tab, tabsInSpace: tabsInSpace).map { "\(space) · \($0)" } ?? space
+    }
+
+    /// The tab alone; nil when the Space has only that one.
+    static func tab(_ tab: String?, tabsInSpace: Int) -> String? {
+        guard let tab, !tab.isEmpty, tabsInSpace > 1 else { return nil }
+        return tab.allSatisfy(\.isNumber) ? "tab \(tab)" : tab
     }
 }
 

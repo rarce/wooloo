@@ -99,7 +99,7 @@ final class CrewRosterStarTests: XCTestCase {
                        "build-box is now another machine, not the one where it was started")
         XCTAssertEqual(try place(nil).line, "Could not read herdr-core’s machines")
         let row = try XCTUnwrap(CrewRoster.rows(roles: ["dev"], writer: nil, terminals: [], board: nil, star: star([lead()])).first)
-        XCTAssertEqual(row.notRunningLine, "No terminal seen on build-box")
+        XCTAssertEqual(row.placeLine, "No terminal seen on build-box")
         XCTAssertEqual(row.spokenState, "No terminal seen on build-box")
     }
 

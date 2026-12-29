@@ -20,10 +20,11 @@ struct CrewRosterPanel: View {
     let focus: (String) -> Bool
     /// Opens the crew board (switches to inline Board tab when active, or opens the sheet).
     var board: () -> Void = {}
-    /// Always opens the full Crew Board sheet (used by the `⋯` menu).
-    var fullBoard: (() -> Void)? = nil
-    /// Agent states by terminal address, which follow Herdr's events; a pane id is the address on Core.
-    var agentStates: [String: AgentState] = [:]
+    /// Tells the header what its "⋯" menu offers; nil when there is no crew to act on.
+    var menuChanged: (CrewRosterMenu?) -> Void = { _ in }
+    /// The agents by terminal address, which follow Herdr's events; a pane id is the address on Core.
+    var agents: [String: WoolooAgent] = [:]
+    var times = AgentTimes()
     var activePaneID: String? = nil
     @State private var missingTerminal: String?
     @State private var manifest: CrewReply?
@@ -43,16 +44,6 @@ struct CrewRosterPanel: View {
         let current = space != nil && boardModel.identity == space?.identity
         return VStack(alignment: .leading, spacing: 3) {
             if let space {
-                HStack(spacing: 4) {
-                    Text(space.label)
-                        .font(.system(size: typography.secondary, weight: .semibold))
-                        .foregroundStyle(theme.subtext)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    // With no crew yet, the link below is the one thing to do.
-                    if let manifest, manifest.exists != false { actionsMenu(manifest) }
-                }
-                .padding(.leading, 8)
                 if let run = start.run, run.identity == space.identity {
                     startProgress(run)
                 } else if let outcome = start.outcome, outcome.identity == space.identity {
@@ -79,14 +70,11 @@ struct CrewRosterPanel: View {
                             boardNotice(notice)
                         }
                         if !decisions.isEmpty {
-                            if showsBoardTab {
-                                urgentDecisionsSummary(count: decisions.count)
-                            } else {
-                                urgentDecisions(decisions, manifest: manifest)
-                            }
+                            // The Board tab lists them when it is there.
+                            if !showsBoardTab { urgentDecisions(decisions, manifest: manifest) }
                         }
                         let rows = CrewRoster.rows(roles: manifest.roles.map(\.name), writer: manifest.writer,
-                                                   terminals: terminals, states: agentStates, board: content,
+                                                   terminals: terminals, states: agents.mapValues(\.state), board: content,
                                                    installed: installedClaude, star: star)
                         if let problem = star.problem { note(problem) }
                         if let problem = star.writerProblem {
@@ -108,7 +96,7 @@ struct CrewRosterPanel: View {
                                       + "Each resumes its conversation.")
                         }
                         let showStart = terminals.isEmpty && manifest.supported && start.run == nil
-                        let showBoard = current && boardModel.board?.state == .ready
+                        let showBoard = !showsBoardTab && current && boardModel.board?.state == .ready
                         if showStart || showBoard {
                             HStack(spacing: 6) {
                                 if showStart {
@@ -160,6 +148,7 @@ struct CrewRosterPanel: View {
                     .help("End what machines can reach in \(target.label).")
             }
         }
+        .onChange(of: menu, initial: true) { _, menu in menuChanged(menu) }
         .task(id: [retry, boardModel.manifestVersion, editing ? 1 : 0, revoking ? 1 : 0]) {
             // Once, also for a crew that can't be read. The loop below asks again each time it has listed the crew's terminals.
             await lookForAccess()
@@ -328,31 +317,11 @@ struct CrewRosterPanel: View {
             .padding(.horizontal, 8)
     }
 
-    private func actionsMenu(_ manifest: CrewReply) -> some View {
-        Menu {
-            ForEach(CrewRosterAction.actions(exists: manifest.exists, supported: manifest.supported, givesAccess: givesAccess), id: \.self) { action in
-                if action == .revoke { Divider() }
-                Button(action.title) {
-                    switch action {
-                    case .board: (fullBoard ?? board)()
-                    case .revoke: if let space { revoke(space) }
-                    case .setUp, .manage, .preview: manage(action == .preview, nil)
-                    }
-                }
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: typography.body, weight: .semibold))
-                .foregroundStyle(theme.subtext)
-                .frame(width: typography.metric(19), height: typography.metric(20))
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Crew actions")
-        .accessibilityLabel("Crew Actions")
+    /// With no crew yet, the link in the panel is the one thing to do.
+    private var menu: CrewRosterMenu? {
+        guard let space, let manifest, manifest.exists != false else { return nil }
+        return CrewRosterMenu(identity: space.identity, actions: CrewRosterAction.actions(
+            exists: manifest.exists, supported: manifest.supported, givesAccess: givesAccess))
     }
 
     /// Why the board's lines may be missing or old, with the way to try again.
@@ -361,20 +330,21 @@ struct CrewRosterPanel: View {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
                 Text(notice.title).fixedSize(horizontal: false, vertical: true)
-                if notice.offersRetry {
-                    Text("·").accessibilityHidden(true)
-                    Button("Retry") { boardModel.refresh() }.buttonStyle(.link)
-                }
-                if notice.offersBoard {
-                    Text("·").accessibilityHidden(true)
-                    Button("Open Board…", action: board).buttonStyle(.link)
-                }
             }
             if let detail = notice.detail {
                 Text(detail).font(.system(size: typography.caption)).lineLimit(2)
             }
             if let last = notice.lastRead {
                 Text(CrewBoardNotice.lastReadLine(last)).font(.system(size: typography.caption))
+            }
+            // On their own line: beside the title a narrow sidebar broke every word.
+            if notice.offersRetry || notice.offersBoard {
+                HStack(spacing: 6) {
+                    if notice.offersRetry { Button("Retry") { boardModel.refresh() } }
+                    if notice.offersRetry && notice.offersBoard { Text("·").accessibilityHidden(true) }
+                    if notice.offersBoard { Button("Open Board…", action: board) }
+                }
+                .buttonStyle(.link)
             }
         }
         .font(.system(size: typography.secondary))
@@ -383,60 +353,16 @@ struct CrewRosterPanel: View {
         .accessibilityElement(children: .contain)
     }
 
-    /// Compact summary link to the inline Board tab when `Board` is visible in `AGENTS`,
-    /// avoiding duplicating the full multi-line decision list across both tabs.
-    private func urgentDecisionsSummary(count: Int) -> some View {
-        Button(action: board) {
-            HStack(spacing: 6) {
-                AgentStatusDot(state: .blocked)
-                    .accessibilityHidden(true)
-                Text("Needs you · \(count)")
-                    .font(.system(size: typography.secondary, weight: .semibold))
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Text("Board")
-                    .font(.system(size: typography.caption))
-                    .foregroundStyle(theme.accent)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: typography.tiny, weight: .semibold))
-                    .foregroundStyle(theme.accent)
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(theme.errorText.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
-            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(theme.errorText.opacity(0.22)))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 8)
-        .padding(.bottom, 4)
-        .help("Open Crew Board tab")
-        .accessibilityLabel(count == 1 ? "Needs you, 1 decision, open Board tab" : "Needs you, \(count) decisions, open Board tab")
-    }
-
     /// What the crew waits on its owner for, above the roles as "Needs you" is above the agents.
     /// A decision opens the board writer's terminal, where the answer goes.
     private func urgentDecisions(_ decisions: [String], manifest: CrewReply) -> some View {
         let writer = CrewRoster.writerAddress(writer: manifest.writer, terminals: terminals)
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 7) {
-                AgentStatusDot(state: .blocked)
-                    .accessibilityHidden(true)
-                Text(decisions.count == 1 ? "Needs you · 1 decision" : "Needs you · \(decisions.count) decisions")
-                    .font(.system(size: typography.secondary, weight: .semibold))
-            }
-            .padding(.horizontal, 8)
-            .accessibilityAddTraits(.isHeader)
+        return VStack(alignment: .leading, spacing: 3) {
+            AgentGroupTitle("Decisions", isFirst: true)
             ForEach(Array(decisions.prefix(3).enumerated()), id: \.offset) { _, decision in
-                    CrewDecisionCardButton(
-                        text: decision,
-                        urgent: true,
-                        horizontalInset: 8,
-                        help: writer == nil ? "Open the crew board" : "Open the board writer’s terminal to answer"
-                    ) {
-                        if let writer { open(writer, for: manifest.writer ?? "the board writer") } else { board() }
-                    }
+                CrewDecisionRow(text: decision, answersIn: writer == nil ? nil : manifest.writer) {
+                    if let writer { open(writer, for: manifest.writer ?? "the board writer") } else { board() }
+                }
             }
             if decisions.count > 3 {
                 Button("All \(decisions.count) Decisions…", action: board)
@@ -485,6 +411,10 @@ struct CrewRosterPanel: View {
 
     // Apart from the row, whose type takes the compiler seconds to find with these texts in it.
     private func roleHelp(_ row: CrewRosterRow) -> String {
+        action(of: row) + (row.isWriter ? " \(row.name) writes the board." : "")
+    }
+
+    private func action(of row: CrewRosterRow) -> String {
         if row.addresses.isEmpty {
             if let place = row.place {
                 return (row.live ? "\(row.name) runs on \(place.machine), and wooloo shows no terminal of another machine: this row’s menu copies the command that opens it. "
@@ -492,7 +422,7 @@ struct CrewRosterPanel: View {
             }
             return "No terminal is running for \(row.name). Click to edit the role."
         }
-        guard row.restart?.update != nil else { return "Open the terminal for \(row.name)" }
+        guard row.restart?.update != nil else { return "Open the terminal for \(row.name)." }
         return "Open the terminal for \(row.name). A newer Claude is installed: its menu restarts it to apply the update, "
             + "resuming the conversation it was started with."
     }
@@ -512,77 +442,97 @@ struct CrewRosterPanel: View {
 
     private func roleLabel(_ row: CrewRosterRow) -> String {
         let machine = row.place.map { "on \($0.machine)" }
-        let parts: [String?] = [row.name, machine, row.isWriter ? "board writer" : nil, row.spokenState, row.placeLine, row.now, row.restart?.caption]
+        // `spokenState` already says where a role that is not seen should be.
+        let parts: [String?] = [row.name, machine, row.isWriter ? "board writer" : nil, row.spokenState, row.live ? row.placeLine : nil, row.now,
+                                question(row), row.restart?.caption]
         return parts.compactMap { $0 }.joined(separator: ", ")
     }
 
-    /// A role: its state mark and name, and what the board says it is doing. Clicking opens its
+    /// What the role asks: as the Agents list has it, which follows Herdr's events, else as its terminal said it.
+    private func question(_ row: CrewRosterRow) -> String? {
+        guard row.needsYou else { return nil }
+        return row.addresses.lazy.compactMap { agents[$0]?.says }.first ?? row.says
+    }
+
+    private func since(_ row: CrewRosterRow) -> Date? {
+        guard let state = row.state else { return nil }
+        return row.addresses.lazy.compactMap { times.since($0, in: state) }.first
+    }
+
+    /// The role and its state. Where they don't fit, the time goes first and then the machine's name; the role's never does.
+    private func roleHeading(_ row: CrewRosterRow) -> some View {
+        ViewThatFits(in: .horizontal) {
+            roleHeading(row, showsTime: true, namesMachine: true)
+            roleHeading(row, showsTime: false, namesMachine: true)
+            roleHeading(row, showsTime: false, namesMachine: false)
+            roleHeading(row, showsTime: false, namesMachine: false, fits: false)
+        }
+    }
+
+    private func roleHeading(_ row: CrewRosterRow, showsTime: Bool, namesMachine: Bool, fits: Bool = true) -> some View {
+        let rests = !row.live || row.state == .idle
+        return HStack(spacing: 7) {
+            stateMark(row).accessibilityHidden(true)
+            Text(row.name)
+                .font(.system(size: typography.body, weight: .medium))
+                .foregroundStyle(rests ? AnyShapeStyle(theme.subtext) : AnyShapeStyle(.primary))
+                .lineLimit(1)
+                .fixedSize(horizontal: fits, vertical: false)
+            if row.addresses.count > 1 {
+                Text("×\(row.addresses.count)")
+                    .font(.system(size: typography.caption))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            if let place = row.place {
+                HStack(spacing: 3) {
+                    Image(systemName: "network")
+                    if namesMachine { Text(place.machine).lineLimit(1) }
+                }
+                .font(.system(size: typography.caption))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            }
+            Spacer(minLength: 0)
+            if let word = row.stateWord {
+                AgentStateText(word: word, state: row.state, since: showsTime ? since(row) : nil)
+                    .font(.system(size: typography.secondary))
+                    .fixedSize()
+            }
+        }
+    }
+
+    /// A role: its name and state, what the board says it is doing, and what it asks. Clicking opens its
     /// terminal; editing the role is in its context menu.
     private func roleRow(_ row: CrewRosterRow) -> some View {
         Button {
             if let address = row.addresses.first { open(address, for: row.name) } else { manage(false, row.name) }
         } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                stateMark(row)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) {
-                        Text(row.name).lineLimit(1).layoutPriority(1)
-                        if row.addresses.count > 1 {
-                            Text("×\(row.addresses.count)")
-                                .font(.system(size: typography.caption))
-                                .monospacedDigit()
-                                .foregroundStyle(theme.subtext)
+            VStack(alignment: .leading, spacing: 2) {
+                roleHeading(row)
+                Group {
+                    if let line = row.placeLine, let place = row.place {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            if place.isWarning { Image(systemName: "exclamationmark.triangle") }
+                            Text(line).fixedSize(horizontal: false, vertical: true)
                         }
-                        if row.isWriter {
-                            Text("Board writer")
-                                .font(.system(size: typography.caption))
-                                .dimForeground()
-                                .lineLimit(1)
-                        }
+                        .foregroundStyle(place.isWarning ? AnyShapeStyle(theme.warningText) : AnyShapeStyle(.secondary))
                     }
-                    if let place = row.place {
-                        Label(place.machine, systemImage: "network")
-                            .labelStyle(.titleAndIcon)
-                            .font(.system(size: typography.caption))
-                            .foregroundStyle(theme.subtext)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    if let line = row.notRunningLine ?? row.placeLine {
-                        let text = Text(line)
-                            .font(.system(size: typography.caption))
-                        if let place = row.place {
-                            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                                if place.isWarning { Image(systemName: "exclamationmark.triangle").font(.system(size: typography.caption)) }
-                                text.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                            }
-                            .foregroundStyle(place.isWarning ? theme.warningText : theme.subtext)
-                        } else {
-                            text.dimForeground().lineLimit(1)
-                        }
-                    }
+                    if let now = row.now { Text(now).lineLimit(2) }
+                    if let line = row.boardLine { Text(line).lineLimit(1) }
                     if let caption = row.restart?.caption {
-                        Text(caption)
-                            .font(.system(size: typography.caption))
-                            .dimForeground()
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                    }
-                    if let now = row.now {
-                        Text(now)
-                            .font(.system(size: typography.caption))
-                            .dimForeground()
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
+                        Text(caption).font(.system(size: typography.caption)).lineLimit(2)
                     }
                 }
-                Spacer(minLength: 0)
+                .font(.system(size: typography.secondary))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .padding(.leading, 13)
+                if let question = question(row) { AgentSaysText(question) }
             }
-            .contentShape(Rectangle())
+            .padding(.vertical, 3)
         }
         .buttonStyle(.plain)
-        .font(.system(size: typography.body))
         .sidebarRow(selected: activePaneID.map(row.addresses.contains) == true)
         .contextMenu {
             Button("Edit \(row.name)…") { manage(false, row.name) }

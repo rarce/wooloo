@@ -1,0 +1,4 @@
+- [x] 1. The pure rules, with tests: a row's words, time in a state, groups, counters (`AgentRowTests`, `AgentQueuesTests`).
+- [x] 2. The task apart from the question, in the TUI and in Core.
+- [x] 3. The header, the Agents rows, Crew and Board; view snapshots in a dark and a light theme and at the least width.
+- [ ] 4. CI green; archive after `stable-agent-order`, whose counters this changes.

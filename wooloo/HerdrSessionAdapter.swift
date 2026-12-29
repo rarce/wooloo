@@ -39,7 +39,7 @@ extension HerdrAgent {
     /// This agent as the neutral model shows it. Herdr's agent views list `HerdrAgent`s too.
     var woolooAgent: WoolooAgent {
         WoolooAgent(paneID: paneID, spaceID: workspaceID, tabID: tabID, kind: agent, name: displayName,
-                    detail: detail, state: AgentState(agentStatus), statusLabel: displayStatus,
+                    detail: detail, task: task, says: says, state: AgentState(agentStatus), statusLabel: displayStatus,
                     progress: stateChangeSeq, pinned: pinned, question: question)
     }
 }

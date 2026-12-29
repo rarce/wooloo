@@ -602,7 +602,9 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
                                                  stateChangeSeq: terminal.turn ?? 0,
                                                  pinned: terminal.labels["herdr.pinned"] == "1",
                                                  processID: terminal.foreground?.pid,
-                                                 question: state == "blocked" ? AgentQuestion(kind: status.kind, text: status.msg) : nil))
+                                                 question: state == "blocked" ? AgentQuestion(kind: status.kind, text: status.msg) : nil,
+                                                 topic: CoreNaming.topic(of: terminal)
+                                                     ?? (state == "blocked" || state == "error" ? "" : status.msg ?? "")))
                     }
                 }
             }
@@ -634,6 +636,12 @@ final class CoreSessionBackend: SessionBackend, @unchecked Sendable {
     static func effectiveStatus(of terminal: CoreTerminal) -> AgentStatusRules.Effective? {
         AgentStatusRules.effective(root: terminal.status, records: terminal.records, turn: terminal.turn,
                                    seen: terminal.labels["herdr.seen"].flatMap(UInt64.init))
+    }
+
+    /// What the agent of a terminal asks the person, in its words or by the kind of its question; nil while it asks nothing.
+    static func question(_ terminal: CoreTerminal) -> String? {
+        guard let status = effectiveStatus(of: terminal), status.state == "blocked" else { return nil }
+        return status.msg.flatMap { $0.isEmpty ? nil : $0 } ?? AgentStatusRules.blockedDetail(kind: status.kind)
     }
 
     /// Records that a person looked at a terminal's last finished turn, for every client that

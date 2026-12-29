@@ -250,16 +250,25 @@ enum CoreNaming {
         let program = CoreProgram(lead)
         let base = name ?? program.name
         guard program.isAgent, name == nil || name == program.name else { return base }
-        let title = shownTitle(lead.title ?? "")
+        return topic(of: lead) ?? base
+    }
+
+    /// What an agent's terminal title says of its work; nil when it only names the program or its folder.
+    static func topic(of terminal: CoreTerminal) -> String? {
+        topic(of: terminal.title, program: CoreProgram(terminal), address: terminal.address)
+    }
+
+    static func topic(of title: String?, program: CoreProgram, address: String? = nil) -> String? {
+        let title = shownTitle(title ?? "")
         let live = title
             .replacingOccurrences(of: "^[^\\p{L}\\p{N}\\p{Ps}\\p{Pi}]+", with: "", options: .regularExpression)
             .replacingOccurrences(of: "^\\[ [!.] \\] ", with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let isPath = title.replacingOccurrences(of: "^[^\\p{L}\\p{N}~/]+", with: "", options: .regularExpression)
             .range(of: "^[~/]|^[A-Za-z]:\\\\", options: .regularExpression) != nil
-        let telling = !live.isEmpty && live != lead.address && live != program.name && !isPath
+        let telling = !live.isEmpty && live != address && live != program.name && !isPath
             && !live.contains("@") && live.lowercased() != program.key
-        return telling ? live : base
+        return telling ? live : nil
     }
 
     /// A title without the frame an agent spins at its start.

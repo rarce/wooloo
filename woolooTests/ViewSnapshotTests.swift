@@ -1709,36 +1709,73 @@ final class ViewSnapshotTests: XCTestCase {
         try skipIfRecorded()
     }
 
-    func testRequestShortcutStaysAvailableUntilTheRowFits() {
-        func clipped(_ y: CGFloat, height: CGFloat = 100) -> Bool {
-            AgentRequestVisibility.isClipped(rowHeight: 60, viewport: CGRect(x: 0, y: y, width: 160, height: height))
+    /// The Crew and Board tabs of the AGENTS section, at the sidebar's default and least widths.
+    func testCrewAndBoardTabs() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = root.appendingPathComponent(".herdr")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try WorkspaceFiles.run("/usr/bin/git", ["-C", root.path, "init", "-q"], limit: 4096)
+        let roles = ["lead", "dev", "reviewer", "docs"]
+        try (["version=1", "[workspace]", "label=\"greeter\"", "[board]", "writer=\"lead\"", "tab=\"status\""]
+            + roles.flatMap { ["[[roles]]", "name=\"\($0)\"", "prompt=\"Work.\""] }).joined(separator: "\n")
+            .write(to: directory.appendingPathComponent("crew.toml"), atomically: true, encoding: .utf8)
+        // Always as old, so the picture does not age.
+        let updated = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-5.5 * 60))
+        try #"""
+        {"version":1,"updatedAt":"\#(updated)","updatedBy":"lead","sessions":[
+        {"role":"lead","state":"working","now":"Review the release checklist","next":["Verify the signed build"]},
+        {"role":"dev","state":"working","now":"Greet people by nickname","next":["Add the nickname to the profile","Test it"]},
+        {"role":"reviewer","state":"idle","now":"idle","next":[]},
+        {"role":"docs","state":"working","now":"Document the nicknames","next":["Update the guide"]}],
+        "owner":{"urgent":["Approve the release window"],"beforeMain":["Name the release"],"optional":[]},"recent":[]}
+        """#.write(to: directory.appendingPathComponent("status.json"), atomically: true, encoding: .utf8)
+        let crew = CrewRoot.crewID(root: root.path)
+        let core = FakeCore()
+        func terminal(_ address: String, _ role: String, _ state: String, msg: String? = nil) -> CoreTerminal {
+            CoreTerminal(address: address, argv: ["claude"], cwd: root.path, labels: ["crew.project": crew, "crew.tab": role],
+                         state: "live", status: CoreStatus(state: state, app: "claude-code", msg: msg, title: nil))
         }
-        XCTAssertTrue(clipped(-99))
-        XCTAssertTrue(clipped(59))
-        XCTAssertTrue(clipped(-41))
-        XCTAssertTrue(clipped(1))
-        XCTAssertFalse(clipped(-40))
-        XCTAssertFalse(clipped(0))
-        XCTAssertFalse(clipped(0, height: 40))
-        XCTAssertTrue(clipped(-10, height: 40))
-    }
-
-    func testAgentAttentionBadgeGrowsAtMaximumTextSizeInBothAppearances() throws {
-        for id in ["catppuccin", "catppuccin-latte"] {
-            let theme = try XCTUnwrap(WoolooTheme.named(id))
-            for alert in [HerdrAlertKind.request, .done] {
-                func size(at base: CGFloat) -> CGSize {
-                    NSHostingView(rootView: AgentAttentionBadge(alert: alert)
-                        .environment(\.woolooTypography, WoolooTypography(base: base))
-                        .environment(\.woolooTheme, theme)
-                        .preferredColorScheme(theme.colorScheme)).fittingSize
+        core.lock.withLock {
+            core.terminals = [terminal("t1", "lead", "working"), terminal("t2", "dev", "blocked", msg: "Allow running swift test?"),
+                              terminal("t3", "reviewer", "idle")]
+        }
+        let backend = CoreSessionBackend(target: .local(hc: "/unused", session: "fixture"), makeTransport: { _ in core.connect() })
+        _ = try backend.connection()
+        defer { backend.disconnect() }
+        let space = CrewSpace(id: "board", label: "greeter", root: root.path, context: "local", backend: backend)
+        let model = CrewBoardModel()
+        model.start(identity: space.identity) { try await space.read(.board) }
+        defer { model.stop() }
+        let agents = [("t1", AgentState.working), ("t2", .blocked), ("t3", .idle)].map {
+            WoolooAgent(paneID: $0.0, spaceID: nil, tabID: nil, kind: "claude", name: $0.0, detail: nil, state: $0.1, statusLabel: "", progress: 0)
+        }
+        var times = AgentTimes()
+        times.observe([], at: Date())
+        times.observe(agents.map { ($0.paneID, $0.state, 0) }, at: Date().addingTimeInterval(-12.5 * 60))
+        for theme in [try XCTUnwrap(WoolooTheme.named("vesper")), try XCTUnwrap(WoolooTheme.named("catppuccin-latte"))] {
+            for width in theme.isDark ? [192.0, 146] : [192] {
+                let requests = core.callsTo("terminal.list").count
+                var menu: CrewRosterMenu?
+                let panel = CrewRosterPanel(space: space, unavailable: "", editing: false, showsBoardTab: true, boardModel: model,
+                                            start: CrewStartModel(), restart: CrewRestartModel(), manage: { _, _ in }, focus: { _ in false },
+                                            menuChanged: { menu = $0 }, agents: Dictionary(uniqueKeysWithValues: agents.map { ($0.paneID, $0) }),
+                                            times: times, activePaneID: "t1")
+                let name = "\(Int(width))-\(theme.id)"
+                let roster = render(panel.frame(width: width).padding(7).frame(maxHeight: .infinity, alignment: .top).background(theme.sidebarBackground), size: NSSize(width: width + 14, height: 330), theme: theme, settle: 3) {
+                    model.board?.state == .ready && core.callsTo("terminal.list").count > requests
                 }
-                let normal = size(at: WoolooTypography.defaultBase)
-                let large = size(at: WoolooTypography.baseRange.upperBound)
-                XCTAssertGreaterThan(large.height, normal.height)
-                XCTAssertGreaterThan(large.width, normal.width)
+                try assertSnapshot(roster, named: "crew-tab-\(name)")
+                XCTAssertEqual(menu?.actions.contains(.manage), true, "the header's menu")
+                let board = render(CrewBoardPanel(space: space, unavailable: "", boardModel: model,
+                                                  terminals: core.lock.withLock { core.terminals }, focus: { _ in false },
+                                                  openFullBoard: {}, manageCrew: { _ in }).frame(width: width).padding(7)
+                                    .frame(maxHeight: .infinity, alignment: .top).background(theme.sidebarBackground),
+                                   size: NSSize(width: width + 14, height: 400), theme: theme, settle: 3) { model.board?.state == .ready }
+                try assertSnapshot(board, named: "board-tab-\(name)")
             }
         }
+        try skipIfRecorded()
     }
 
     func testAgentSidebarShowsRequestDetailsAndOffersToResetAnEmptyFilter() throws {

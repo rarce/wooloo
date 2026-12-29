@@ -57,12 +57,12 @@ The detail of a blocked agent SHALL be its program's message; without one, "Wait
 - **THEN** the row shows the message.
 
 ### Requirement: One rule says who needs you
-The Space's bell, the sidebar's "Needs you" group and the next-waiting key SHALL count the same agents: those that are
+The Space's bell, the "needs you" counter of the AGENTS header and the next-waiting key SHALL count the same agents: those that are
 `blocked`, root or child. `error` SHALL keep its urgent dot and SHALL NOT be counted.
 
 #### Scenario: The counts agree
 - **WHEN** a Space has one blocked agent, one agent with an error and one that is working
-- **THEN** its bell counts one, the "Needs you" group lists the blocked one, and the next-waiting key goes to it.
+- **THEN** its bell counts one, the counter of the AGENTS header says one, and the next-waiting key goes to it.
 
 ### Requirement: A question that was waiting when the connection started is marked
 When the first snapshot of a connection shows an agent already `blocked`, wooloo SHALL mark it as needing you without a
