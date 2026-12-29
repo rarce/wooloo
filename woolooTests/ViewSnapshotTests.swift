@@ -994,13 +994,14 @@ final class ViewSnapshotTests: XCTestCase {
             }, loadItems: { _, kind, _ in kind == .issues ? issues : pulls }, loadStatuses: { _, _ in statuses })
         }
         for (tab, width) in [("issues", 244.0), ("issues", 200), ("prs", 244), ("prs", 200)] {
-            for id in ["catppuccin", "catppuccin-latte"] {
+            // Vesper's surfaces are almost its panel, where a pill drawn with one disappears.
+            for id in ["catppuccin", "catppuccin-latte"] + (tab == "issues" && width == 244 ? ["vesper"] : []) {
                 let theme = try XCTUnwrap(WoolooTheme.named(id)), model = model()
                 let view = WorkspaceGitHubView(location: repo, isCollapsed: .constant(false), model: model, branch: "feature/history", selectedTab: tab)
                     .environment(\.locale, Locale(identifier: "en_US"))
                 try assertSnapshot(render(view, size: NSSize(width: width, height: tab == "issues" ? 400 : 520), theme: theme, settle: 3) {
                     model.items != nil && !model.isLoading && (tab == "issues" || model.failedPullRequests == 1)
-                }, named: "github-\(tab)-\(Int(width))-\(theme.isDark ? "dark" : "light")")
+                }, named: "github-\(tab)-\(Int(width))-\(id == "vesper" ? id : theme.isDark ? "dark" : "light")")
             }
         }
         let folded = model()

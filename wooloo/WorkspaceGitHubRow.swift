@@ -156,7 +156,6 @@ struct WorkspaceGitHubPill: View {
     var icon: String?
     var dot: UInt32?
     @Environment(\.woolooTypography) private var typography
-    @Environment(\.woolooTheme) private var theme
 
     var body: some View {
         HStack(spacing: 4) {
@@ -172,7 +171,8 @@ struct WorkspaceGitHubPill: View {
         .monospacedDigit()
         .padding(.horizontal, 7)
         .frame(height: typography.metric(14))
-        .background(theme.rowSelected, in: Capsule())
+        // Over the text color, not a surface of the theme: some themes have theirs almost as dark as the panel.
+        .background(Color.primary.opacity(0.12), in: Capsule())
         .accessibilityElement(children: .ignore)
     }
 }
