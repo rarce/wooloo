@@ -365,4 +365,199 @@ final class WorkspaceGitHubTests: XCTestCase {
         XCTAssertTrue(WorkspaceGitHub.message(for: WorkspaceFileError.message("WOOL_GH_MISSING"), machine: "Server").contains("Server"))
         XCTAssertTrue(WorkspaceGitHub.message(for: WorkspaceFileError.message("gh auth login"), machine: "Server").contains("gh auth login"))
     }
+
+    // MARK: Checks and merge state
+
+    private func reading(_ name: String, _ conclusion: String, status: String = "COMPLETED", at start: String? = nil) -> WorkspaceGitHubCheck.Reading {
+        .init(name: name, workflowName: "CI", status: status, conclusion: conclusion, startedAt: start)
+    }
+
+    func testChecksPutWhatNeedsSomeoneFirstAndCountOnlyTheLastRun() {
+        let checks = WorkspaceGitHubCheck.checks(in: [
+            reading("Lint", "SUCCESS"), reading("Docs", "SKIPPED"), reading("Build", "", status: "IN_PROGRESS"),
+            reading("Tests", "FAILURE", at: "2026-12-29T10:00:00Z"), reading("Tests", "SUCCESS", at: "2026-12-29T11:00:00Z"),
+            reading("Release", "SUCCESS", at: "2026-12-29T10:00:00Z"), reading("Release", "", status: "QUEUED", at: "0001-01-01T00:00:00Z"),
+            reading("Links", "TIMED_OUT"),
+            .init(context: "deploy", state: "PENDING", targetUrl: "https://example.org/1"), .init(context: "cla", state: "ERROR", targetUrl: "file:///etc/passwd")
+        ])
+        XCTAssertEqual(checks.map(\.name), ["Links", "cla", "Build", "Release", "deploy", "Lint", "Docs", "Tests"])
+        XCTAssertEqual(checks.map(\.result), [.failed, .failed, .running, .running, .running, .passed, .passed, .passed])
+        XCTAssertEqual(checks.first { $0.name == "deploy" }?.url?.host, "example.org")
+        XCTAssertNil(checks.first { $0.name == "cla" }?.url, "only https is opened")
+    }
+
+    func testAPullRequestSaysWhatKeepsItFromBeingMerged() {
+        func text(_ mergeState: String?, _ results: [WorkspaceGitHubCheck.Result] = [.passed], review: String? = nil, isDraft: Bool = false) -> String {
+            WorkspacePullRequestStatus(checks: results.enumerated().map { .init(id: "\($0)", name: "", result: $1) },
+                                       mergeState: mergeState, review: review, isDraft: isDraft).text
+        }
+        XCTAssertEqual(text("CLEAN"), "Ready to merge")
+        XCTAssertEqual(text("CLEAN", []), "Ready to merge")
+        XCTAssertEqual(text("BLOCKED", [.running, .passed]), "Checks running")
+        XCTAssertEqual(text("BLOCKED", [.running, .failed]), "1 check failed", "a failure is said before the rest ends")
+        XCTAssertEqual(text("UNSTABLE", [.failed, .failed]), "2 checks failed")
+        XCTAssertEqual(text("DIRTY", [.failed]), "Has conflicts")
+        XCTAssertEqual(text("BLOCKED", review: "REVIEW_REQUIRED"), "Needs review")
+        XCTAssertEqual(text("BLOCKED", review: "CHANGES_REQUESTED"), "Changes requested")
+        XCTAssertEqual(text("BLOCKED"), "Merge blocked")
+        XCTAssertEqual(text("BEHIND"), "Behind its base branch")
+        XCTAssertEqual(text("DRAFT", isDraft: true), "Draft")
+        XCTAssertEqual(text("DRAFT", [.failed], isDraft: true), "Draft · 1 check failed")
+        // GitHub has not worked it out yet: never "Ready to merge".
+        XCTAssertEqual(text("UNKNOWN"), "Checks passed")
+        XCTAssertEqual(text(nil, []), "Open")
+    }
+
+    func testReadsWhatGhAnswersForAList() throws {
+        let issue = try JSONDecoder().decode(WorkspaceGitHubItem.self, from: Data("""
+            {"number":602,"title":"Graph","url":"https://github.com/team/app/issues/602","author":{"login":"ana"},
+             "labels":[{"id":"L1","name":"bug","description":"","color":"d73a4a"},{"name":"odd","color":"red"}],
+             "closedByPullRequestsReferences":[{"id":"P1","number":598,"url":"u"},{"id":"P2","number":604,"url":"u"}]}
+            """.utf8))
+        XCTAssertEqual(issue.linkedPullRequest, 604)
+        XCTAssertEqual(issue.labels?.map(\.colorValue), [0xD73A4A, nil])
+        let pulls = try JSONDecoder().decode([WorkspacePullRequestReading].self, from: Data("""
+            [{"number":1,"isDraft":false,"mergeStateStatus":"BLOCKED","reviewDecision":"","statusCheckRollup":[
+               {"__typename":"CheckRun","name":"Build","workflowName":"CI","status":"IN_PROGRESS","conclusion":"","startedAt":"2026-12-29T15:08:03Z"}]},
+             {"number":2,"mergeStateStatus":"CLEAN","reviewDecision":"APPROVED","statusCheckRollup":[]}]
+            """.utf8))
+        XCTAssertEqual(pulls.map(\.status.state), [.running, .ready])
+    }
+
+    func testThePullRequestOfThisBranchIsNotAForksWithTheSameName() {
+        func item(_ branch: String?, fork: Bool? = nil) -> WorkspaceGitHubItem {
+            WorkspaceGitHubItem(number: 1, title: "", url: "", author: nil, headRefName: branch, isCrossRepository: fork)
+        }
+        XCTAssertTrue(item("topic").isFrom(branch: "topic"))
+        XCTAssertFalse(item("topic", fork: true).isFrom(branch: "topic"))
+        XCTAssertFalse(item("topic").isFrom(branch: "main"))
+        XCTAssertFalse(item(nil).isFrom(branch: nil), "a detached HEAD has no pull request")
+    }
+
+    func testDetailOfAPullRequestHasItsSizeAndChecksAndAnIssueDoesNot() throws {
+        let pull = try JSONDecoder().decode(WorkspaceGitHubDetail.self, from: Data("""
+            {"number":8,"title":"T","url":"u","author":null,"isDraft":true,"state":"OPEN","body":"","headRefName":"topic","baseRefName":"main",
+             "additions":5145,"deletions":67,"changedFiles":54,"statusCheckRollup":[{"name":"Build","status":"COMPLETED","conclusion":"SUCCESS"}]}
+            """.utf8))
+        XCTAssertEqual(pull.change, .init(headRefName: "topic", baseRefName: "main", additions: 5145, deletions: 67, changedFiles: 54))
+        XCTAssertEqual(pull.checks.map(\.result), [.passed])
+        XCTAssertEqual(pull.stateName, "Draft")
+        let issue = try JSONDecoder().decode(WorkspaceGitHubDetail.self, from: Data("""
+            {"number":7,"title":"T","url":"u","author":null,"state":"CLOSED","body":""}
+            """.utf8))
+        XCTAssertNil(issue.change)
+        XCTAssertEqual(issue.checks, [])
+        XCTAssertEqual(issue.stateName, "Closed")
+    }
+
+    /// An older gh refuses the whole list for one field it does not know, and a token may not read checks.
+    func testFieldsThatGhRefusesAreLeftOut() throws {
+        for refusal in ["Unknown JSON field: \"closedByPullRequestsReferences\"", "GraphQL: Resource not accessible by personal access token"] {
+            var asked: [Bool] = []
+            let answer = try WorkspaceGitHub.withoutExtraFieldsIfRefused { extra in
+                asked.append(extra)
+                if extra { throw WorkspaceFileError.message(refusal) }
+                return "list"
+            }
+            XCTAssertEqual(answer, "list")
+            XCTAssertEqual(asked, [true, false])
+        }
+        var reads = 0
+        XCTAssertThrowsError(try WorkspaceGitHub.withoutExtraFieldsIfRefused { _ in
+            reads += 1
+            throw WorkspaceFileError.message("HTTP 502")
+        })
+        XCTAssertEqual(reads, 1)
+        XCTAssertTrue(WorkspaceGitHubKind.issues.arguments().last?.contains("closedBy") == true)
+        XCTAssertFalse(WorkspaceGitHubKind.issues.arguments(extra: false).last?.contains("closedBy") == true)
+        XCTAssertFalse(WorkspaceGitHubKind.prs.arguments().last?.contains("statusCheckRollup") == true, "the list does not wait for the checks")
+    }
+
+    private actor StatusFixture {
+        private(set) var reads: [String] = []
+        private var failure = false
+        private var status = WorkspacePullRequestStatus(checks: [.init(id: "1", name: "Build", result: .failed)], mergeState: "BLOCKED", review: nil, isDraft: false)
+        func fail() { failure = true }
+        func pass() { status = WorkspacePullRequestStatus(checks: [], mergeState: "CLEAN", review: nil, isDraft: false) }
+        func read(_ location: WorkspaceFileLocation) throws -> [Int: WorkspacePullRequestStatus] {
+            reads.append(location.root)
+            if failure { throw WorkspaceFileError.message("HTTP 502") }
+            return [7: status]
+        }
+    }
+
+    private func model(_ fixture: GitHubReadFixture, _ statuses: StatusFixture) -> WorkspaceGitHubModel {
+        WorkspaceGitHubModel(loadRepository: { _ in await fixture.repository },
+                             loadItems: { location, kind, _ in try await fixture.read(location, kind: kind) },
+                             loadStatuses: { location, _ in try await statuses.read(location) })
+    }
+
+    func testStatusesAreReadOnceKeptWhenARefreshFailsAndNeverShownForAnotherSpace() async throws {
+        let fixture = GitHubReadFixture(), statuses = StatusFixture()
+        let model = model(fixture, statuses)
+        await model.load(location(), kind: .prs)
+        let item = try XCTUnwrap(model.items?.first)
+        XCTAssertNil(model.status(of: item), "the list does not wait for them")
+        await model.loadStatuses(location())
+        XCTAssertEqual(model.status(of: item)?.state, .failed(1))
+        XCTAssertEqual(model.failedPullRequests, 1)
+        await model.loadStatuses(location())
+        var reads = await statuses.reads
+        XCTAssertEqual(reads, ["/repo"])
+
+        // Another Space with the same numbers.
+        await model.load(location("/other"), kind: .prs)
+        XCTAssertNil(model.status(of: item))
+        XCTAssertEqual(model.failedPullRequests, 0)
+        await model.load(location(), kind: .prs)
+
+        await statuses.fail()
+        await model.loadStatuses(location(), refresh: true)
+        XCTAssertEqual(model.status(of: item)?.state, .failed(1))
+        XCTAssertTrue(model.statusesFailed)
+        XCTAssertNil(model.error, "the list is still good")
+        XCTAssertNotNil(model.items)
+        reads = await statuses.reads
+        XCTAssertEqual(reads, ["/repo", "/repo"])
+    }
+
+    func testRefreshingTheListReadsTheStatusesAgain() async throws {
+        let fixture = GitHubReadFixture(), statuses = StatusFixture()
+        let model = model(fixture, statuses)
+        await model.load(location(), kind: .prs)
+        await model.loadStatuses(location())
+        await statuses.pass()
+        // Refreshed on Issues, so nothing asked for the statuses then.
+        await model.load(location(), kind: .issues, refresh: true)
+        await model.load(location(), kind: .prs)
+        await model.loadStatuses(location())
+        XCTAssertEqual(model.status(of: try XCTUnwrap(model.items?.first))?.state, .ready)
+    }
+
+    func testNoOpenPullRequestsAskForNoStatusesAndLeaveNoneBehind() async {
+        let fixture = GitHubReadFixture(), statuses = StatusFixture()
+        let model = model(fixture, statuses)
+        await model.load(location(), kind: .prs, includeItems: false)
+        await model.loadStatuses(location())
+        XCTAssertEqual(model.failedPullRequests, 1, "the folded header knows it without the list")
+        await fixture.closeAll()
+        await model.load(location(), kind: .prs, refresh: true, includeItems: false)
+        await model.loadStatuses(location(), refresh: true)
+        XCTAssertEqual(model.failedPullRequests, 0)
+        let reads = await statuses.reads
+        XCTAssertEqual(reads, ["/repo"])
+    }
+
+    func testOnlyAMissingAccountOffersToSignIn() async {
+        let failure = GitHubFailureBox("To get started with GitHub CLI, please run:  gh auth login")
+        let model = WorkspaceGitHubModel(loadRepository: { _ in throw WorkspaceFileError.message(await failure.text) }, loadItems: { _, _, _ in [] })
+        await model.load(location(), kind: .issues)
+        XCTAssertTrue(model.needsSignIn)
+        XCTAssertEqual(model.error, "Sign in with gh auth login on this Mac, then retry.")
+        for other in ["HTTP 403: API rate limit exceeded", "WOOL_GH_MISSING", "HTTP 502"] {
+            await failure.set(other)
+            await model.load(location(), kind: .issues, refresh: true)
+            XCTAssertFalse(model.needsSignIn, other)
+        }
+    }
 }

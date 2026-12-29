@@ -476,15 +476,20 @@ extension WoolooTheme {
 struct MarkdownDocumentFonts: MarkdownFontGroup {
     /// The body text size in points.
     let size: CGFloat
+    /// The size of each heading level, in body sizes.
+    var headings: [CGFloat] = [2, 1.5, 1.25, 1, 0.875, 0.85]
 
-    private func heading(_ scale: CGFloat) -> NSFont { .systemFont(ofSize: (size * scale).rounded(), weight: .semibold) }
+    /// For a narrow panel, where the text sits under a title of its own that no heading may outgrow.
+    static let panelHeadings: [CGFloat] = [1.08, 1.08, 1, 1, 1, 1]
 
-    var h1: any CustomCTFontConvertible { heading(2) }
-    var h2: any CustomCTFontConvertible { heading(1.5) }
-    var h3: any CustomCTFontConvertible { heading(1.25) }
-    var h4: any CustomCTFontConvertible { heading(1) }
-    var h5: any CustomCTFontConvertible { heading(0.875) }
-    var h6: any CustomCTFontConvertible { heading(0.85) }
+    private func heading(_ level: Int) -> NSFont { .systemFont(ofSize: (size * headings[level - 1]).rounded(), weight: .semibold) }
+
+    var h1: any CustomCTFontConvertible { heading(1) }
+    var h2: any CustomCTFontConvertible { heading(2) }
+    var h3: any CustomCTFontConvertible { heading(3) }
+    var h4: any CustomCTFontConvertible { heading(4) }
+    var h5: any CustomCTFontConvertible { heading(5) }
+    var h6: any CustomCTFontConvertible { heading(6) }
     var body: any CustomCTFontConvertible { NSFont.systemFont(ofSize: size) }
     var codeBlock: any CustomCTFontConvertible { NSFont.monospacedSystemFont(ofSize: (size * 0.85).rounded(), weight: .regular) }
     var blockQuote: any CustomCTFontConvertible { NSFont.systemFont(ofSize: size) }

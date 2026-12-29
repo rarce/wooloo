@@ -58,10 +58,10 @@ extension WorkspaceFiles {
     /// Runs a POSIX shell script in the Space root: locally with /bin/sh, remotely over SSH,
     /// so both paths execute the same text.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
-    static func shell(_ script: String, at location: WorkspaceFileLocation, limit: Int) throws -> Data {
+    static func shell(_ script: String, at location: WorkspaceFileLocation, limit: Int, timeout: TimeInterval = 15) throws -> Data {
         let rooted = "cd \(quote(location.root)) || exit 3\n" + script
-        if let machine = location.machine { return try ssh(machine, rooted, limit: limit) }
-        return try run("/bin/sh", ["-c", rooted], limit: limit)
+        if let machine = location.machine { return try ssh(machine, rooted, limit: limit, timeout: timeout) }
+        return try run("/bin/sh", ["-c", rooted], limit: limit, timeout: timeout)
     }
 
     /// What a failed command reports: its errors, or its output when it wrote no errors.

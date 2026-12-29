@@ -504,8 +504,8 @@ struct WorkspaceLineCountLabel: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Text("+\(additions)").foregroundStyle(theme.addedText)
-            Text("−\(deletions)").foregroundStyle(theme.removedText)
+            Text("+\(additions.formatted())").foregroundStyle(theme.addedText)
+            Text("−\(deletions.formatted())").foregroundStyle(theme.removedText)
         }
         .fixedSize()
         .accessibilityElement(children: .ignore)
@@ -520,15 +520,10 @@ struct WorkspaceRevisionMetadata: View {
     let author: String?
     let relativeDate: String?
     let absoluteDate: String?
-    var isDraft = false
 
     var body: some View {
         HStack(spacing: 5) {
             Text(reference).foregroundStyle(theme.accent).fixedSize()
-            if isDraft {
-                Text("·").accessibilityHidden(true)
-                Text("Draft").fontWeight(.medium).fixedSize()
-            }
             if let author, !author.isEmpty {
                 Text("·").accessibilityHidden(true)
                 Text(author).lineLimit(1)

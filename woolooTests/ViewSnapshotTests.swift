@@ -957,32 +957,56 @@ final class ViewSnapshotTests: XCTestCase {
         try skipIfRecorded()
     }
 
+    /// Both lists at the sidebar's usual width and at a narrow one, in a dark and a light theme, and the folded header.
     func testGitHubPanels() throws {
         let repo = WorkspaceFileLocation(machine: nil, session: "test", workspaceID: "github",
                                          workspaceLabel: "Wooloo", root: "/private/tmp/github-preview")
         let createdAt = Date().addingTimeInterval(-7_200)
-        for (tab, width) in [("issues", 244.0), ("prs", 200.0)] {
-            let model = WorkspaceGitHubModel(loadRepository: { _ in
-                WorkspaceGitHubRepository(nameWithOwner: "rarce/wooloo", url: "https://github.com/rarce/wooloo", hasIssuesEnabled: true,
-                                          issues: .init(totalCount: 2), pullRequests: .init(totalCount: 2))
-            }, loadItems: { _, kind, _ in
-                if kind == .issues {
-                    return [
-                        WorkspaceGitHubItem(number: 142, title: "Improve SSH reconnection", url: "https://github.com/rarce/wooloo/issues/142", author: .init(login: "roberto"), createdAt: createdAt),
-                        WorkspaceGitHubItem(number: 138, title: "Keep file history close to Explorer", url: "https://github.com/rarce/wooloo/issues/138", author: .init(login: "ana"), createdAt: createdAt)
-                    ]
-                }
-                return [
-                    WorkspaceGitHubItem(number: 143, title: "Refresh Explorer and GitHub navigation", url: "https://github.com/rarce/wooloo/pull/143", author: .init(login: "roberto"), isDraft: true, createdAt: createdAt),
-                    WorkspaceGitHubItem(number: 140, title: "Preserve terminal focus", url: "https://github.com/rarce/wooloo/pull/140", author: nil, isDraft: false, createdAt: createdAt)
-                ]
-            })
-            let view = WorkspaceGitHubView(location: repo, isCollapsed: .constant(false), model: model, selectedTab: tab)
-                .environment(\.locale, Locale(identifier: "en_US"))
-            try assertSnapshot(render(view, size: NSSize(width: width, height: 340), settle: 3) {
-                model.items != nil && !model.isLoading
-            }, named: "github-\(tab)")
+        func item(_ number: Int, _ title: String, by author: String? = "roberto", labels: [WorkspaceGitHubLabel] = [],
+                  closedBy: Int? = nil, branch: String? = nil, isDraft: Bool = false) -> WorkspaceGitHubItem {
+            WorkspaceGitHubItem(number: number, title: title, url: "https://github.com/rarce/wooloo/issues/\(number)",
+                                author: author.map { .init(login: $0) }, isDraft: isDraft, createdAt: createdAt, labels: labels,
+                                closedByPullRequestsReferences: closedBy.map { [.init(number: $0)] }, headRefName: branch)
         }
+        let bug = WorkspaceGitHubLabel(name: "bug", color: "d73a4a"), enhancement = WorkspaceGitHubLabel(name: "enhancement", color: "a2eeef")
+        let needsMac = WorkspaceGitHubLabel(name: "needs-mac", color: "5319e7")
+        let issues = [
+            item(142, "Improve SSH reconnection", labels: [bug, enhancement]),
+            item(138, "Keep file history close to Explorer", by: "a-rather-long-account-name", labels: [enhancement], closedBy: 140),
+            item(131, "One Git state per worktree, shared by the Space list and Explorer", labels: [bug, enhancement, needsMac]),
+            item(120, "Without labels", by: nil)
+        ]
+        let pulls = [
+            item(145, "Preserve terminal focus"), item(144, "Name icon-only controls"),
+            item(143, "Refresh Explorer and GitHub navigation", isDraft: true), item(140, "File history in Explorer", branch: "feature/history"),
+            item(139, "Resolve the lock file")
+        ]
+        func status(_ mergeState: String, _ results: [WorkspaceGitHubCheck.Result] = [.passed], isDraft: Bool = false) -> WorkspacePullRequestStatus {
+            WorkspacePullRequestStatus(checks: results.enumerated().map { .init(id: "\($0)", name: "Check", result: $1) },
+                                       mergeState: mergeState, review: nil, isDraft: isDraft)
+        }
+        let statuses = [145: status("CLEAN"), 144: status("UNSTABLE", [.failed, .passed]), 143: status("DRAFT", isDraft: true),
+                        140: status("BLOCKED", [.running, .passed]), 139: status("DIRTY")]
+        func model() -> WorkspaceGitHubModel {
+            WorkspaceGitHubModel(loadRepository: { _ in
+                WorkspaceGitHubRepository(nameWithOwner: "rarce/wooloo", url: "https://github.com/rarce/wooloo", hasIssuesEnabled: true,
+                                          issues: .init(totalCount: 4), pullRequests: .init(totalCount: 5))
+            }, loadItems: { _, kind, _ in kind == .issues ? issues : pulls }, loadStatuses: { _, _ in statuses })
+        }
+        for (tab, width) in [("issues", 244.0), ("issues", 200), ("prs", 244), ("prs", 200)] {
+            // Vesper's surfaces are almost its panel, where a pill drawn with one disappears.
+            for id in ["catppuccin", "catppuccin-latte"] + (tab == "issues" && width == 244 ? ["vesper"] : []) {
+                let theme = try XCTUnwrap(WoolooTheme.named(id)), model = model()
+                let view = WorkspaceGitHubView(location: repo, isCollapsed: .constant(false), model: model, branch: "feature/history", selectedTab: tab)
+                    .environment(\.locale, Locale(identifier: "en_US"))
+                try assertSnapshot(render(view, size: NSSize(width: width, height: tab == "issues" ? 400 : 520), theme: theme, settle: 3) {
+                    model.items != nil && !model.isLoading && (tab == "issues" || model.failedPullRequests == 1)
+                }, named: "github-\(tab)-\(Int(width))-\(id == "vesper" ? id : theme.isDark ? "dark" : "light")")
+            }
+        }
+        let folded = model()
+        try assertSnapshot(render(WorkspaceGitHubView(location: repo, isCollapsed: .constant(true), model: folded),
+                                  size: NSSize(width: 244, height: 39), settle: 3) { folded.failedPullRequests == 1 }, named: "github-folded")
         try skipIfRecorded()
     }
 
@@ -1031,7 +1055,7 @@ final class ViewSnapshotTests: XCTestCase {
         try skipIfRecorded()
     }
 
-    func testGitHubIssueDetailRendersMarkdown() throws {
+    func testGitHubDetails() throws {
         let sandbox = try WorkspaceGitSandbox()
         let previousSSH = WorkspaceFiles.sshExecutable
         defer { WorkspaceFiles.sshExecutable = previousSSH; sandbox.tearDown() }
@@ -1059,11 +1083,25 @@ final class ViewSnapshotTests: XCTestCase {
             | macOS | Verified |
             """
         let json = try JSONSerialization.data(withJSONObject: ["number": item.number, "title": item.title,
-            "url": item.url, "author": ["login": "ana"], "state": "OPEN", "body": markdown])
-        try sandbox.write(["issue.json": String(decoding: json, as: UTF8.self), "ssh": """
+            "url": item.url, "author": ["login": "ana"], "state": "OPEN", "body": markdown,
+            "labels": [["name": "documentation", "color": "0075ca"]]])
+        func check(_ name: String, _ conclusion: String) -> [String: String] {
+            ["name": name, "status": conclusion.isEmpty ? "IN_PROGRESS" : "COMPLETED", "conclusion": conclusion, "detailsUrl": repository.url]
+        }
+        let pull = WorkspaceGitHubItem(number: 8, title: "Rewrite the setup guide for the new installer", url: repository.url + "/pull/8",
+                                       author: .init(login: "ana"))
+        let pullJSON = try JSONSerialization.data(withJSONObject: ["number": pull.number, "title": pull.title, "url": pull.url,
+            "author": ["login": "ana"], "state": "OPEN", "isDraft": false, "body": "Closes #7.\n\n## What changes\n\nThe guide follows the installer.",
+            "headRefName": "docs/a-long-branch-name-for-the-setup-guide", "baseRefName": "main", "additions": 145, "deletions": 67,
+            "changedFiles": 12, "statusCheckRollup": [check("Classify changes", "SUCCESS"), check("Build and every quick test on macOS", ""),
+                                                      check("Links", "FAILURE")]])
+        // Whichever is asked for: the last argument of ssh is the whole command.
+        try sandbox.write(["issue.json": String(decoding: json, as: UTF8.self), "pull.json": String(decoding: pullJSON, as: UTF8.self), "ssh": """
             #!/bin/sh
-            cat \(WorkspaceFiles.quote(sandbox.path("issue.json")))
-            touch \(WorkspaceFiles.quote(sandbox.path("ready")))
+            case "$*" in
+                *baseRefName*) cat \(WorkspaceFiles.quote(sandbox.path("pull.json"))); touch \(WorkspaceFiles.quote(sandbox.path("prs"))) ;;
+                *) cat \(WorkspaceFiles.quote(sandbox.path("issue.json"))); touch \(WorkspaceFiles.quote(sandbox.path("issues"))) ;;
+            esac
             """], in: ".")
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: sandbox.path("ssh"))
         WorkspaceFiles.sshExecutable = sandbox.path("ssh")
@@ -1071,11 +1109,12 @@ final class ViewSnapshotTests: XCTestCase {
                                           session: "wooloo-ui-test", enabled: true)
         let location = WorkspaceFileLocation(machine: machine, session: machine.session, workspaceID: "repo",
                                              workspaceLabel: "Test", root: "/repo")
-        let detail = WorkspaceGitHubDetailView(item: item, kind: .issues, repository: repository,
-                                               location: location, reload: 0, onBack: {})
-        try assertSnapshot(render(detail, size: NSSize(width: 300, height: 520), settle: 3) {
-            FileManager.default.fileExists(atPath: sandbox.path("ready"))
-        }, named: "github-issue-detail")
+        for (kind, item, name) in [(WorkspaceGitHubKind.issues, item, "github-issue-detail"), (.prs, pull, "github-pr-detail")] {
+            let detail = WorkspaceGitHubDetailView(item: item, kind: kind, repository: repository, location: location, reload: 0, onBack: {})
+            try assertSnapshot(render(detail, size: NSSize(width: kind == .issues ? 300 : 244, height: 520), settle: 3) {
+                FileManager.default.fileExists(atPath: sandbox.path(kind.rawValue))
+            }, named: name)
+        }
         try skipIfRecorded()
     }
 

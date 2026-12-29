@@ -50,6 +50,8 @@ struct WorkspaceBrowserView: View {
     /// The height GitHub's list was dragged to; nil shares the column evenly.
     @State private var githubHeight: Double?
     @State private var githubDragStart: Double?
+    /// The branch that the Git bar shows, and the Space it is of.
+    @State private var checkedOut: (location: WorkspaceFileLocation.Identity, branch: String?)?
     @State var explorerTab = "files"
     @StateObject private var repositoryModel = WorkspaceRepositoryModel()
     /// Not private so tests can look at it.
@@ -188,7 +190,8 @@ struct WorkspaceBrowserView: View {
 
     private var github: some View {
         WorkspaceGitHubView(location: location, isCollapsed: $githubCollapsed, model: githubModel,
-                            refreshVersion: refreshVersion)
+                            refreshVersion: refreshVersion,
+                            branch: checkedOut?.location == location?.identity ? checkedOut?.branch : nil)
     }
 
     private var repository: some View {
@@ -417,7 +420,8 @@ struct WorkspaceBrowserView: View {
                                 spaces: spaces,
                                 changeCount: changeCount,
                                 canOpenReview: canOpenReview,
-                                onOpenReview: { onOpenReview(location.root, nil) })
+                                onOpenReview: { onOpenReview(location.root, nil) },
+                                onBranch: { checkedOut = (location.identity, $0) })
             }
         }
         .background(theme.sidebarBackground)

@@ -29,15 +29,37 @@ struct WorkspaceGitHubRepository: Decodable, Equatable, Sendable {
     }
 }
 
+struct WorkspaceGitHubLabel: Decodable, Equatable, Sendable {
+    let name: String
+    /// Six hexadecimal digits, as GitHub gives them.
+    var color: String?
+
+    var colorValue: UInt32? { color.flatMap { $0.count == 6 ? UInt32($0, radix: 16) : nil } }
+}
+
 struct WorkspaceGitHubItem: Decodable, Identifiable, Equatable, Sendable {
     struct Author: Decodable, Equatable, Sendable { let login: String }
+    struct Reference: Decodable, Equatable, Sendable { let number: Int }
     let number: Int
     let title: String
     let url: String
     let author: Author?
     var isDraft: Bool?
     var createdAt: Date?
+    var labels: [WorkspaceGitHubLabel]?
+    var closedByPullRequestsReferences: [Reference]?
+    var headRefName: String?
+    /// The branch is in a fork, so one here with the same name is another branch.
+    var isCrossRepository: Bool?
     var id: Int { number }
+
+    /// The newest pull request that closes this issue.
+    var linkedPullRequest: Int? { closedByPullRequestsReferences?.map(\.number).max() }
+
+    func isFrom(branch: String?) -> Bool {
+        guard let branch, let headRefName else { return false }
+        return headRefName == branch && isCrossRepository != true
+    }
 
     var browserURL: URL? {
         guard let url = URL(string: url), url.scheme == "https", url.host != nil else { return nil }
@@ -49,15 +71,33 @@ struct WorkspaceGitHubDetail: Decodable, Sendable {
     let item: WorkspaceGitHubItem
     let body: String
     let state: String
+    /// Only of a pull request.
+    let change: WorkspaceGitHubChange?
+    let checks: [WorkspaceGitHubCheck]
 
-    private enum CodingKeys: String, CodingKey { case body, state }
+    /// "Open", "Draft", "Merged" or "Closed".
+    var stateName: String { state == "OPEN" && item.isDraft == true ? "Draft" : state.capitalized }
+
+    private enum CodingKeys: String, CodingKey { case body, state, statusCheckRollup }
 
     init(from decoder: Decoder) throws {
         item = try WorkspaceGitHubItem(from: decoder)
         let container = try decoder.container(keyedBy: CodingKeys.self)
         body = try container.decode(String.self, forKey: .body)
         state = try container.decode(String.self, forKey: .state)
+        change = try? WorkspaceGitHubChange(from: decoder)
+        let rollup = try container.decodeIfPresent([WorkspaceGitHubCheck.Reading].self, forKey: .statusCheckRollup)
+        checks = WorkspaceGitHubCheck.checks(in: rollup ?? [])
     }
+}
+
+/// What a pull request would merge, and where.
+struct WorkspaceGitHubChange: Decodable, Equatable, Sendable {
+    let headRefName: String
+    let baseRefName: String
+    let additions: Int
+    let deletions: Int
+    let changedFiles: Int
 }
 
 enum WorkspaceGitHubKind: String, CaseIterable, Sendable {
@@ -68,15 +108,26 @@ enum WorkspaceGitHubKind: String, CaseIterable, Sendable {
     private var subcommand: String { self == .issues ? "issue" : "pr" }
 
     private var itemFields: String {
-        "number,title,url,author,createdAt" + (self == .prs ? ",isDraft" : "")
+        "number,title,url,author,createdAt," + (self == .prs ? "isDraft,headRefName,isCrossRepository" : "labels")
     }
 
-    var arguments: [String] {
-        [subcommand, "list", "--state", "open", "--limit", String(Self.listLimit), "--json", itemFields]
+    /// What an older gh does not know, or a token may not be allowed to read. Without it there is still something to show.
+    private var extraListFields: String { self == .prs ? "" : ",closedByPullRequestsReferences" }
+    private var extraDetailFields: String { self == .prs ? ",statusCheckRollup" : ",closedByPullRequestsReferences" }
+
+    func arguments(extra: Bool = true) -> [String] {
+        list(itemFields + (extra ? extraListFields : ""))
     }
 
-    func detailArguments(_ number: Int) -> [String] {
-        [subcommand, "view", String(number), "--json", itemFields + ",body,state"]
+    func detailArguments(_ number: Int, extra: Bool = true) -> [String] {
+        let fields = itemFields + ",body,state" + (self == .prs ? ",baseRefName,additions,deletions,changedFiles" : "")
+        return [subcommand, "view", String(number), "--json", fields + (extra ? extraDetailFields : "")]
+    }
+
+    static let statusArguments = WorkspaceGitHubKind.prs.list(WorkspacePullRequestReading.fields)
+
+    private func list(_ fields: String) -> [String] {
+        [subcommand, "list", "--state", "open", "--limit", String(Self.listLimit), "--json", fields]
     }
 }
 
@@ -110,15 +161,36 @@ enum WorkspaceGitHub {
 
     static func items(_ kind: WorkspaceGitHubKind, repository: WorkspaceGitHubRepository,
                       at location: WorkspaceFileLocation) throws -> [WorkspaceGitHubItem] {
-        let data = try WorkspaceFiles.shell(command(kind.arguments + ["--repo", repository.url]),
-                                           at: location, limit: 512_000)
+        let data = try withoutExtraFieldsIfRefused { extra in
+            try WorkspaceFiles.shell(command(kind.arguments(extra: extra) + ["--repo", repository.url]), at: location, limit: 512_000)
+        }
         return try itemDecoder.decode([WorkspaceGitHubItem].self, from: data)
+    }
+
+    /// The checks and the merge state of the open pull requests. GitHub takes seconds to answer it for a full list, so
+    /// it is read after the list itself.
+    static func statuses(repository: WorkspaceGitHubRepository,
+                         at location: WorkspaceFileLocation) throws -> [Int: WorkspacePullRequestStatus] {
+        let data = try WorkspaceFiles.shell(command(WorkspaceGitHubKind.statusArguments + ["--repo", repository.url]),
+                                           at: location, limit: 8_000_000, timeout: 60)
+        let readings = try JSONDecoder().decode([WorkspacePullRequestReading].self, from: data)
+        return Dictionary(readings.map { ($0.number, $0.status) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    static func withoutExtraFieldsIfRefused<Value>(_ read: (_ extra: Bool) throws -> Value) throws -> Value {
+        do { return try read(true) } catch {
+            let text = error.localizedDescription.lowercased()
+            guard text.contains("unknown json field") || text.contains("resource not accessible") else { throw error }
+            return try read(false)
+        }
     }
 
     static func detail(_ kind: WorkspaceGitHubKind, number: Int, repository: WorkspaceGitHubRepository,
                        at location: WorkspaceFileLocation) throws -> WorkspaceGitHubDetail {
-        let data = try WorkspaceFiles.shell(command(kind.detailArguments(number) + ["--repo", repository.url]),
-                                           at: location, limit: 512_000)
+        let data = try withoutExtraFieldsIfRefused { extra in
+            try WorkspaceFiles.shell(command(kind.detailArguments(number, extra: extra) + ["--repo", repository.url]),
+                                     at: location, limit: 1_000_000)
+        }
         return try itemDecoder.decode(WorkspaceGitHubDetail.self, from: data)
     }
 
@@ -138,6 +210,15 @@ enum WorkspaceGitHub {
         return nil
     }
 
+    /// The machine as a sentence names it.
+    static func machineName(_ location: WorkspaceFileLocation) -> String { location.isLocal ? "this Mac" : location.machineLabel }
+
+    static func needsSignIn(_ error: Error) -> Bool {
+        let text = error.localizedDescription.lowercased()
+        guard !text.contains("wool_gh_"), !text.contains("rate limit") else { return false }
+        return text.contains("auth login") || text.contains("authentication") || text.contains("401") || text.contains("bad credentials")
+    }
+
     static func message(for error: Error, machine: String) -> String {
         let text = error.localizedDescription.lowercased()
         if text.contains("wool_gh_missing") { return "Install GitHub CLI (gh) on \(machine), then retry." }
@@ -147,7 +228,7 @@ enum WorkspaceGitHub {
             return "This repository is not hosted on GitHub."
         }
         if text.contains("rate limit") { return "GitHub's request limit was reached. Retry after the limit resets." }
-        if text.contains("auth login") || text.contains("authentication") || text.contains("401") || text.contains("bad credentials") {
+        if needsSignIn(error) {
             return "Sign in with gh auth login on \(machine), then retry."
         }
         if text.contains("403") || text.contains("404") || text.contains("could not resolve to a repository") {
@@ -164,6 +245,8 @@ final class WorkspaceGitHubModel: ObservableObject {
     @Published private(set) var error: String?
     /// Set when GitHub does not apply to this Space (see `WorkspaceGitHub.unavailableReason`).
     @Published private(set) var unavailableReason: String?
+    /// gh has no account on the Space's machine. Kept while Try Again loads, so what it says does not blink.
+    @Published private(set) var needsSignIn = false
     @Published private(set) var isLoading = false
     @Published private(set) var kind: WorkspaceGitHubKind?
     @Published private(set) var context: String?
@@ -175,21 +258,36 @@ final class WorkspaceGitHubModel: ObservableObject {
     private var generation = UUID()
     private var repositories: [String: WorkspaceGitHubRepository] = [:]
     private var cache: [String: [WorkspaceGitHubItem]] = [:]
+    /// Of the pull requests of `statusKey`, a repository in a context.
+    @Published private var statuses: [Int: WorkspacePullRequestStatus] = [:]
+    /// The last read of the statuses failed.
+    @Published private(set) var statusesFailed = false
+    private var statusKey: String?
+    private var statusCache: [String: [Int: WorkspacePullRequestStatus]] = [:]
+    private var statusRequest = UUID()
 
     typealias RepositoryLoader = @Sendable (WorkspaceFileLocation) async throws -> WorkspaceGitHubRepository
     typealias ItemsLoader = @Sendable (WorkspaceFileLocation, WorkspaceGitHubKind, WorkspaceGitHubRepository) async throws -> [WorkspaceGitHubItem]
+    typealias StatusLoader = @Sendable (WorkspaceFileLocation, WorkspaceGitHubRepository) async throws -> [Int: WorkspacePullRequestStatus]
     private let loadRepository: RepositoryLoader
     private let loadItems: ItemsLoader
+    private let readStatuses: StatusLoader
 
-    init(loadRepository: @escaping RepositoryLoader = { location in
-        try await WorkspaceFiles.blocking(at: location) { try WorkspaceGitHub.repository(at: location) }
-    }, loadItems: @escaping ItemsLoader = { location, kind, repository in
-        try await WorkspaceFiles.blocking(at: location) {
-            try WorkspaceGitHub.items(kind, repository: repository, at: location)
-        }
-    }) {
+    convenience init() {
+        self.init(loadRepository: { location in
+            try await WorkspaceFiles.blocking(at: location) { try WorkspaceGitHub.repository(at: location) }
+        }, loadItems: { location, kind, repository in
+            try await WorkspaceFiles.blocking(at: location) { try WorkspaceGitHub.items(kind, repository: repository, at: location) }
+        }, loadStatuses: { location, repository in
+            try await WorkspaceFiles.blocking(at: location) { try WorkspaceGitHub.statuses(repository: repository, at: location) }
+        })
+    }
+
+    init(loadRepository: @escaping RepositoryLoader, loadItems: @escaping ItemsLoader,
+         loadStatuses: @escaping StatusLoader = { _, _ in [:] }) {
         self.loadRepository = loadRepository
         self.loadItems = loadItems
+        readStatuses = loadStatuses
     }
 
     static func contextKey(_ location: WorkspaceFileLocation) -> String {
@@ -202,7 +300,7 @@ final class WorkspaceGitHubModel: ObservableObject {
         self.kind = kind
         let key = location.map(Self.contextKey)
         // Keep an unavailable reason while reloading the same Space so the section does not flash open.
-        if context != key { repository = nil; items = nil; unavailableReason = nil }
+        if context != key { repository = nil; items = nil; unavailableReason = nil; needsSignIn = false }
         context = key
         error = nil
         guard let location, let key else { isLoading = false; settleRoom(); return }
@@ -219,16 +317,18 @@ final class WorkspaceGitHubModel: ObservableObject {
             else { repo = try await loadRepository(location) }
             guard !Task.isCancelled, generation == request else { return }
             // Bound the cache; host and Space identity isolate credentials and repository changes.
-            if repositories.count >= 12, repositories[key] == nil { repositories.removeAll(); cache.removeAll() }
+            if repositories.count >= 12, repositories[key] == nil { repositories.removeAll(); cache.removeAll(); statusCache.removeAll() }
             repositories[key] = repo
             repository = repo
             unavailableReason = nil
+            needsSignIn = false
             let cacheKey = key + "|" + repo.url + "|" + kind.rawValue
             items = cache[cacheKey]
             if refresh {
                 // Keep the visible rows for error recovery, but re-read both
                 // lists before reusing them with the newly fetched totals.
                 cache = cache.filter { !$0.key.hasPrefix(key + "|") }
+                statusCache = statusCache.filter { !$0.key.hasPrefix(key + "|") }
                 if !includeItems { items = nil }
             }
             guard includeItems else { return }
@@ -240,11 +340,58 @@ final class WorkspaceGitHubModel: ObservableObject {
             settleRoom()
         } catch {
             guard !Task.isCancelled, generation == request else { return }
-            self.error = WorkspaceGitHub.message(for: error, machine: location.machineLabel)
+            self.error = WorkspaceGitHub.message(for: error, machine: WorkspaceGitHub.machineName(location))
+            needsSignIn = WorkspaceGitHub.needsSignIn(error)
             unavailableReason = WorkspaceGitHub.unavailableReason(for: error)
             settleRoom()
         }
     }
+
+    /// Reads the checks and the merge state of the pull requests of the repository that `load` found. A failure keeps what
+    /// was read before and never touches the list.
+    func loadStatuses(_ location: WorkspaceFileLocation?, refresh: Bool = false) async {
+        guard let location, let repository, let key = currentStatusKey, context == Self.contextKey(location) else { return }
+        let request = UUID()
+        statusRequest = request
+        if statusKey != key {
+            statusKey = key
+            statuses = [:]
+            statusesFailed = false
+        }
+        if let known = statusCache[key] {
+            if statuses != known { statuses = known }
+            if !refresh { return }
+        }
+        guard repository.count(.prs) != 0 else {
+            if !statuses.isEmpty { statuses = [:] }
+            return
+        }
+        do {
+            let read = try await readStatuses(location, repository)
+            guard !Task.isCancelled, statusRequest == request, currentStatusKey == key else { return }
+            statusCache[key] = read
+            if statuses != read { statuses = read }
+            if statusesFailed { statusesFailed = false }
+        } catch {
+            guard !Task.isCancelled, statusRequest == request, currentStatusKey == key else { return }
+            statusesFailed = true
+        }
+    }
+
+    private var currentStatusKey: String? {
+        guard let context, let repository else { return nil }
+        return context + "|" + repository.url
+    }
+
+    /// Of the pull requests on screen: never another repository's, whose numbers may be the same.
+    private var shownStatuses: [Int: WorkspacePullRequestStatus] { statusKey == currentStatusKey ? statuses : [:] }
+
+    func status(of item: WorkspaceGitHubItem) -> WorkspacePullRequestStatus? { shownStatuses[item.number] }
+
+    var failedPullRequests: Int { shownStatuses.values.filter(\.hasFailedChecks).count }
+    var hasRunningChecks: Bool { shownStatuses.values.contains { $0.state == .running } }
+    /// GitHub works out whether a pull request can be merged when it is asked, and has the answer moments later.
+    var hasUnsettledStatuses: Bool { shownStatuses.values.contains(where: \.isUnsettled) }
 
     private func settleRoom() {
         let rows = items?.isEmpty == false
@@ -286,7 +433,13 @@ struct WorkspaceGitHubView: View {
     @StateObject var model = WorkspaceGitHubModel()
     /// Explorer's explicit refresh count.
     var refreshVersion = 0
-    @State var selectedTab = "issues"
+    /// The branch checked out in the Space, whose pull request goes first.
+    var branch: String?
+    /// The last tab chosen in any window; each window then keeps its own.
+    @State var selectedTab = UserDefaults.standard.string(forKey: Self.tabKey) ?? "issues"
+    private static let tabKey = "GitHubTab"
+    /// How often the checks are read again while any runs.
+    private static let checksInterval = Duration.seconds(60)
     @State private var reload = 0
     @State private var appliedReload = 0
     @State private var appliedRefresh = 0
@@ -339,9 +492,17 @@ struct WorkspaceGitHubView: View {
                         }
                         .font(.system(size: typography.secondary, weight: .semibold))
                         .foregroundStyle(.secondary)
+                        .fixedSize()
                     }
                     .buttonStyle(.plain)
                     .help(isCollapsed ? "Show GitHub" : "Hide GitHub")
+                    if !isCollapsed, let repository = shownRepository {
+                        Text(verbatim: repository.nameWithOwner)
+                            .font(.system(size: typography.caption))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle)
+                            .help(repository.url)
+                    }
                 }
                 Spacer(minLength: 0)
                 ForEach(WorkspaceGitHubKind.allCases, id: \.rawValue) { kind in
@@ -354,6 +515,15 @@ struct WorkspaceGitHubView: View {
                             .help("\(count) open \(kind.noun)")
                             .accessibilityLabel("\(count) open \(kind.noun)")
                     }
+                }
+                if isCollapsed, model.failedPullRequests > 0 {
+                    let failed = model.failedPullRequests == 1 ? "1 pull request has failed checks"
+                        : "\(model.failedPullRequests) pull requests have failed checks"
+                    Image(systemName: "xmark")
+                        .font(.system(size: typography.tiny, weight: .semibold))
+                        .foregroundStyle(theme.errorText)
+                        .help(failed)
+                        .accessibilityLabel(failed)
                 }
                 Button { reload += 1 } label: {
                     Image(systemName: "arrow.clockwise").font(.system(size: typography.secondary))
@@ -390,28 +560,74 @@ struct WorkspaceGitHubView: View {
         .onChange(of: location.map(WorkspaceGitHubModel.contextKey)) { _, _ in selectedItem = nil }
         .onChange(of: model.repository?.url) { _, _ in selectedItem = nil }
         .onChange(of: selectedItem != nil) { _, shown in model.showsDetail = shown }
+        .onChange(of: selectedTab) { _, tab in UserDefaults.standard.set(tab, forKey: Self.tabKey) }
         .task(id: loadKey) {
             let forceRefresh = reload != appliedReload || (unavailableReason != nil && refreshVersion != appliedRefresh)
             appliedReload = reload
             appliedRefresh = refreshVersion
             await model.load(location, kind: kind, refresh: forceRefresh, includeItems: !isCollapsed)
+            guard !Task.isCancelled, model.error == nil, isCollapsed || kind == .prs else { return }
+            await model.loadStatuses(location, refresh: forceRefresh)
+            await followChecks()
         }
     }
 
-    private var list: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            PanelTabStrip(tabs: tabs, selection: $selectedTab, prefersTitles: true)
-            Divider()
-            if model.context == location.map(WorkspaceGitHubModel.contextKey), let repository = model.repository {
-                Text(repository.nameWithOwner)
-                    .font(.system(size: typography.caption))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.middle)
-                    .padding(.horizontal, 11).padding(.vertical, 6)
-                    .help(repository.url)
-            }
-            content
+    /// Reads the statuses again while any of them is about to change. It ends with the task of the view: another Space,
+    /// another tab or closing the panel stops it.
+    private func followChecks() async {
+        if model.hasUnsettledStatuses {
+            guard (try? await Task.sleep(for: .seconds(5))) != nil else { return }
+            await model.loadStatuses(location, refresh: true)
         }
+        while model.hasRunningChecks {
+            guard (try? await Task.sleep(for: Self.checksInterval)) != nil else { return }
+            // A hidden or fully covered app asks GitHub for nothing.
+            if NSApp.occlusionState.contains(.visible) { await model.loadStatuses(location, refresh: true) }
+        }
+    }
+
+    private var shownRepository: WorkspaceGitHubRepository? {
+        model.context == location.map(WorkspaceGitHubModel.contextKey) ? model.repository : nil
+    }
+
+    @ViewBuilder private var list: some View {
+        if let location, model.needsSignIn, model.items == nil, model.context == WorkspaceGitHubModel.contextKey(location) {
+            signIn(on: WorkspaceGitHub.machineName(location))
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                PanelTabStrip(tabs: tabs, selection: $selectedTab, keepsTitles: true)
+                Divider()
+                content
+            }
+        }
+    }
+
+    /// Nothing here signs in: gh does it, in a terminal of that machine.
+    private func signIn(on machine: String) -> some View {
+        let command = "gh auth login"
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Sign in to GitHub on \(machine) to see its issues and pull requests.")
+                .font(.system(size: typography.secondary))
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                Text(verbatim: command).font(typography.swiftUICodeFont).lineLimit(1).textSelection(.enabled)
+                Spacer(minLength: 0)
+                Button { AppActions.copy(command) } label: {
+                    Image(systemName: "doc.on.doc").font(.system(size: typography.caption))
+                        .frame(minWidth: 22, minHeight: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Copy Command")
+                .accessibilityLabel("Copy Command")
+            }
+            .padding(.leading, 8).padding(.trailing, 2).padding(.vertical, 2)
+            .background(theme.fieldBackground, in: RoundedRectangle(cornerRadius: 5))
+            Button("Try Again") { reload += 1 }.controlSize(.small).disabled(model.isLoading)
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private var content: some View {
@@ -439,7 +655,17 @@ struct WorkspaceGitHubView: View {
                     else {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: 0) {
-                                ForEach(items) { item in row(item) }
+                                let own = kind == .prs ? items.filter { $0.isFrom(branch: branch) } : []
+                                if own.isEmpty {
+                                    ForEach(items) { row($0) }
+                                } else {
+                                    group("This branch")
+                                    ForEach(own) { row($0) }
+                                    if own.count < items.count {
+                                        group("Other open")
+                                        ForEach(items.filter { !$0.isFrom(branch: branch) }) { row($0) }
+                                    }
+                                }
                                 if let repository = model.repository,
                                    let total = repository.truncatedTotal(for: kind, showing: items.count) {
                                     VStack(alignment: .leading, spacing: 4) {
@@ -466,6 +692,14 @@ struct WorkspaceGitHubView: View {
             .padding(11).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    private func group(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: typography.caption, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 11).padding(.top, 9).padding(.bottom, 1)
+            .accessibilityAddTraits(.isHeader)
+    }
+
     private func row(_ item: WorkspaceGitHubItem) -> some View {
         Button {
             if NSApp.currentEvent?.modifierFlags.contains(.command) == true, let url = item.browserURL {
@@ -474,9 +708,7 @@ struct WorkspaceGitHubView: View {
                 selectedItem = item
             }
         } label: {
-            WorkspaceRevisionSummary(title: item.title) {
-                WorkspaceGitHubItemMetadata(item: item)
-            }
+            WorkspaceGitHubRow(item: item, kind: kind, status: model.status(of: item), statusIsUnavailable: model.statusesFailed)
         }
         .buttonStyle(.plain)
         .help("View #\(item.number) · ⌘-click to open in browser")
@@ -486,18 +718,6 @@ struct WorkspaceGitHubView: View {
             }
             Button("Copy URL", systemImage: "doc.on.doc") { AppActions.copy(item.url) }
         }
-    }
-}
-
-private struct WorkspaceGitHubItemMetadata: View {
-    @Environment(\.locale) private var locale
-    let item: WorkspaceGitHubItem
-
-    var body: some View {
-        WorkspaceRevisionMetadata(reference: "#\(item.number)", author: item.author?.login,
-                                  relativeDate: item.createdAt?.formatted(.relative(presentation: .named, unitsStyle: .abbreviated).locale(locale)),
-                                  absoluteDate: item.createdAt.map { "Opened " + $0.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(locale)) },
-                                  isDraft: item.isDraft == true)
     }
 }
 
@@ -514,9 +734,33 @@ struct WorkspaceGitHubDetailView: View {
     @State private var result: Result<WorkspaceGitHubDetail, Error>?
     @State private var retry = 0
 
-    private var displayedItem: WorkspaceGitHubItem {
-        if case .success(let detail) = result { return detail.item }
-        return item
+    private var detail: WorkspaceGitHubDetail? { try? result?.get() }
+    private var displayedItem: WorkspaceGitHubItem { detail?.item ?? item }
+
+    /// The branch and the size of a pull request.
+    private func summary(of change: WorkspaceGitHubChange) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 7) {
+                symbol("arrow.triangle.branch")
+                Text(verbatim: change.headRefName).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                Text(verbatim: "→ " + change.baseRefName).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
+            }
+            .help("\(change.headRefName) into \(change.baseRefName)")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(change.headRefName) into \(change.baseRefName)")
+            HStack(spacing: 7) {
+                symbol("plusminus")
+                Text(change.changedFiles == 1 ? "1 file" : "\(change.changedFiles.formatted()) files")
+                WorkspaceLineCountLabel(additions: change.additions, deletions: change.deletions)
+            }
+        }
+        .font(.system(size: typography.secondary))
+        .monospacedDigit()
+    }
+
+    private func symbol(_ name: String) -> some View {
+        Image(systemName: name).font(.system(size: typography.caption)).foregroundStyle(.secondary)
+            .frame(width: typography.caption + 1).accessibilityHidden(true)
     }
 
     var body: some View {
@@ -537,28 +781,36 @@ struct WorkspaceGitHubDetailView: View {
                     .accessibilityLabel("Open in Browser")
                 }
             }
-            .font(.system(size: typography.body, weight: .medium))
-            .padding(11)
+            .font(.system(size: typography.secondary))
+            .padding(.horizontal, 11)
+            .frame(height: typography.metric(32))
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(displayedItem.title)
-                        .font(.system(size: typography.emphasis, weight: .semibold))
-                        .textSelection(.enabled)
-                    WorkspaceGitHubItemMetadata(item: displayedItem)
-                    Divider()
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(displayedItem.title)
+                            .font(.system(size: typography.emphasis, weight: .semibold))
+                            .textSelection(.enabled)
+                        WorkspaceGitHubItemMetadata(item: displayedItem, state: detail?.stateName)
+                        if kind == .issues, displayedItem.linkedPullRequest != nil || displayedItem.labels?.isEmpty == false {
+                            WorkspaceGitHubPills(pullRequest: displayedItem.linkedPullRequest, labels: displayedItem.labels ?? [])
+                        }
+                        if let change = detail?.change { summary(of: change) }
+                    }
+                    Divider().padding(.horizontal, -11)
+                    if let checks = detail?.checks, !checks.isEmpty {
+                        WorkspaceGitHubChecks(checks: checks)
+                        Divider().padding(.horizontal, -11)
+                    }
                     switch result {
                     case .success(let detail):
-                        Text(detail.state.capitalized)
-                            .font(.system(size: typography.caption, weight: .semibold))
-                            .foregroundStyle(.secondary)
                         if detail.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Text("No description.").foregroundStyle(.secondary)
                         } else {
                             WorkspaceGitHubBody(markdown: detail.body, itemURL: detail.item.browserURL)
                         }
                     case .failure(let error):
-                        Text(WorkspaceGitHub.message(for: error, machine: location.machineLabel))
+                        Text(WorkspaceGitHub.message(for: error, machine: WorkspaceGitHub.machineName(location)))
                             .foregroundStyle(.secondary)
                         Button("Retry") { retry += 1 }
                             .controlSize(.small)
@@ -599,7 +851,7 @@ private struct WorkspaceGitHubBody: View {
             return MarkdownView(discussion)
         }
         .markdownLazyBlocks()
-        .markdownFontGroup(MarkdownDocumentFonts(size: typography.body))
+        .markdownFontGroup(MarkdownDocumentFonts(size: typography.body, headings: MarkdownDocumentFonts.panelHeadings))
         .markdownElementRenderer(.image(GitHubDiscussionImage(), urlScheme: "https"))
         .markdownElementRenderer(.image(GitHubDiscussionImage(), urlScheme: "http"))
         .foregroundStyle(theme.text)

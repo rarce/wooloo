@@ -21,6 +21,8 @@ struct WorkspaceGitBar: View {
     var changeCount = 0
     var canOpenReview = false
     var onOpenReview: (() -> Void)?
+    /// Takes the branch of `location` whenever it is known to be another; nil when HEAD is detached or it is not known.
+    var onBranch: ((String?) -> Void)?
 
     /// Injectable so tests can wait for its load.
     @StateObject var model = WorkspaceGitBarModel()
@@ -41,6 +43,9 @@ struct WorkspaceGitBar: View {
         }
         .background(theme.sidebarBackground)
         .task(id: identity) { await model.load(location) }
+        .onChange(of: model.loadedLocationIdentity == location.identity ? model.status?.branch : nil, initial: true) { _, branch in
+            onBranch?(branch)
+        }
         .onChange(of: location.identity, initial: true) { _, _ in
             model.select(location)
             confirmsForcePush = false
