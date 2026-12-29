@@ -279,11 +279,10 @@ final class HistoryLandedTests: XCTestCase {
 
     /// Its timer would signal a process id that may be another's by then.
     func testNoTimerIsLeftWithoutPs() throws {
-        let process = try start([], slow: "nothing", seconds: 20, with: "ps() { return 1; }")
-        process.waitUntilExit()
-        XCTAssertEqual(process.terminationStatus, 0)
+        // Not waited for: on Linux, Foundation's wait would last as long as the timer.
+        _ = try start([], slow: "nothing", seconds: 20, with: "ps() { return 1; }")
         var isLeft = true
-        for _ in 0..<50 where isLeft {
+        for _ in 0..<250 where isLeft {
             isLeft = try sandbox.sh("ps -A -ww -o args=", in: ".").contains(sandbox.path("slow-git"))
             if isLeft { usleep(20_000) }
         }
