@@ -301,6 +301,106 @@ final class HerdrNotifierTests: XCTestCase {
         XCTAssertEqual(notifier.attention.count, 1, "a later turn asked again while the connection was down")
     }
 
+    // MARK: One question after another (#497)
+
+    /// A herdr-core session with one agent, as `CoreSessionBackend` builds it.
+    private func coreSession(_ state: String, kind: String? = nil, msg: String? = nil, turn: UInt64 = 1) -> WoolooSession {
+        let structure = CoreStructure(spaces: [.init(id: "s1", name: "api", folder: "/", tabs: [.init(id: "a", name: nil, root: .terminal("t1"))])])
+        let terminal = CoreTerminal(address: "t1", argv: ["claude"], cwd: "/",
+                                    status: CoreStatus(state: state, app: "claude-code", msg: msg, title: nil, kind: kind), turn: turn)
+        return CoreSessionBackend.snapshot(of: structure, terminals: [terminal], core: nil)
+            .session(backend: .core(coreID: "core", session: "s"), capabilities: CoreSessionBackend.capabilities)
+    }
+
+    /// Two questions sent in one turn: the core goes from blocked to blocked, and only the words change.
+    func testAnotherQuestionOfTheSameTurnAlertsAgain() async throws {
+        let notifier = HerdrNotifier()
+        defer { notifier.reset() }
+        let sounds = listen(to: notifier)
+        notifier.isAppActive = { false }
+        let tea = coreSession("blocked", kind: "question", msg: "answer: Tea or coffee? (Tea · Coffee)")
+        let cat = coreSession("blocked", kind: "question", msg: "answer: Cat or dog? (Cat · Dog)")
+        notifier.process(session: coreSession("working"), selectedPaneID: nil, contextID: core)
+        notifier.process(session: tea, selectedPaneID: nil, contextID: core)
+        XCTAssertEqual(sounds.played, 1)
+        for _ in 0..<3 { notifier.process(session: tea, selectedPaneID: nil, contextID: core) }
+        XCTAssertEqual(sounds.played, 1, "the same question, reported again")
+        look(notifier)
+        notifier.process(session: cat, selectedPaneID: nil, contextID: core)
+        XCTAssertEqual(sounds.played, 2, "another question")
+        // The same words as a permission are another wait too.
+        look(notifier)
+        notifier.process(session: coreSession("blocked", kind: "permission", msg: "answer: Cat or dog? (Cat · Dog)"), selectedPaneID: nil, contextID: core)
+        XCTAssertEqual(sounds.played, 3)
+        XCTAssertEqual(notifier.attention(for: "t1", contextID: core), .request)
+    }
+
+    /// The person comes to the pane and leaves again.
+    private func look(_ notifier: HerdrNotifier) {
+        notifier.isAppActive = { true }
+        notifier.acknowledge(paneID: "t1", contextID: core)
+        notifier.isAppActive = { false }
+    }
+
+    /// A program may rewrite its message while it waits ("asks again in 10 s"): one alert for each visit, not one each time.
+    func testAProgramThatKeepsChangingItsWordsAlertsOnceForEachVisit() throws {
+        let notifier = HerdrNotifier()
+        defer { notifier.reset() }
+        let sounds = listen(to: notifier)
+        notifier.isAppActive = { false }
+        notifier.process(session: coreSession("working"), selectedPaneID: nil, contextID: core)
+        for left in (0..<10).reversed() {
+            notifier.process(session: coreSession("blocked", kind: "question", msg: "Continue? \(left) s"), selectedPaneID: nil, contextID: core)
+        }
+        XCTAssertEqual(sounds.played, 1)
+        XCTAssertEqual(notifier.attention(for: "t1", contextID: core), .request)
+        look(notifier)
+        for left in 20..<30 {
+            notifier.process(session: coreSession("blocked", kind: "question", msg: "Continue? \(left) s"), selectedPaneID: nil, contextID: core)
+        }
+        XCTAssertEqual(sounds.played, 2)
+    }
+
+    /// What is not known proves no other question: a report without words, and the same words after it.
+    func testAReportWithLessDetailIsNotAnotherQuestion() throws {
+        let notifier = HerdrNotifier()
+        defer { notifier.reset() }
+        let sounds = listen(to: notifier)
+        notifier.isAppActive = { false }
+        notifier.process(session: coreSession("working"), selectedPaneID: nil, contextID: core)
+        let asked = coreSession("blocked", kind: "question", msg: "answer: Tea or coffee?")
+        for session in [asked, coreSession("blocked"), asked, coreSession("blocked", kind: "question"), asked] {
+            notifier.process(session: session, selectedPaneID: nil, contextID: core)
+        }
+        XCTAssertEqual(sounds.played, 1)
+        // The words of the first are remembered through the report without them.
+        look(notifier)
+        notifier.process(session: coreSession("blocked"), selectedPaneID: nil, contextID: core)
+        notifier.process(session: coreSession("blocked", kind: "question", msg: "answer: Cat or dog?"), selectedPaneID: nil, contextID: core)
+        XCTAssertEqual(sounds.played, 2)
+    }
+
+    /// A reconnection never sounds; it marks a question only when it is known not to be the one the person saw.
+    func testAReconnectionTellsTheSeenQuestionFromAnotherOfTheSameTurn() throws {
+        let notifier = HerdrNotifier()
+        defer { notifier.reset() }
+        let sounds = listen(to: notifier)
+        let tea = coreSession("blocked", kind: "question", msg: "answer: Tea or coffee?")
+        notifier.isAppActive = { false }
+        notifier.process(session: coreSession("working"), selectedPaneID: nil, contextID: core)
+        notifier.process(session: tea, selectedPaneID: nil, contextID: core)
+        notifier.isAppActive = { true }
+        notifier.acknowledge(paneID: "t1", contextID: core)
+        notifier.isAppActive = { false }
+        notifier.process(session: nil, selectedPaneID: nil, contextID: core)
+        notifier.process(session: tea, selectedPaneID: nil, contextID: core)
+        XCTAssertNil(notifier.attention(for: "t1", contextID: core), "the question the person saw")
+        notifier.process(session: nil, selectedPaneID: nil, contextID: core)
+        notifier.process(session: coreSession("blocked", kind: "question", msg: "answer: Cat or dog?"), selectedPaneID: nil, contextID: core)
+        XCTAssertEqual(notifier.attention(for: "t1", contextID: core), .request)
+        XCTAssertEqual(sounds.played, 1, "a baseline is silent")
+    }
+
     // MARK: Windows on one herdr-core session
 
     private let core = "core:s"

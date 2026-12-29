@@ -104,20 +104,20 @@ enum CrewPlacementChange {
                      connection: CoreConnection, runtimeRoot: URL, stateDirectory: URL = CrewManifestTransition.stateDirectory(),
                      isCancelled: () -> Bool) throws -> Outcome {
         let root = try CrewManifest.mainRootBlocking(of: directory)
-        let allowed = CrewHostsAcceptance.files(in: CrewHostsAcceptance.directory(in: runtimeRoot)).accepted(CrewRoot.crewID(root: root)).map(\.machine)
+        let allowed = CrewHostsAcceptance.files(in: CrewHostsAcceptance.directory(in: runtimeRoot)).accepted(CrewRoot.crewID(root: root))
         return try save(role, from: from, to: place, accepted: accepted, root: root, session: session, core: .asking(connection),
-                        wasAllowed: { allowed.contains($0) }, stateDirectory: stateDirectory, isCancelled: isCancelled)
+                        wasAllowed: { machine, id in allowed.contains { $0.isFor(machine, core: id) } }, stateDirectory: stateDirectory, isCancelled: isCancelled)
     }
 
     /// Puts `role` in `place`, nil for this Mac, under the project's lock. `from` is the machine where the person saw it, nil for this Mac: a role that is
     /// somewhere else by now is refused. `accepted` is the `Unanswered` that they accepted to move it anyway; the machine is asked again.
-    /// `wasAllowed` is whether the person ever let a role of the crew run on a machine: only there can an old copy be, so only that one is asked
+    /// `wasAllowed` is whether the person ever let a role of the crew run on a machine, told by its core's id when it is known: only there can an old copy be, so only that one is asked
     /// before the role goes to it.
     ///
     /// Throws `CrewSaveError`, `CrewHosts.Failure` and `CrewPlanSessions.WriteFailure`; nothing was changed then.
     @available(*, noasync, message: "Blocks its thread: call it inside BlockingWork")
     static func save(_ role: String, from: String?, to place: Place?, accepted: Unanswered? = nil, root: String, session: String, core: Core,
-                     wasAllowed: (_ machine: String) -> Bool = { _ in false }, stateDirectory: URL = CrewManifestTransition.stateDirectory(), lockWait: TimeInterval = CrewProjectLock.wait,
+                     wasAllowed: (_ machine: String, _ core: String?) -> Bool = { _, _ in false }, stateDirectory: URL = CrewManifestTransition.stateDirectory(), lockWait: TimeInterval = CrewProjectLock.wait,
                      isCancelled: () -> Bool = { false }, afterForgetting: () throws -> Void = {}) throws -> Outcome {
         let commonDirectory = try CrewRoot.commonDirectory(of: root, git: CrewManifest.workspaceGit)
         let lock = try CrewProjectLock(commonDirectory: commonDirectory, wait: lockWait, isCancelled: isCancelled)
@@ -183,7 +183,7 @@ enum CrewPlacementChange {
         let now = found ?? old?.machine
         var asked = old.map { [(machine: now ?? $0.machine, placement: $0.placement)] } ?? []
         // The launch's notes are gone when the role left it before, so nothing in the hosts file tells of an old copy there.
-        if let place, place.machine != now, wasAllowed(place.machine) { asked.append((place.machine, .init(role: role, root: place.root, session: nil))) }
+        if let place, place.machine != now, wasAllowed(place.machine, machines?.first(where: { $0.name == place.machine })?.id) { asked.append((place.machine, .init(role: role, root: place.root, session: nil))) }
         let presences = asked.isEmpty ? [:] : core.presences(asked, crew, machines, listed)
         if let old, let now {
             switch judge(old.placement, on: old.machine, now: now, session: session, core: core.id, presence: presences[now] ?? .unknown(.machinesUnreadable),

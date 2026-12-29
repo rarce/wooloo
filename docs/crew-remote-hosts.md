@@ -1,8 +1,8 @@
 # Crew roles on other hosts
 
 Design for issue #440: a crew whose roles run on machines added to herdr-core (`hc machine add`), while
-wooloo keeps one crew, one board and one messaging path. This is the design phase only; no product code
-exists. The openspec change is `openspec/changes/crew-remote-hosts/` (proposal, design that points here, tasks,
+wooloo keeps one crew, one board and one messaging path. The code is written, and what needs a real Claude or a
+Mac is still to be checked (`docs/crew-remote-mac-check.md`); `docs/crew.md` says how it is used. The openspec change is `openspec/changes/crew-remote-hosts/` (proposal, design that points here, tasks,
 spec delta). Everything about single-host crews stays as `docs/crew.md` and `docs/crew-claude-nativo.md` say.
 
 The research below was done against herdr-core **v0.1.23** (`crates/herdr-core/src`, tag `v0.1.23`), the
@@ -231,11 +231,12 @@ live in **per-checkout local state in Git's common directory**, `wooloo-crew-hos
   is their own checkout's state.
 - **Consent text.** Assigning a machine to a role (the editor control) and the plan's first start of that role
   show, as a confirmation, what the grant means (§6, "The grant"), in the scope the user accepted on 2026-12-21: *"Any
-  process of that account on <machine> can type into <hub>'s terminal as if it were you, read its screen and
-  scrollback, and read its record (the command line, with the conversation's id). That access survives restarts of
-  the core and of <hub>'s agent in the same terminal, and removing the machine only suspends it. It ends only when
-  <hub>'s terminal is **replaced** by a new one: the Revoke button does that, and closing <hub>'s tab deletes its
-  record, which ends it too."* Start does not proceed without it. Because the state is
+  program of your account on <machine> can type into <hub>'s terminal and read it, as if it were you, and so run
+  commands on this Mac. They can read its screen, its scrollback and its record: the command line, with the
+  conversation's id. The access stays when herdr-core restarts, and when <hub>'s agent restarts in the same terminal.
+  Removing <machine> only suspends it. It ends only when <hub>'s terminal is **replaced** by a new one, which the Revoke button does, or when you close
+  <hub>'s tab, which deletes its record."* Each sentence is a line of its own (the words are of 2026-12-28, the scope is
+  the same). Start does not proceed without it. Because the state is
   local, no repository can cause a start on a host; the confirmation is about the user's own choice.
 
 ## 5. Identity
@@ -505,10 +506,10 @@ on the machine with the same rules as local (never over a dirty one), and the pl
 ## 9. Board and UI
 
 - **Board.** Each role's live state comes from the terminal record (status, title, progress), local or remote.
-  The memory files of a remote role live on its host (`~/.local/share/herdr-crew/memory`, resolved there); the
-  board reads them with `file.read on:<machine>` (a core method that exists, `api.rs:~150`), through the same
-  decoders, each file marked with its machine and its read time. A machine that is down shows the last read,
-  dated, as the board already does when it can't read.
+  A role on a machine keeps no notes for the board: its prompt says that the board stays on the hub's Mac and that what
+  it learns goes in its messages to the hub. So there is nothing to read on the machine, and **the board's writer must
+  run on this Mac**: one that is placed on a machine writes nothing, which the plan, the Crew tab and the board say.
+  A save refuses to choose such a writer; a crew that already has one still opens and starts.
 - **Crew tab and roster.** A role row shows a machine badge and the §3 states ("cannot reach the hub", "machine
   unreachable"). A remote role appears **only in the Crew tab**: the Space (its layout, sidebar tabs and panes)
   stays local in v1, so the core's layout is unchanged. Every `/` filter in the code base is decided below.
@@ -524,8 +525,8 @@ on the machine with the same rules as local (never over a dirty one), and the pl
 | `CrewPlanner.swift:482` (warning that another live Claude is named like the role) | stays local | The warning is about `SendMessage` finding peers by name on this host; a session on another host is not a peer there. |
 | `CrewMessaging.swift:301` (`crewTerminals`) and `:341` (`identify`: "Not a local terminal") | declared machine | The send path (§6); `identify` uses the text checkout rules (§5) and the machine-bound token. |
 | `ContentCommands.swift:774` (targets for review notes pasted into an agent) | stays local | A note about a local worktree has paths that do not exist on another host. |
-| `CrewSpaceView.swift:17` (Crew tab roster) | declared machine | This is where remote roles appear. |
-| `CoreSessionBackend.swift:106` (`cachedLiveCrewTerminals`, feeds the Crew board and tab; only consumer `ContentView.swift:2127`) | declared machine | Crew tab input, not Space layout. |
+| `CrewSpaceView.swift:17` (Crew tab roster) | declared machine (`crewRosterNow`) | This is where remote roles appear. |
+| `CoreSessionBackend.swift:106` (`cachedLiveCrewTerminals`, feeds the inline board, whether the Board tab shows, and the Revoke link) | stays local (decided in phase 5, PR 1) | A property of the window reads it and can't read the hosts file; what asks for it opens those terminals here, or looks for the hub's mark, which a machine could write on its own terminal. |
 | `CoreSessionBackend.swift:414` (placing live terminals in the Space layout) | stays local | The Space stays local. |
 | `CoreStructure.swift:167, 229, 758, 959, 1373` (Space layout) | stays local | Same. |
 | `CoreStructure.swift:331, 644` (crew members and claimed crew terminals, by `crew.core` and crew id) | stays local; already filtered upstream; no change | Both only use their set to test membership against tabs in `structure.spaces` and create no tabs. That structure is reconciled with local terminals only: `:167` (`!contains("/")`, with `tab.root.filtered(alive.contains)`) and `:229` (`filtered { alive.contains($0) && !held.contains($0) }`), so no tab has an `M/tN` root. Leftovers placed by another client stay in the document (`:758`) and wooloo does not show them. A regression test keeps it so (task 5.4). |
@@ -617,7 +618,7 @@ between the two runs, and by more between earlier ones: it is run noise).
 
 ### Pending on the Mac (not shown by the fake or by Linux), checked with phase 2
 
-**[crew-remote-mac-check.md](crew-remote-mac-check.md) is the guide for a person to do the first three of these**, before the picker of phase 5: a real Claude at both ends, the conversation after the access is cut, and a restart of the core.
+**[crew-remote-mac-check.md](crew-remote-mac-check.md) is the one list of checks for a person at a Mac**: these, checks 7-11, 13 and 14 below, and what each PR of phase 5 left for a Mac. Check 12 needs no step there: the whole list works with nothing but the person's own `ssh` to the other machine.
 
 These need a real Claude Code on a Mac with the bundled runtime, in an isolated session
 (`herdr --session wooloo-remote-test`), and a machine added with `hc machine add` to a second host or a second user

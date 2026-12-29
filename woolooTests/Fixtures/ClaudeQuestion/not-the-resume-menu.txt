@@ -1,0 +1,33 @@
+     · Color? (Red / Blue)
+
+❯ /model
+  ⎿  Kept model as Haiku 5.5
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Resume session
+
+  ⌕ type to search
+    proj1
+
+  ❯ Reporting service storage engine choice
+    12 seconds ago · HEAD · 492.8KB
+
+    narrow
+    13 seconds ago · HEAD · 493.4KB
+
+    AskUserQuestion toppings multi-select test
+    15 seconds ago · HEAD · 516.4KB
+
+    short
+    34 seconds ago · HEAD · 373.5KB
+
+    rev
+    2 hours ago · HEAD · 546.5KB
+
+    AskUserQuestion tool test
+    2 hours ago · HEAD · 561.4KB
+
+    Perm2.txt file touch
+    2 hours ago · HEAD · 383.6KB
+
+  space to preview · enter to resume · ctrl+a to show all projects · ctrl+b to only show current branch · ctrl+r to
+  rename · ctrl+e to archive · esc to close

@@ -7,7 +7,19 @@ local state in Git's common directory and never in a versioned file, with at mos
 
 #### Scenario: Place a remote role
 - **WHEN** the user assigns a connected machine and an absolute root to a role
-- **THEN** wooloo shows what the grant allows (a process of the account on the machine can type into the hub as the person and read its screen, scrollback and record (with the conversation's id), and keeps that access through restarts of the core and of the lead in the same terminal; removing the machine only suspends it; it ends only when the hub's terminal is replaced, which Revoke does and closing the lead's tab does by deleting its record), requires confirmation, and Bring Up plans the role there.
+- **THEN** wooloo shows what the grant allows (a process of the account on the machine can type into the hub as the person, and so run commands on this Mac, and read its screen, scrollback and record (with the conversation's id), and keeps that access through restarts of the core and of the lead in the same terminal; removing the machine only suspends it; it ends only when the hub's terminal is replaced, which Revoke does and closing the lead's tab does by deleting its record), requires confirmation, and Bring Up plans the role there.
+
+#### Scenario: No machines
+- **WHEN** core lists no machine and the crew places no role on one
+- **THEN** the crew's sheet offers no machine and looks as before.
+
+#### Scenario: A chosen place that was not saved
+- **WHEN** a person chose another place for a role and did not save it
+- **THEN** the sheet says so and does not start the crew until it is saved or cancelled.
+
+#### Scenario: The access is for one machine
+- **WHEN** a role would start on another machine than the one whose access the person accepted, also when that machine has the name of the first
+- **THEN** nothing starts there until they accept the access of that machine.
 
 #### Scenario: Role started from another session
 - **WHEN** an edit would change the roster, board writer or a prompt of a crew with a remote role that was started from a session other than the selected one
@@ -93,6 +105,54 @@ Wooloo SHALL put a role in another place (a machine, another folder of it, or th
 - **WHEN** core lists a live terminal of the role on a machine where it is not placed
 - **THEN** the plan says so, also while the role runs in its place, and stops neither. It gives the command that ends the copy only when the copy is proved to be this core's; of another core's, or one that nothing proves, it says that it may be another Mac's.
 
+### Requirement: The roster shows where a role runs
+
+The Crew tab SHALL show the machine of each role that is placed on one and what core knows of its way to the hub, without asking any machine. The Spaces, the sidebar and the layout SHALL NOT change because of a terminal on another machine.
+
+#### Scenario: The role can't reach the hub
+- **WHEN** the hub that a listed role names has ended or is another terminal now
+- **THEN** its row says that it can't reach the hub until the crew is started again, and why.
+
+#### Scenario: The role's terminal is not listed
+- **WHEN** core's list shows no terminal of a role that is placed on a machine
+- **THEN** its row says that none is seen there, or that the machine is not connected or not known, and never that the role is not running.
+
+#### Scenario: A second copy of the role
+- **WHEN** core lists a live terminal that says it is a role on a machine where the crew does not place it, also while the role runs in its place
+- **THEN** the roster says so, and offers the command that ends it only when this core is proved to have started it.
+
+#### Scenario: The role's machine has another name
+- **WHEN** core lists the machine of a placed role, by its core's id, under another name
+- **THEN** the role's row says both names and to place it under the new one, and what runs there is not called a second copy.
+
+#### Scenario: A crew of this Mac
+- **WHEN** no role is placed on a machine
+- **THEN** the roster looks as before, and core is asked for its list of terminals and nothing else.
+
+### Requirement: Restarting a role on a machine
+A restart of a role on a machine SHALL end its Claude and resume, in the same terminal, the conversation that the terminal's record names. It SHALL make no terminal and give no access. wooloo SHALL check
+everything that can refuse it before it types `/exit`, SHALL type nothing to a Claude that did not end, and SHALL NOT start a new conversation. It SHALL note the version of the machine's `claude`, or none.
+
+#### Scenario: A restart in place
+- **WHEN** the person restarts an idle role on a machine, connected and with its way to the hub
+- **THEN** its Claude ends and resumes its conversation in the same terminal, and messages to it wait until it is back.
+
+#### Scenario: Its way to the hub is cut
+- **WHEN** the hub has a new terminal since the role was started
+- **THEN** the role is left as it is, and the person is told to start the crew.
+
+#### Scenario: Claude does not end
+- **WHEN** `/exit` was typed and Claude is still in front when the wait is over
+- **THEN** nothing else is typed there, and the person is told that it did not exit.
+
+#### Scenario: It is not known whether `/exit` was typed
+- **WHEN** core cancels the send, or gives no answer, and the screen does not prove that nothing was typed
+- **THEN** wooloo says that it is not known and which terminal to look at, and does not type it again.
+
+#### Scenario: The machine is lost
+- **WHEN** the machine stops answering after `/exit`
+- **THEN** the role is told as stopped, and Bring Up resumes the same conversation.
+
 ### Requirement: Single-host crews unchanged
 
 A crew with no role placed on a machine SHALL behave as before: same launch parameters, labels, crew id, recipients,
@@ -110,6 +170,20 @@ separate id.
 #### Scenario: Existing labels
 - **WHEN** a crew gains a remote role
 - **THEN** the labels of its local terminals still match and need no migration.
+
+### Requirement: The board is written on this Mac
+
+A role on another machine SHALL write nothing to the crew's board. Wooloo SHALL say when the board's writer is placed on a machine, SHALL NOT let a save choose such a writer, and SHALL NOT change the writer by itself.
+
+#### Scenario: The crew already has a writer on a machine
+- **WHEN** the crew's file names as the board's writer a role that the hosts file places on a machine
+- **THEN** the crew opens and starts, and the plan, the Crew tab and the board say that nobody writes the board and that a writer of this Mac must be chosen.
+
+#### Scenario: The writer is chosen or moved
+- **WHEN** a save would make a role that is placed on a machine the board's writer
+- **THEN** it is refused with the reason and nothing is written.
+- **WHEN** the role that is the writer is about to be placed on a machine
+- **THEN** the picker says before the move that the board will have no writer, and offers no silent change of writer.
 
 ### Requirement: Remote roles reach the hub
 
@@ -166,7 +240,7 @@ list leaves out, without an error, the terminals of a machine that does not answ
 
 #### Scenario: Another machine with the same name
 - **WHEN** the placement records the id of the machine's core and the connected machine of that name has another id
-- **THEN** the role is not taken as absent: nothing is started, replaced or edited, and the reason says to take the role off the machine and place it again if it no longer runs there.
+- **THEN** the role is not taken as absent: nothing is started, replaced or edited, and the reason says to place the role again, there or elsewhere, if it no longer runs there.
 
 #### Scenario: Another role of the crew on the machine
 - **WHEN** a placed role has no terminal on its machine and another role of the crew has a live one there
@@ -271,7 +345,19 @@ that access.
 
 #### Scenario: The list cannot be read before anything is confirmed
 - **WHEN** core's list of terminals cannot be read for the preview of a Revoke
-- **THEN** wooloo ends nothing, says that the machines can still reach the hub, and names the `hc` commands that end the access.
+- **THEN** wooloo offers to end the hub that the last start noted on this Mac, if it noted one for this crew and this core, says that it is what it noted and that what else gives access is not known yet, and ends it only if the terminal at that address is the one that was noted; with no note it ends nothing, says that the machines can still reach the hub, and names the `hc` commands that end the access.
+
+#### Scenario: The note never goes against the list
+- **WHEN** core's list of terminals can be read
+- **THEN** what a Revoke ends comes only from the list, whatever the note says.
+
+#### Scenario: Where Revoke is offered
+- **WHEN** the hosts file places a role or cannot be read, a terminal of the crew carries the hub's mark, or the list cannot be read and a hub is noted
+- **THEN** the Crew tab offers Revoke Machine Access, whatever a plan says, and also when the crew's file is gone or cannot be read or the connection was lost; a crew of this Mac only is never offered it.
+
+#### Scenario: Confirming before the machines answer
+- **WHEN** the Revoke sheet is open and a machine has not answered
+- **THEN** the sheet already says which terminals end and lets the user confirm, and fills in what happens to the roles when the machines answer; a click confirms only what the sheet showed when it was made.
 
 #### Scenario: A command was running when the hub was revoked
 - **WHEN** another command holds the project's lock while the Revoke ends the hub
@@ -300,6 +386,10 @@ that access.
 #### Scenario: Remove Machine
 - **WHEN** the user removes a machine that has a grant on the hub's terminal
 - **THEN** the confirmation says that access is suspended while the machine is removed, that adding it again restores it without a new launch, and that replacing the hub's terminal is the only revocation.
+
+#### Scenario: The access is accepted before a start gives it
+- **WHEN** the plan would start a role on a machine whose access the user has not accepted
+- **THEN** the Crew sheet shows the whole text of that access for each machine and Start stays off until the user ticks that they allow it; a start without that answer is refused, and one that was accepted is not asked again unless the machine, the hub or the text changes.
 
 ### Requirement: The prompts of a crew with a remote role
 

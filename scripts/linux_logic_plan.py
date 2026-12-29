@@ -160,6 +160,7 @@ TEST_FILES_EXCLUDED = {
         "EditorWorktreeTests.swift", "ReviewOutsideFolderTests.swift",
     ), "tests EditorWorktree, which uses FSEvents"),
     **dict.fromkeys((
+        "CrewPlacementModelTests.swift", "CrewRevokeModelTests.swift",
         "WorkspaceGitBarTests.swift", "WorkspaceRepositoryModelTests.swift",
         "WorkspaceSearchModelTests.swift",
     ), "tests a model that is in a view's source"),
@@ -280,6 +281,12 @@ TESTS_EXCLUDED = {
         "CrewLauncherRestartTests/testADraftOnTheScreenRefusesAndAScreenItCannotReadRefuses",
         "CrewRestartTests/testOnlyAFaintTextWithTheCursorAtItsStartIsASuggestion",
         "CrewLauncherRestartTests/testASuggestionInThePromptDoesNotStopARestartAndTheSameWordsTypedDo",
+        "CrewLauncherMachineTests/testARoleWithSomethingTypedInItsPromptIsNotReplaced",
+        "CrewLauncherMachineTests/testAnEditAboutARoleThatIsDoneWithDoesNotStopTheOther",
+        "CrewLauncherRevokeTests/testACancelledExitOnAMachineIsToldForWhatTheScreenProves",
+        "CrewLauncherRevokeTests/testASuggestionDoesNotHoldBackTheReplacementOfARole",
+        "CrewLauncherRevokeTests/testARoleOnAMachineIsLeftAloneBeforeExit",
+        "CrewLauncherRevokeTests/testASuggestionOnAMachineIsNoDraftBeforeExitNorAfterACancelledOne",
     ), "needs the terminal engine"),
     **dict.fromkeys((
         "BlockingWorkTests/testWorkerRunsCallsInOrderOnItsQueue",

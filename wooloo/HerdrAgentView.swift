@@ -388,11 +388,21 @@ struct HerdrAgentViewState: Equatable, Sendable {
     let workspaces: [HerdrAgentSnapshot.Workspace]
     let tabs: [HerdrAgentSnapshot.Tab]
 
-    func agents(workspaceID: String?, tabID: String?, spaceOnly: Bool, followView: Bool, prioritySort: Bool = false) -> [HerdrAgent] {
+    /// `asking` are the agents of the last snapshot whose question is known. This projection comes from Herdr alone, so one
+    /// that Herdr shows at rest takes its status and question from there (#497).
+    func agents(workspaceID: String?, tabID: String?, spaceOnly: Bool, followView: Bool, prioritySort: Bool = false,
+                asking: [HerdrAgent] = []) -> [HerdrAgent] {
+        let asking = Dictionary(asking.map { ($0.paneID, $0) }, uniquingKeysWith: { first, _ in first })
         var rows = agents.map { agent in
-            HerdrAgentViewRow(agent: agent, seen: seenPaneIDs.contains(agent.paneID),
-                              workspaceOrder: workspaces.firstIndex { $0.workspaceID == agent.workspaceID }.map(UInt64.init),
-                              tabOrder: tabs.first { $0.tabID == agent.tabID }?.number)
+            var agent = agent
+            if agent.agentStatus == "idle" || agent.agentStatus == "done", let blocked = asking[agent.paneID],
+               blocked.stateChangeSeq == agent.stateChangeSeq {
+                agent.agentStatus = blocked.agentStatus
+                agent.question = blocked.question
+            }
+            return HerdrAgentViewRow(agent: agent, seen: seenPaneIDs.contains(agent.paneID),
+                                     workspaceOrder: workspaces.firstIndex { $0.workspaceID == agent.workspaceID }.map(UInt64.init),
+                                     tabOrder: tabs.first { $0.tabID == agent.tabID }?.number)
         }
         // The order of the tabs (#500): the base of every other order, so a state never moves a row. Herdr's own order
         // stands within a tab. A view's `sort` or the person's `agent_panel_sort = "priority"` then reorders on purpose.

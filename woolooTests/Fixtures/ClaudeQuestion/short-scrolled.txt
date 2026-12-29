@@ -1,0 +1,18 @@
+
+─────────────────────────────────────────────────────────
+  Ask · Storage
+
+  │ Which of these storage engines should the new
+  │ reporting service use when it is first deployed to
+  │ the staging environment, and why would that be the
+  │ best choice for the team?
+  ❯ 1. Postgres
+       A full client-server relational database that
+       handles concurrent writes, user permissions and
+       managed backups well. It is the safest default
+       when the reporting service will share data with
+       other services in staging.
+    ↓ 4 more
+
+
+  ↑/↓ to navigate · enter to select · esc to cancel

@@ -165,6 +165,8 @@ struct WoolooAgent: Hashable, Identifiable, Sendable {
     let progress: UInt64
     /// Pinned by a person in any client (herdr-core's `herdr.pinned`); pinned agents list first.
     var pinned = false
+    /// What a blocked agent asks, when it is known: tells its next question from this one.
+    var question: AgentQuestion?
 
     var id: String { paneID }
 }

@@ -77,7 +77,7 @@ final class CrewRemotePlanTests: XCTestCase {
         let found = CrewRemotePlan.verdicts(here: here, hosts: try hosts(), writer: "lead", roles: roles,
                                             facts: facts(presence: ["build-box": .unknown(.anotherMachine)]))
         XCTAssertEqual(CrewRemotePlan.warnings(found, session: "main"), ["dev was started on another machine that was called build-box; its role is left as it is. "
-            + "If it no longer runs there, take the role off the machine and place it again"])
+            + "If it no longer runs there, place dev again, there or elsewhere"])
     }
 
     func testOnlyAnAbsentRoleIsReadyAndOneThatWasNotAskedIsNot() throws {

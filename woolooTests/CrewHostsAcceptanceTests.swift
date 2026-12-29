@@ -17,7 +17,7 @@ final class CrewHostsAcceptanceTests: XCTestCase {
     }
 
     private func answer(_ machine: String, hub: String = "lead") -> CrewHostsConsent.Accepted {
-        CrewHostsConsent.accepting(CrewHostsConsent.request(machine: machine, hub: hub))
+        CrewHostsConsent.accepting(CrewHostsConsent.request(machine: machine, hub: hub, core: "id-" + machine))
     }
 
     func testNothingIsAcceptedUntilTheyAccept() throws {
@@ -56,13 +56,28 @@ final class CrewHostsAcceptanceTests: XCTestCase {
         XCTAssertEqual(CrewHostsAcceptance.none.accepted(crew), [])
     }
 
+    /// A record of before the id was kept is read, and counts for no machine.
+    func testTheMachinesIdIsKept() throws {
+        let store = CrewHostsAcceptance.files(in: directory), request = CrewHostsConsent.request(machine: "build-box", hub: "lead", core: "box-1")
+        let before = CrewHostsConsent.accepting(CrewHostsConsent.request(machine: "build-box", hub: "lead"))
+        try store.record(crew, [before])
+        func asks(_ core: String?) -> Bool {
+            CrewHostsConsent.required(at: .starting, machine: "build-box", hub: "lead", core: core, accepted: store.accepted(crew)) != nil
+        }
+        XCTAssertTrue(asks("box-1"))
+        for unknown in [nil, ""] { XCTAssertTrue(asks(unknown), "a machine without an id is always asked about") }
+        try store.record(crew, [CrewHostsConsent.accepting(request)])
+        XCTAssertFalse(asks("box-1"))
+        XCTAssertTrue(asks("box-2"), "another machine that has the name now")
+    }
+
     func testTheAcceptedWordsDecideWhetherAStartAsksAgain() throws {
         let store = CrewHostsAcceptance.files(in: directory)
         try store.record(crew, [answer("build-box")])
         let accepted = store.accepted(crew)
-        XCTAssertEqual(CrewRemoteLaunch.consents(starting: ["build-box"], hub: "lead", accepted: accepted), [])
-        XCTAssertEqual(CrewRemoteLaunch.consents(starting: ["build-box"], hub: "other", accepted: accepted).count, 1)
-        let changed = [CrewHostsConsent.Accepted(machine: "build-box", hub: "lead", text: "older words")]
-        XCTAssertEqual(CrewRemoteLaunch.consents(starting: ["build-box"], hub: "lead", accepted: changed).count, 1, "Other words ask again")
+        XCTAssertEqual(CrewRemoteLaunch.consents(starting: ["build-box"], hub: "lead", cores: ["build-box": "id-build-box"], accepted: accepted), [])
+        XCTAssertEqual(CrewRemoteLaunch.consents(starting: ["build-box"], hub: "other", cores: ["build-box": "id-build-box"], accepted: accepted).count, 1)
+        let changed = [CrewHostsConsent.Accepted(machine: "build-box", hub: "lead", text: "older words", core: "id-build-box")]
+        XCTAssertEqual(CrewRemoteLaunch.consents(starting: ["build-box"], hub: "lead", cores: ["build-box": "id-build-box"], accepted: changed).count, 1, "Other words ask again")
     }
 }

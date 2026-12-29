@@ -281,7 +281,7 @@ final class CrewPlacementChangeTests: XCTestCase {
         func go(_ allowed: Bool, from machine: String?) throws -> [String] {
             if machine == nil { try? FileManager.default.removeItem(atPath: common + "/" + CrewHosts.file) } else { try placed() }
             guard case .saved(_, let warnings) = try Change.save("fx-dev", from: machine, to: there, root: root, session: "crew-test", core: .asking(connection, limit: 5),
-                                                                 wasAllowed: { allowed && $0 == "other-box" }, stateDirectory: sessions, lockWait: 1) else { return ["not moved"] }
+                                                                 wasAllowed: { machine, _ in allowed && machine == "other-box" }, stateDirectory: sessions, lockWait: 1) else { return ["not moved"] }
             return warnings
         }
         for machine in ["build-box", nil] {
@@ -307,9 +307,23 @@ final class CrewPlacementChangeTests: XCTestCase {
         defer { core.update { $0.holdReplyIf = nil } }
         let began = ProcessInfo.processInfo.systemUptime
         guard case .unanswered = try Change.save("fx-dev", from: "build-box", to: there, root: root, session: "crew-test", core: .asking(connection, limit: 1),
-                                                 wasAllowed: { _ in true }, stateDirectory: sessions, lockWait: 1) else { return XCTFail("moved") }
+                                                 wasAllowed: { _, _ in true }, stateDirectory: sessions, lockWait: 1) else { return XCTFail("moved") }
         XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - began, 1.9)
         XCTAssertEqual(Set(core.callsTo("machine.exec").compactMap { $0.params["on"] as? String }), ["build-box", "other-box"])
+    }
+
+    /// Core and the machines have one limit in all: what the list of machines took is not given again to the machines.
+    func testAListThatIsSlowTakesFromTheTimeOfTheMachines() throws {
+        try placed()
+        let machines = core.machines
+        core.overrides["machine.list"] = { _ in Thread.sleep(forTimeInterval: 1.2); return ["machines": machines.map { ["id": "core-of-\($0["name"] ?? "")"].merging($0) { $1 } }] }
+        core.holdReplyIf = { $0.method == "machine.exec" }
+        defer { core.update { $0.holdReplyIf = nil } }
+        let began = ProcessInfo.processInfo.systemUptime
+        guard case .unanswered(let unanswered) = try Change.save("fx-dev", from: "build-box", to: there, root: root, session: "crew-test", core: .asking(connection, limit: 2),
+                                                                 stateDirectory: sessions, lockWait: 1) else { return XCTFail("moved") }
+        XCTAssertEqual(unanswered.why, .silent, "the list was read, and the machine asked")
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - began, 2.9)
     }
 
     // MARK: What the app decides

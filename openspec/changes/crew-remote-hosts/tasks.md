@@ -8,7 +8,7 @@
 - [ ] 0.2 **Mac, together with phase 2 (not a gate for it):** repeat what §12 lists as pending (real Claude's TUI with a pasted tagged line and a held draft,
   `--resume` of the lead, `foreground` of a real Claude and its lag, launchd, the core's name for itself, a macOS
   machine's `foreground.cwd`, the `notes` and `draft_wait` settings). Done with the first launch code (phase 2) in an
-  isolated session; a result that differs from the Docker one stops the phase and is reported.
+  isolated session; a result that differs from the Docker one stops the phase and is reported. In the list for a Mac: P3, 4.1, 4.4 and 6.1.
 - [x] 0.3 **Precondition to ship:** the pinned herdr-core is at least 0.1.23 (`HerdrCoreInstall.swift` pins 0.1.23 since #507).
   The bump is its own issue, with the Mac check of #497; #440 does not ship before it. The pin does not replace a core
   that is already installed, so task 2.2 also checks the versions that are running.
@@ -133,13 +133,14 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
 | 0 | `CrewRosterPanel` in its own file, no change in behavior | – | |
 | 1 | The roster: where a role runs and whether it reaches the lead | 5.2, 5.4 | 0 |
 | 2 | Placing, moving and taking off a role: the model, no UI | 5.3 | 4.1g |
-| 3 | The board reads a role's memory on its machine | 5.1 | |
+| 3 | A board writer that runs on a machine is said, and can't be chosen | 5.1, closed with a reason | 5 |
 | 4 | The Revoke button, and the consent when a crew starts | 5.3, 5.5 | 4.1g |
 | 5 | The machine picker | 5.3, 5.8 | 1, 2, 4 |
 | 6 | Restarting a role on a machine | 5.7 | 1 |
 
 **Decided:**
 - *The Revoke button does not depend on a plan.* It is offered when the hosts file places a role or the hub is marked. A start notes the hub's address and `created_ms` in Application Support, by crew and core; that note is used **only when core's list can't be read**, never against what the list says. Without a note, or with a wrong one, the text gives the `hc` commands. `CrewLauncher.revoke` gets a `reconnect` closure.
+- *PR 4 has that* (`CrewHubNotes`, `CrewRevokeModel`, `CrewRevokeSheet`, `CrewRevokeWords`, `CoreSessionBackend.crewGivesAccess`/`crewRevocation`/`revokeCrewAccess`), and the consent in the Crew sheet: each machine's text and one tick, without which Start is off. `ViewSnapshotTests` draws both sheets in each state and attaches the pictures (`testRevokeSheetStates`, `testCrewMachineConsent`); it compares nothing. What is left for a Mac is in the PR.
 - *A move asks the old machine first (T2) and starts a new conversation with a new id*, and says so before saving, since the transcript stays on the old machine. It also says that the old machine keeps its access until a Revoke.
 - *The old machine doesn't answer, and this session started the role there* (decided by the user, 2026-12-22): nothing is moved yet, and the person sees **Try Again**, **Cancel** and **Move Anyway…**. Moving anyway starts the role on the other machine with a new conversation and a new id. Before confirming, the text says the risk that the user accepted: if the old machine comes back, two copies of the role may be working until one is closed. The rules are in T2 (design.md).
 - *Two cases read into that decision by wooloo-lead, which the user can change:* taking a role off to run on this Mac gives the same three choices and the same text; and another machine that answers to the old one's name counts as "doesn't answer", with a sentence of its own, and nothing it says counts as an answer about the old one. T2's advice to take the role off and place it again led nowhere, and is corrected.
@@ -147,30 +148,37 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
 - *PR 2 has all of that in the model* (`CrewPlacementChange`, `CoreSessionBackend.placeCrewRole`); the roster's part is PR 1's, and the sheet PR 5's. Tests: the old machine back before the new copy starts, and while it runs; the old machine no longer in the list; the name of another machine, whatever it answers; and a start after the move that does not resume the recorded conversation, also when the app died between the save and the start.
 - *5.5 is only the text*, in the picker and in the Revoke sheet: wooloo has no screen that removes a machine from core.
 - *The checks on a Mac are done together, at the end* (the user, 2026-12-22). No PR of this phase waits for one, the picker included. Each PR lists its own under "To check on a Mac"; the last PR gathers them in `docs/crew-remote-mac-check.md`, for one build and one test session. Roles on other machines are not announced, nor released as ready, before the user has run that list.
-- *The first release does not wait for PR 3:* until then the board says that it can't read that role's memory yet.
+- *The first release does not wait for PR 3.* Until then a writer that is placed on a machine leaves the board as it was, with nothing that says why.
 - *Before PR 5:* `CrewMachines.inputLine` tells a failed process list from an empty one (#569).
-- *The board's reads* (tried on 0.1.23): `file.read` with a hung machine takes 30 s to fail, so it needs a short limit and its own connection.
+- *No reads of the board on a machine:* there is nothing there to read (5.1).
 
-- [ ] 5.1 Read a remote role's memory with `file.read on:<machine>`; mark machine and read time; show the last
-  read when the machine is down.
-- [ ] 5.2 Machine badge and states ("cannot reach the hub", "machine unreachable") in the Crew tab and roster;
+- [x] 5.1 (closed, PR 3) ~~Read a remote role's memory with `file.read on:<machine>`.~~ There is nothing to read: the prompt of a role on a machine
+  says that the shared board stays on this Mac and that what it learns goes in its messages to the lead, so it writes no notes there. What the
+  crew needs instead: a board writer that runs on a machine writes nothing, so the plan, the Crew tab and the board say it, a save refuses
+  to choose one, and the picker says it before such a role is moved. Nothing changes the writer by itself, and a crew that already has one opens and starts.
+- [x] 5.2 (PR 1: `CrewRosterStar`, `crewRosterNow`; `cachedLiveCrewTerminals` stays local, design.md "The roster") Machine badge and states ("cannot reach the hub", "machine unreachable") in the Crew tab and roster;
   replace the `/` filters marked "declared machine" in §9's table (`CrewPlanLive`, `CrewPlanner:72`,
   `CrewMessaging:301/341`, `CrewSpaceView`, `cachedLiveCrewTerminals`) by the declared-machine rule, and leave
   the ones marked "stays local".
-- [ ] 5.3 (the model is done, PR 2: `CrewPlacementChange` and `CoreSessionBackend.placeCrewRole`; the picker is PR 5) Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
+- [x] 5.3 (PRs 2, 4 and 5; design.md "The picker". **The setup assistant has no picker, on purpose:** a role can only be placed once it is in the crew's file, which the assistant is there to write, and the Manage Crew sheet that follows it has the Machine page) Machine picker and root in the manifest editor and setup, shown only when `hc machine ls` has
   machines, saving to the local state with the consent text. **Before it takes a role off a machine or moves it, it asks the
   old machine**: a role that still runs there refuses, and one that cannot be checked refuses or warns by the rules of T2
   (design.md). That save does not change the roster, so T1 would not ask; without this, a role that still runs there is
   resumed in its new place with no warning (design.md, "What a machine's row counts for", the accepted limit).
-- [ ] 5.8 (from 4.2) While a save asks the machines, up to 13 s, the sheet says so ("Checking build-box…"). On a Mac, by hand: the warning after a save shows, wraps at the
+- [x] 5.8 (PR 5; its look is in the list for a Mac) (from 4.2) While a save asks the machines, up to 13 s, the sheet says so ("Checking build-box…"). On a Mac, by hand: the warning after a save shows, wraps at the
   sheet's smallest width, is not taken for "not saved", and goes away with the next action.
 
-- [ ] 5.7 **Restarting a remote role (#504, `CrewLauncherRestart`) is out of scope until phase 5.** Today it fails safe: the restart reads
-  `crewTerminals` without `machines` and the roster filters out `/` addresses, so a remote role is never offered a restart and nothing is
-  typed into it; `CrewPlan.restricted(to:)` drops `.createRemoteTab` for the same reason. Applying a Claude Code update to a role on a machine
-  is the roster's remote badge (5.2) plus a restart that reads `machine/tN`; until then the role is relaunched by Bring Up as any stopped role.
+- [x] 5.7 (PR 6; design.md "Restarting a role on a machine") Restarting a role on a machine (#504): `/exit` and the resume of its own conversation in its own terminal, so no new
+  terminal and no new access. Everything that can refuse it is read before `/exit`. The row's menu says which machine: "Restart Claude on build-box". Also corrected: a launch
+  on a machine noted this Mac's version of Claude (`recordVersion`); it notes the machine's, or none.
+  - *Deferred, on purpose: saying that a newer Claude is installed on a machine.* The Crew tab asks no machine, so it can't compare, and "Restart Idle Roles" is for this Mac's roles.
+    The cost of having it: one command (`claude --version`) on every connected machine with a role, when the tab opens and every 5 minutes. Nothing done here would have to change.
 
-- [ ] 5.5 Remove Machine: the confirmation says that removing a machine **suspends** its access to the hub's terminal,
+- [ ] 5.9 (from the review of PR 6, a follow-up) **Start the lead before the terminals on the machines.** A start makes every new terminal first, and a role's terminal is what gives
+  its machine access to the lead's (`caller`). When the lead's conversation then can't be resumed, the lead is at a shell with that access given. Today the failure of a Revoke's
+  start, of Bring Up and of a restart says so and names the machines (`Run.exposedHub`). The order would close it: the lead's tab and Claude, then the terminals on machines.
+
+- [x] 5.5 (`CrewRevokeWords.removing`, in the Revoke sheet, PR 4, and in the picker, PR 5) Remove Machine: the confirmation says that removing a machine **suspends** its access to the hub's terminal,
   that adding it again restores it with no new launch, and that the only revocation is replacing the hub's terminal
   (Revoke, task 2.2), not restarting it.
 
@@ -180,7 +188,7 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
   that fails is reported and does not undo the close. Verify that Bring Up still starts a new lead terminal with
   `--resume` when the record is gone (the session id comes from the crew's recorded state, not the deleted record).
 
-- [ ] 5.4 **The Space stays local (regression test):** with a remote role's record in the terminal list (labels
+- [x] 5.4 (`CoreStructureTests.testATerminalOfACrewOnAMachineChangesNoSpace`) **The Space stays local (regression test):** with a remote role's record in the terminal list (labels
   `crew.core`, crew id, address `M/tN`), the Space structure, sidebar, layout and `CoreSessionBackend` placement
   are identical to the list without it. No code change is expected: `CoreStructure.swift:331` and `:644` are
   already protected by the local-only reconciliation at `:167` and `:229`.
@@ -196,6 +204,9 @@ but not its sentence: **whichever of 3 and 4 lands second adds the helper's text
   - the message's header quoted in output, on a line that starts with `>` (taken for Claude's echo of a submitted message);
   - a draft that holds the header, then a rule as wide as the box, then a line that starts with `>`: the box is read from the typed rule down, so the message is
     above it and still in the input, not submitted.
+  In the list for a Mac (`docs/crew-remote-mac-check.md`): 7 is 4.1 and 4.4-4.6, whose files settle the two screens; 8 is 2.2 and 6.4; 9 is 4.2; 10 is 4.3; 11 is
+  4.7; 14 is 6.1 and 6.2; 12 has no step, since the list works with nothing but `ssh` from this Mac.
 - [ ] 6.3 **Single-host regression:** run the whole Crew test suite and live check 13 on a crew with no placed
-  role; the output strings of `wooloo-crew send`, labels, launch parameters and files on disk are unchanged.
-- [ ] 6.4 Update `docs/crew.md` and `docs/crew-claude-nativo.md`; archive this change.
+  role; the output strings of `wooloo-crew send`, labels, launch parameters and files on disk are unchanged. The suite runs in CI; live check 13 is section 1 of the list for a Mac.
+- [x] 6.4a Update `docs/crew.md` and `docs/crew-claude-nativo.md`.
+- [ ] 6.4b Archive this change, once the checks on a Mac (0.2, 6.2, 6.3) are done.

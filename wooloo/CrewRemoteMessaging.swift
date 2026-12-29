@@ -19,6 +19,14 @@ enum CrewRemoteMessaging {
         id.utf8.first == UInt8(ascii: "t") && 2...20 ~= id.utf8.count && id.utf8.dropFirst().allSatisfy { UInt8(ascii: "0")...UInt8(ascii: "9") ~= $0 }
     }
 
+    /// Whether `address` is `tN`, or `machine/tN` with a machine's plain name. The rest of a terminal's address on a machine is that machine's word, and only one
+    /// of this form goes in a command that a person copies.
+    static func isPlainAddress(_ address: String) -> Bool {
+        guard address.contains("/") else { return isTerminalID(address) }
+        guard let machine = machine(of: address) else { return false }
+        return CrewHosts.validMachine(machine) && isTerminalID(address.dropFirst(machine.utf8.count + 1))
+    }
+
     /// Whether the instance and conversation that a terminal on a machine is labelled with are what a launch gives it: hexadecimal, and a UUID.
     static func isIdentity(instance: String, conversation: String) -> Bool {
         1...64 ~= instance.utf8.count && instance.utf8.allSatisfy { Character(UnicodeScalar($0)).isHexDigit }
@@ -187,11 +195,11 @@ enum CrewRemoteMessaging {
 
     // MARK: A placed role that its machine does not show
 
-    private static let placeAgain = ". If it no longer runs there, take the role off the machine and place it again"
+    private static func placeAgain(_ role: String) -> String { ". If it no longer runs there, place \(role) again, there or elsewhere" }
 
     private static func wayOut(_ doubt: CrewMachines.Doubt, role: String) -> String {
         switch doubt {
-        case .anotherMachine: placeAgain
+        case .anotherMachine: placeAgain(role)
         case .renamed(let now): ". To go on with it, the person has to place \(role) on \(now), in the same folder"
         default: ""
         }
@@ -226,7 +234,7 @@ enum CrewRemoteMessaging {
         switch presence {
         case .absent: return "No live role on \(machine) (the crew places \(role) there)"
         case .unlisted: return "The crew places \(role) on \(machine), which has a terminal of this crew that this core did not list" + end
-        case .unknown(.anotherMachine): return "\(role) was started on another machine that was called \(machine)" + end + placeAgain
+        case .unknown(.anotherMachine): return "\(role) was started on another machine that was called \(machine)" + end + placeAgain(role)
         case .unknown(let doubt): return "The crew places \(role) on \(machine), \(clause(doubt))" + end + wayOut(doubt, role: role)
         }
     }

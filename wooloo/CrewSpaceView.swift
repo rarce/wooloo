@@ -8,16 +8,38 @@ struct CrewSpace: Identifiable {
     let backend: CoreSessionBackend
     var identity: [String] { [context, id, root] }
 
+    /// The crew's live terminals, also that of a role on the machine where the crew places it.
     func liveTerminals(crew: String) async throws -> [CoreTerminal] {
-        try await BlockingWork.run {
-            let records = try backend.connectedCrewSession().call("terminal.list",
-                [:], as: CoreListResult.self).terminals
-            return records.filter { terminal in
-                terminal.crewID == crew
-                    && !terminal.address.contains("/") && terminal.state == "live" && terminal.labels["crew.tab"] != nil
-            }
+        try await BlockingWork.run { try backend.crewRosterNow(root: root, crew: crew).terminals }
+    }
+
+    /// Tells `said` why the board's `writer` can't write it, now and each time it changes, until it is cancelled. It reads the hosts file only: no
+    /// process, no core and no machine.
+    @MainActor
+    func watchWriter(_ writer: String?, _ said: (String?) -> Void) async {
+        said(nil)
+        guard let writer else { return }
+        while !Task.isCancelled {
+            let problem = try? await BlockingWork.run { CrewRosterStar.writerProblem(writer, root: root) }
+            guard !Task.isCancelled else { return }
+            said(problem ?? nil)
+            try? await Task.sleep(for: .seconds(5))
         }
     }
+
+    /// The same, with where the roles run.
+    func roster(_ manifest: CrewReply) async throws -> (terminals: [CoreTerminal], star: CrewRosterStar) {
+        let crew = manifest.crew, roles = manifest.roles.map(\.name), writer = manifest.writer
+        return try await BlockingWork.run { try backend.crewRosterNow(root: root, crew: crew, roles: roles, writer: writer) }
+    }
+
+    /// Where the roles are placed, which this Mac knows without core.
+    func rosterPlaces(_ manifest: CrewReply) async -> CrewRosterStar {
+        (try? await backend.crewRosterPlaces(root: root, roles: manifest.roles.map(\.name))) ?? CrewRosterStar()
+    }
+
+    /// Whether the crew may give a machine access, so that Revoke is offered: false when its checkout can't be found.
+    func givesAccess(crew: String?) async -> Bool { (try? await backend.crewGivesAccess(root: root, crew: crew)) ?? false }
 
     func read(_ operation: CrewOperation) async throws -> CrewReply {
         try await backend.crew(operation, root: root, space: id)
@@ -45,6 +67,8 @@ struct CrewSpaceView: View {
     /// or, with no crew yet, the setup assistant, which is the sheet's own page.
     var bringUpOnOpen = false
     var initialRole: String?
+    /// Opens the role on its Machine page; the pictures of the tests use it.
+    var opensMachinePage = false
     let request: (CrewOperation, CrewDraft?, String?, String?) async throws -> CrewReply
     let focus: (String) -> Bool
     /// What the draft would start each role with; nil when it cannot say.
@@ -54,8 +78,8 @@ struct CrewSpaceView: View {
     var goToSpace: (String) -> Void = { _ in }
     /// Starts the planned crew outside the sheet, which then closes.
     /// The second value is the fingerprint of the Claude options the person confirmed, if any.
-    /// The third value is the roles the person chose to start a new conversation for.
-    var startCrew: (CrewReply, String?, Set<String>) -> Void = { _, _, _ in }
+    /// The third is that of the access for machines that they accepted, if any, and the last the roles they chose to start a new conversation for.
+    var startCrew: (CrewReply, String?, String?, Set<String>) -> Void = { _, _, _, _ in }
     /// The plan with some roles started on a new conversation, over their recorded one: the manifest's
     /// revision and those roles. Nil when it cannot, and then the plan offers no choice.
     var requestFresh: ((String?, Set<String>) async throws -> CrewReply)?
@@ -63,6 +87,8 @@ struct CrewSpaceView: View {
     var startBusy = false
     /// Shows the window's Connections, for a Space that is not connected.
     var showConnections: () -> Void = {}
+    /// What the machine picker reads and saves; nil where there is none.
+    var placements: CrewPlacementModel.Work?
     /// What the setup assistant reads and writes; tests replace it.
     var setupServices: CrewSetupServices = .live
 
@@ -78,12 +104,15 @@ struct CrewSpaceView: View {
     @State private var preview: CrewReply?
     /// The person ticked the confirmation of this plan's Claude options.
     @State private var confirmedOptions = false
+    /// The person ticked that the plan's machines may have the access that it says.
+    @State private var acceptedMachines = false
     /// The roles the person chose to start a new conversation for: this plan's, never kept.
     @State private var freshRoles: Set<String> = []
     @State private var manualSetup = false
     @State private var skill: CrewReply.Skill?
     @State private var skillInstalls = 0
-    @State private var busy = false
+    @State private var running: CrewOperation?
+    @StateObject var placement = CrewPlacementModel()
     @State private var message: CrewMessage?
     @State private var owner: CrewOwner?
     @Environment(\.woolooTheme) private var theme
@@ -92,7 +121,30 @@ struct CrewSpaceView: View {
     @State private var removedRole: (role: CrewDraft.Role, index: Int, wasWriter: Bool)?
 
     private enum DiscardAction { case reload, close, connections }
-    private enum RolePage: Hashable { case instructions, options }
+    private enum RolePage: Hashable { case instructions, options, machine }
+    private var busy: Bool { running != nil || placement.saving != nil }
+    /// What a wait is for, when it may be long: a save that asks the machines of the roles that run on one.
+    private var busyNote: String? {
+        if let saving = placement.saving { return saving }
+        guard running == .save, let machines = placement.facts?.hosts.sorted.map(\.machine), !machines.isEmpty,
+              CrewManifestTransition.showsStateLimit(exists: manifest?.exists == true, draft: draft, saved: saved) else { return nil }
+        return "Checking \(ListFormatter.localizedString(byJoining: machines))…"
+    }
+    /// The picker is there for a crew that has roles on machines, or could have.
+    private var offersMachines: Bool { editable && manifest?.exists == true && placement.facts?.isOffered == true }
+    /// The page that is shown: one that the crew doesn't have is its instructions.
+    private var shownPage: RolePage {
+        switch rolePage {
+        case .options where draft?.editsFields == true: .options
+        case .machine where offersMachines: .machine
+        default: .instructions
+        }
+    }
+    /// A place that was chosen and not saved: a start would use the old one.
+    private var unplacedNote: String? {
+        guard offersMachines, let role = placement.pending.first else { return nil }
+        return "The machine chosen for \(role) is not saved: save it on the role’s Machine page, or cancel it there."
+    }
     /// The selection of the crew's own page, which is no role.
     private static let defaultsID = UUID(uuidString: "00000000-0000-0000-0000-00000000C0DE")!
     private var showsDefaults: Bool { selected == Self.defaultsID }
@@ -108,7 +160,7 @@ struct CrewSpaceView: View {
     }
     private var previewKey: PreviewKey {
         PreviewKey(draft: draft, wanted: editable && draft?.editsFields == true
-                   && (showsDefaults || (roleIndex != nil && rolePage == .options)), skillInstalls: skillInstalls)
+                   && (showsDefaults || (roleIndex != nil && shownPage == .options)), skillInstalls: skillInstalls)
     }
     private var dirty: Bool { draft != saved }
     /// Whether the footer offers Save: changes to keep, or a crew still to create.
@@ -118,6 +170,7 @@ struct CrewSpaceView: View {
     /// for an existing crew and a change its save checks, the limit of that check
     /// (it sees only the sessions in wooloo's state directory).
     private var footerNote: (text: String, style: NoteStyle)? {
+        if connected, preview == nil, let unplacedNote { return (unplacedNote, .warning) }
         guard connected, editable, offersSave else { return nil }
         if let blocker = draft?.saveBlocker { return (blocker, .error) }
         if !dirty, manifest?.editable?.unfinished == true {
@@ -147,6 +200,7 @@ struct CrewSpaceView: View {
                     Text(space.label).foregroundStyle(theme.subtext).lineLimit(1)
                 }
                 Spacer()
+                if let busyNote { Text(busyNote).font(.system(size: typography.secondary)).foregroundStyle(theme.subtext).lineLimit(2) }
                 if busy { ProgressView().controlSize(.small) }
                 if preview == nil {
                     Button("Reload", systemImage: "arrow.clockwise") { discard(.reload) }
@@ -164,6 +218,11 @@ struct CrewSpaceView: View {
                                 Text(summary).textSelection(.enabled)
                             } else if preview.actions.isEmpty {
                                 Text(CrewPlanWords.emptyPlan).foregroundStyle(theme.subtext)
+                            }
+                            // Said here too: what has to be accepted may be below what is shown, and a disabled Start explains itself only to a pointer.
+                            // Nothing is there when nothing is missing, not even its space.
+                            if CrewPlanWords.startTitle(preview.actions, roles: preview.roles.map(\.name)) != nil, let missing = missingAnswer(preview) {
+                                Label(missing, systemImage: "hand.raised").foregroundStyle(theme.warningText).fixedSize(horizontal: false, vertical: true)
                             }
                             if !preview.actions.isEmpty {
                                 VStack(alignment: .leading, spacing: 8) {
@@ -217,6 +276,12 @@ struct CrewSpaceView: View {
                                 Divider()
                                 VStack(alignment: .leading, spacing: 8) {
                                     claudeOptions(claude)
+                                }
+                            }
+                            if let consents = preview.consents, !consents.isEmpty {
+                                Divider()
+                                VStack(alignment: .leading, spacing: 8) {
+                                    machineAccess(consents)
                                 }
                             }
                             if !preview.instances.isEmpty {
@@ -282,6 +347,11 @@ struct CrewSpaceView: View {
                                                     .help(draft.nameProblem(for: role.id) ?? "")
                                                     .accessibilityLabel(draft.nameProblem(for: role.id) ?? "Needs a name")
                                             }
+                                            if offersMachines, let machine = role.original.flatMap({ placement.facts?.hosts.machine(of: $0) }) {
+                                                Text(machine).font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
+                                                    .lineLimit(1).truncationMode(.middle)
+                                                    .help("Runs on \(machine)").accessibilityLabel("on \(machine)")
+                                            }
                                             if draft.writer == role.id {
                                                 Text("Board writer").font(.system(size: typography.caption)).foregroundStyle(theme.subtext)
                                             }
@@ -315,13 +385,18 @@ struct CrewSpaceView: View {
                         }.frame(width: typography.metric(200))
                         Divider()
                         // The editor fills what the sheet has; a read-only role scrolls.
-                        if editable && roleIndex != nil && (rolePage == .instructions || !draft.editsFields) {
+                        if editable && roleIndex != nil && shownPage == .instructions {
                             detail(manifest: manifest, draft: draft)
                                 .padding().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                         } else {
-                            ScrollView {
-                                detail(manifest: manifest, draft: draft)
-                                    .padding().frame(maxWidth: .infinity, alignment: .leading)
+                            VStack(spacing: 0) {
+                                ScrollView {
+                                    detail(manifest: manifest, draft: draft)
+                                        .padding().frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                if shownPage == .machine, let placements, let role = roleIndex.map({ draft.roles[$0] }), role.original == role.name {
+                                    CrewPlacementActions(role: role.name, model: placement, work: placements).id(role.id)
+                                }
                             }
                         }
                     }
@@ -421,14 +496,13 @@ struct CrewSpaceView: View {
                             if plan.preview != nil {
                                 if let title = CrewPlanWords.startTitle(plan.actions, roles: plan.roles.map(\.name)) {
                                     Button(title) {
-                                        startCrew(plan, confirmedOptions ? plan.claude?.fingerprint : nil, freshRoles)
+                                        startCrew(plan, confirmedOptions ? plan.claude?.fingerprint : nil, acceptedMachines ? plan.consentsFingerprint : nil, freshRoles)
                                         dismiss()
                                     }
                                     .buttonStyle(.borderedProminent)
                                     .keyboardShortcut(.defaultAction)
-                                    .disabled(ownedElsewhere != nil || startBusy || (plan.claude?.needsConfirmation == true && !confirmedOptions))
-                                    .help(plan.claude?.needsConfirmation == true && !confirmedOptions
-                                          ? "Confirm the Claude options first." : startHelp)
+                                    .disabled(ownedElsewhere != nil || startBusy || missingAnswer(plan) != nil)
+                                    .help(missingAnswer(plan) ?? startHelp)
                                 } else {
                                     Text(CrewPlanWords.idleNote(plan.actions)).foregroundStyle(theme.subtext)
                                 }
@@ -438,8 +512,8 @@ struct CrewSpaceView: View {
                             Button("Start Crew…") { perform(.plan) }
                                 .buttonStyle(.borderedProminent)
                                 .keyboardShortcut(.defaultAction)
-                                .disabled(ownedElsewhere != nil || startBusy)
-                                .help(startHelp)
+                                .disabled(ownedElsewhere != nil || startBusy || unplacedNote != nil)
+                                .help(unplacedNote ?? startHelp)
                         }
                     }
                 }
@@ -465,9 +539,10 @@ struct CrewSpaceView: View {
         // `connected` is a plain property, not state: the key's closure reads the copy of the
         // view it was made with, so it is made again when the connection changes.
         .background { saveKey(saves: { canSave }).id(connected) }
-        .interactiveDismissDisabled(dirty || busy)
+        .interactiveDismissDisabled(dirty || busy || unplacedNote != nil)
         .task {
             await run(.inspect)
+            if opensMachinePage { rolePage = .machine }
             if let initialRole { selected = draft?.roles.first { $0.name == initialRole }?.id ?? selected }
             if previewOnOpen && editable && manifest?.exists == true && ownedElsewhere == nil { await run(.plan) }
             // Bring Crew Up is Start Crew…; with no crew the assistant is already the sheet's page, and a crew
@@ -516,7 +591,10 @@ struct CrewSpaceView: View {
             }
         }
         .task(id: previewKey) { await refreshPreview() }
-        .onChange(of: preview?.preview) { confirmedOptions = false }
+        .onChange(of: preview?.preview) {
+            confirmedOptions = false
+            acceptedMachines = false
+        }
         .onChange(of: preview == nil) { _, none in if none { freshRoles = [] } }
         .onChange(of: connected) { _, online in
             connectionGeneration += 1
@@ -579,14 +657,19 @@ struct CrewSpaceView: View {
                         } else { list }
                     }
                 }
-                if editable && draft.editsFields {
-                    Picker("Page", selection: $rolePage) {
+                if editable && (draft.editsFields || offersMachines) {
+                    Picker("Page", selection: Binding(get: { shownPage }, set: { rolePage = $0 })) {
                         Text("Instructions").tag(RolePage.instructions)
-                        Text("Options").tag(RolePage.options)
+                        if draft.editsFields { Text("Options").tag(RolePage.options) }
+                        if offersMachines { Text("Machine").tag(RolePage.machine) }
                     }
-                    .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 260, alignment: .leading)
+                    .pickerStyle(.segmented).labelsHidden().frame(maxWidth: offersMachines ? 340 : 260, alignment: .leading)
                 }
-                if editable && draft.editsFields && rolePage == .options {
+                if shownPage == .machine {
+                    CrewPlacementPage(role: role.original ?? role.name, isSaved: role.original != nil && role.original == role.name,
+                                      model: placement)
+                        .id(role.id)
+                } else if editable && shownPage == .options {
                     siblingNotice
                     CrewRoleOptionsPage(role: roleBinding(role), defaults: draft.defaults, crewStartMessage: draft.startMessage,
                                         modelConflict: draft.modelConflict(for: role),
@@ -610,7 +693,14 @@ struct CrewSpaceView: View {
                     if draft.writer == role.id {
                         Label("Updates the shared board", systemImage: "list.clipboard")
                     } else if editable {
+                        // Not once it is one: a crew may have such a writer already, and the save refuses only a new one.
+                        let machine = machine(of: role)
                         Button("Make Board Writer") { self.draft?.writer = role.id }
+                            .disabled(machine != nil)
+                        if let machine {
+                            Text("\(role.name) runs on \(machine), and a role on another machine can’t write the board, which stays on this Mac.")
+                                .font(.system(size: typography.caption)).foregroundStyle(theme.subtext).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             } else if showsDefaults, let binding = Binding($draft) {
@@ -656,7 +746,7 @@ struct CrewSpaceView: View {
             }
         }
         if claude.needsConfirmation {
-            Toggle("I reviewed these options and allow this crew to start with them", isOn: $confirmedOptions)
+            Toggle(CrewPlanWords.allowsOptions, isOn: $confirmedOptions)
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(theme.warningText.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
@@ -664,6 +754,33 @@ struct CrewSpaceView: View {
         } else if claude.hasSensitive {
             Text("You confirmed these options on this Mac.").foregroundStyle(theme.subtext)
         }
+    }
+
+    /// What each machine gets access to, in the words that are kept once the person accepts them (`CrewHostsConsent`).
+    @ViewBuilder
+    private func machineAccess(_ consents: [CrewHostsConsent.Request]) -> some View {
+        groupHeading("Access from other machines")
+        ForEach(consents, id: \.machine) { consent in
+            VStack(alignment: .leading, spacing: 6) {
+                Text(consent.machine).font(.system(size: typography.emphasis, weight: .semibold))
+                ForEach(Array(consent.text.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
+                    Text(line).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .accessibilityElement(children: .combine)
+        }
+        Toggle(CrewPlanWords.allowsAccess(consents.map(\.machine)), isOn: $acceptedMachines)
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.warningText.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.warningText.opacity(0.3)))
+    }
+
+    /// What the person has to answer before this plan can start; nil when nothing is missing.
+    private func missingAnswer(_ plan: CrewReply) -> String? {
+        let missing = CrewPlanWords.missing(asksOptions: plan.claude?.needsConfirmation == true, options: confirmedOptions,
+                                            machines: (plan.consents ?? []).map(\.machine), access: acceptedMachines)
+        return missing.isEmpty ? nil : missing.joined(separator: "\n")
     }
 
     /// Why the options file cannot be edited, when it cannot.
@@ -762,12 +879,14 @@ struct CrewSpaceView: View {
     }
 
     private func discard(_ action: DiscardAction) {
-        if dirty { confirmation = action } else { proceed(action) }
+        if dirty || unplacedNote != nil { confirmation = action } else { proceed(action) }
     }
 
     private func proceed(_ action: DiscardAction) {
         switch action {
-        case .reload: perform(.inspect)
+        case .reload:
+            placement.putBack()
+            perform(.inspect)
         case .close: dismiss()
         case .connections:
             showConnections()
@@ -782,6 +901,9 @@ struct CrewSpaceView: View {
         })
     }
 
+    /// The machine where the crew places the role; nil for this Mac.
+    private func machine(of role: CrewDraft.Role) -> String? { role.original.flatMap { placement.facts?.hosts.machine(of: $0) } }
+
     private func addRole() {
         removedRole = nil
         let role = CrewDraft.Role(name: "", prompt: "")
@@ -795,7 +917,8 @@ struct CrewSpaceView: View {
         guard let i = roleIndex, let removed = draft?.roles.remove(at: i) else { return }
         let wasWriter = draft?.writer == removed.id
         removedRole = (role: removed, index: i, wasWriter: wasWriter)
-        if wasWriter { let next = draft?.roles.first?.id; draft?.writer = next }
+        // The next writer is one that can write the board; with none here the save says why it can't be the first.
+        if wasWriter, let roles = draft?.roles { draft?.writer = (roles.first { machine(of: $0) == nil } ?? roles.first)?.id }
         if let roles = draft?.roles { selected = roles.isEmpty ? nil : roles[min(i, roles.count - 1)].id }
     }
 
@@ -851,9 +974,9 @@ struct CrewSpaceView: View {
     @MainActor private func run(_ operation: CrewOperation) async {
         guard connected, !busy else { return }
         let generation = connectionGeneration
-        busy = true
+        running = operation
         message = nil
-        defer { busy = false }
+        defer { running = nil }
         do {
             let result: CrewReply
             if operation == .plan, !freshRoles.isEmpty, let requestFresh {
@@ -880,6 +1003,7 @@ struct CrewSpaceView: View {
                 let found = result.exists == true ? await findOwner(result.crew) : nil
                 guard generation == connectionGeneration else { return }
                 owner = found
+                if result.exists == true, let placements { Task { await placement.load(placements) } }
                 if operation == .save, !result.warnings.isEmpty { message = CrewMessage(text: result.warnings.joined(separator: "\n")) }
             } else if result.revision != manifest?.revision {
                 preview = nil

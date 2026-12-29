@@ -10,6 +10,12 @@ struct CrewRosterPanel: View {
     /// Restarts of roles to apply a Claude update (#504); `restartRoles` asks for one.
     @ObservedObject var restart: CrewRestartModel
     var restartRoles: ([String]) -> Void = { _ in }
+    /// Opens the Revoke sheet for a Space.
+    var revoke: (CrewSpace) -> Void = { _ in }
+    /// The crew that was here before the connection was lost: its machines' access can still be ended.
+    var lostSpace: CrewSpace?
+    /// The Revoke sheet is open: when it closes, what gives access may have changed.
+    var revoking = false
     let manage: (Bool, String?) -> Void
     let focus: (String) -> Bool
     /// Opens the crew board (switches to inline Board tab when active, or opens the sheet).
@@ -22,8 +28,12 @@ struct CrewRosterPanel: View {
     @State private var missingTerminal: String?
     @State private var manifest: CrewReply?
     @State private var terminals: [CoreTerminal] = []
+    /// Where the roles run; empty for a crew of this Mac.
+    @State private var star = CrewRosterStar()
     @State private var problem: String?
     @State private var retry = 0
+    /// The crew may give a machine access to this Mac.
+    @State private var givesAccess = false
     /// The installed Claude, read again at most every five minutes.
     @State private var installedClaude: CrewClaudeAvailability.Version?
     @Environment(\.woolooTypography) private var typography
@@ -77,9 +87,16 @@ struct CrewRosterPanel: View {
                         }
                         let rows = CrewRoster.rows(roles: manifest.roles.map(\.name), writer: manifest.writer,
                                                    terminals: terminals, states: agentStates, board: content,
-                                                   installed: installedClaude)
+                                                   installed: installedClaude, star: star)
+                        if let problem = star.problem { note(problem) }
+                        if let problem = star.writerProblem {
+                            Label(problem, systemImage: "exclamationmark.triangle")
+                                .font(.system(size: typography.caption)).foregroundStyle(theme.warningText)
+                                .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 8)
+                        }
                         ForEach(rows) { row in
                             roleRow(row)
+                            if let copy = row.copy { copyNotice(copy, of: row.name) }
                         }
                         let idle = CrewRestart.idleRoles(rows, role: \.name, offer: { $0.restart })
                         if !idle.isEmpty, restart.run == nil, start.run == nil {
@@ -130,7 +147,22 @@ struct CrewRosterPanel: View {
                     .font(.system(size: typography.secondary))
                     .padding(.horizontal, 8)
                 }
-            } else { note(unavailable) }
+            } else {
+                note(unavailable)
+            }
+            // Where there is no "⋯" menu to hold it: the crew's file is gone or can't be read, or the connection is lost. Someone who types in the
+            // hub can do all three.
+            if let target = space ?? lostSpace, givesAccess, manifest == nil || manifest?.exists == false {
+                Button(CrewRosterAction.revoke.title) { revoke(target) }
+                    .buttonStyle(.link)
+                    .font(.system(size: typography.secondary))
+                    .padding(.horizontal, 8)
+                    .help("End what machines can reach in \(target.label).")
+            }
+        }
+        .task(id: [retry, boardModel.manifestVersion, editing ? 1 : 0, revoking ? 1 : 0]) {
+            // Once, also for a crew that can't be read. The loop below asks again each time it has listed the crew's terminals.
+            await lookForAccess()
         }
         .alert("Terminal unavailable", isPresented: Binding(get: { missingTerminal != nil }, set: { if !$0 { missingTerminal = nil } })) {
             Button("OK") { missingTerminal = nil }
@@ -142,26 +174,32 @@ struct CrewRosterPanel: View {
             guard let space else { return }
             do {
                 let incoming = try await boardModel.inspect(identity: space.identity) { try await space.read(.inspect) }
+                // Before the rows: a role on a machine is never said to be not running, also while core's list fails.
+                let places = incoming.exists == true ? await space.rosterPlaces(incoming) : CrewRosterStar()
                 try Task.checkCancellation()
+                if star != places { star = places }
                 manifest = incoming
                 terminals = []
                 problem = nil
                 guard incoming.exists == true else { return }
                 while !Task.isCancelled {
                     do {
-                        let live = try await space.liveTerminals(crew: incoming.crew)
+                        let (live, now) = try await space.roster(incoming)
                         try Task.checkCancellation()
                         // Cached for five minutes: only a role that is running can be behind.
-                        if live.contains(where: { $0.labels[CrewRestart.versionLabel] != nil }) {
+                        if live.contains(where: { $0.labels[CrewRestart.versionLabel] != nil && !$0.address.contains("/") }) {
                             installedClaude = await CrewClaudeAvailability.installedVersion()
                         }
                         terminals = live
+                        if star != now { star = now }
                         problem = nil
                     } catch {
                         guard !Task.isCancelled else { return }
                         terminals = []
+                        star = star.unread
                         problem = error.localizedDescription
                     }
+                    await lookForAccess()
                     try await Task.sleep(for: .seconds(5))
                 }
             } catch {
@@ -171,6 +209,13 @@ struct CrewRosterPanel: View {
                 problem = error.localizedDescription
             }
         }
+    }
+
+    /// Files of this Mac and terminals the app already knows (`crewGivesAccess`).
+    private func lookForAccess() async {
+        guard let target = space ?? lostSpace else { return }
+        let gives = await target.givesAccess(crew: manifest?.crew)
+        if !Task.isCancelled, givesAccess != gives { givesAccess = gives }
     }
 
     /// The start under way: what it is starting, how many roles are up, and a way to stop it.
@@ -285,9 +330,14 @@ struct CrewRosterPanel: View {
 
     private func actionsMenu(_ manifest: CrewReply) -> some View {
         Menu {
-            ForEach(CrewRosterAction.actions(exists: manifest.exists, supported: manifest.supported), id: \.self) { action in
+            ForEach(CrewRosterAction.actions(exists: manifest.exists, supported: manifest.supported, givesAccess: givesAccess), id: \.self) { action in
+                if action == .revoke { Divider() }
                 Button(action.title) {
-                    if action == .board { (fullBoard ?? board)() } else { manage(action == .preview, nil) }
+                    switch action {
+                    case .board: (fullBoard ?? board)()
+                    case .revoke: if let space { revoke(space) }
+                    case .setUp, .manage, .preview: manage(action == .preview, nil)
+                    }
                 }
             }
         } label: {
@@ -406,16 +456,63 @@ struct CrewRosterPanel: View {
         }
     }
 
+    /// A second terminal of a role on another machine, with the way to end it. It stops nothing.
+    private func copyNotice(_ copy: CrewRosterStar.Copy, of role: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(copy.line, systemImage: "exclamationmark.triangle")
+                .foregroundStyle(theme.warningText)
+                .fixedSize(horizontal: false, vertical: true)
+            if let command = copy.endCommand {
+                Button { copyToClipboard(command) } label: {
+                    Text("Copy the Command That Ends the One on \(copy.machine)").multilineTextAlignment(.leading)
+                }
+                .buttonStyle(.link)
+                .help("Copies: \(command). Run it in a terminal of this Mac.")
+                .accessibilityLabel("Copy the command that ends the terminal of \(role) on \(copy.machine)")
+            }
+        }
+        .font(.system(size: typography.caption))
+        .padding(.leading, 24)
+        .padding(.trailing, 8)
+        .padding(.bottom, 3)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func copyToClipboard(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
     // Apart from the row, whose type takes the compiler seconds to find with these texts in it.
     private func roleHelp(_ row: CrewRosterRow) -> String {
-        if row.addresses.isEmpty { return "No terminal is running for \(row.name). Click to edit the role." }
+        if row.addresses.isEmpty {
+            if let place = row.place {
+                return (row.live ? "\(row.name) runs on \(place.machine), and wooloo shows no terminal of another machine: this row’s menu copies the command that opens it. "
+                        : "The crew places \(row.name) on \(place.machine). ") + "Click to edit the role."
+            }
+            return "No terminal is running for \(row.name). Click to edit the role."
+        }
         guard row.restart?.update != nil else { return "Open the terminal for \(row.name)" }
         return "Open the terminal for \(row.name). A newer Claude is installed: its menu restarts it to apply the update, "
             + "resuming the conversation it was started with."
     }
 
+    /// The dot of an agent's state. A role that is not seen on its machine has a question mark instead: a dot, also an empty one, would say
+    /// something of it that isn't known.
+    @ViewBuilder private func stateMark(_ row: CrewRosterRow) -> some View {
+        if let place = row.place, !row.live {
+            AgentStatusDot(state: nil).hidden().overlay {
+                Image(systemName: "questionmark.circle").font(.system(size: typography.caption, weight: .semibold))
+                    .foregroundStyle(place.isWarning ? theme.warningText : theme.subtext)
+            }
+        } else {
+            AgentStatusDot(state: row.state)
+        }
+    }
+
     private func roleLabel(_ row: CrewRosterRow) -> String {
-        let parts: [String?] = [row.name, row.isWriter ? "board writer" : nil, row.spokenState, row.now, row.restart?.caption]
+        let machine = row.place.map { "on \($0.machine)" }
+        let parts: [String?] = [row.name, machine, row.isWriter ? "board writer" : nil, row.spokenState, row.placeLine, row.now, row.restart?.caption]
         return parts.compactMap { $0 }.joined(separator: ", ")
     }
 
@@ -426,7 +523,7 @@ struct CrewRosterPanel: View {
             if let address = row.addresses.first { open(address, for: row.name) } else { manage(false, row.name) }
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 7) {
-                AgentStatusDot(state: row.state)
+                stateMark(row)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
@@ -444,11 +541,26 @@ struct CrewRosterPanel: View {
                                 .lineLimit(1)
                         }
                     }
-                    if let line = row.notRunningLine {
-                        Text(line)
+                    if let place = row.place {
+                        Label(place.machine, systemImage: "network")
+                            .labelStyle(.titleAndIcon)
                             .font(.system(size: typography.caption))
-                            .dimForeground()
+                            .foregroundStyle(theme.subtext)
                             .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    if let line = row.notRunningLine ?? row.placeLine {
+                        let text = Text(line)
+                            .font(.system(size: typography.caption))
+                        if let place = row.place {
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                if place.isWarning { Image(systemName: "exclamationmark.triangle").font(.system(size: typography.caption)) }
+                                text.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                            }
+                            .foregroundStyle(place.isWarning ? theme.warningText : theme.subtext)
+                        } else {
+                            text.dimForeground().lineLimit(1)
+                        }
                     }
                     if let caption = row.restart?.caption {
                         Text(caption)
@@ -477,6 +589,9 @@ struct CrewRosterPanel: View {
             ForEach(Array(zip(row.addresses, row.openTitles)), id: \.0) { address, title in
                 Button(title) { open(address, for: row.name) }
             }
+            if let command = row.place?.openCommand {
+                Button("Copy the Command That Opens Its Terminal") { copyToClipboard(command) }
+            }
             if let offer = row.restart {
                 Divider()
                 Button(offer.title) { restartRoles([row.name]) }
@@ -498,7 +613,7 @@ struct CrewRosterPanel: View {
 /// What the roster offers for the project's crew: "Set Up" as a link while there is none, the
 /// rest in its "⋯" menu.
 enum CrewRosterAction: Hashable {
-    case setUp, manage, preview, board
+    case setUp, manage, preview, board, revoke
 
     var title: String {
         switch self {
@@ -506,12 +621,14 @@ enum CrewRosterAction: Hashable {
         case .manage: "Manage Crew…"
         case .preview: "Start Crew…"
         case .board: "Crew Board…"
+        case .revoke: CrewRevokeWords.action
         }
     }
 
     /// Bring Crew Up is Start Crew…, so only Start Crew… is listed; a crew wooloo can't edit, it can't start.
-    static func actions(exists: Bool?, supported: Bool) -> [CrewRosterAction] {
+    /// Revoke does not depend on a plan: it is there whenever a machine may have access.
+    static func actions(exists: Bool?, supported: Bool, givesAccess: Bool = false) -> [CrewRosterAction] {
         if exists == false { return [.setUp] }
-        return supported ? [.manage, .preview, .board] : [.manage, .board]
+        return (supported ? [.manage, .preview, .board] : [.manage, .board]) + (givesAccess ? [.revoke] : [])
     }
 }

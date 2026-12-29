@@ -245,6 +245,7 @@ struct CrewBoardView: View {
     @Environment(\.woolooTypography) private var typography
     @State private var terminals: [CoreTerminal] = []
     @State private var terminalError: String?
+    @State private var writerProblem: String?
     @State private var detailed = true
     @State private var terminalGone = false
 
@@ -296,6 +297,10 @@ struct CrewBoardView: View {
                                     .disabled(model.isRefreshing)
                             }
                         }
+                    }
+                    if let writerProblem {
+                        Label(writerProblem, systemImage: "exclamationmark.triangle").foregroundStyle(theme.warningText)
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }
                     if terminalGone {
                         Label("That terminal is no longer available.", systemImage: "info.circle")
@@ -414,13 +419,18 @@ struct CrewBoardView: View {
                                 Text("No live crew terminals.").dimForeground()
                             }
                             ForEach(terminals, id: \.address) { terminal in
-                                CrewBoardActionRow(
-                                    help: "Open this terminal",
-                                    trailingSymbol: "terminal",
-                                    action: { open(terminal.address) }
-                                ) {
-                                    Label(CrewBoardWords.terminalLine(tab: terminal.labels["crew.tab"], state: terminal.state),
-                                          systemImage: "terminal")
+                                if let machine = CrewPlanner.machine(of: terminal.address) {
+                                    Label(CrewBoardWords.terminalLine(tab: terminal.labels["crew.tab"], state: terminal.state, machine: machine),
+                                          systemImage: "network")
+                                } else {
+                                    CrewBoardActionRow(
+                                        help: "Open this terminal",
+                                        trailingSymbol: "terminal",
+                                        action: { open(terminal.address) }
+                                    ) {
+                                        Label(CrewBoardWords.terminalLine(tab: terminal.labels["crew.tab"], state: terminal.state),
+                                              systemImage: "terminal")
+                                    }
                                 }
                             }
                         }
@@ -471,6 +481,7 @@ struct CrewBoardView: View {
             }
         }
         .onDisappear { if !shared { model.stop() } }
+        .task(id: model.board?.writer) { await space.watchWriter(model.board?.writer) { writerProblem = $0 } }
         .task(id: model.crew) {
             guard let crew = model.crew else { return }
             while !Task.isCancelled {
@@ -616,6 +627,7 @@ struct CrewBoardPanel: View {
     var activePaneID: String? = nil
 
     @State private var terminalGone = false
+    @State private var writerProblem: String?
     @Environment(\.woolooTheme) private var theme
     @Environment(\.woolooTypography) private var typography
 
@@ -627,6 +639,11 @@ struct CrewBoardPanel: View {
                 if current {
                     if let message = boardModel.message {
                         errorBanner(message)
+                    }
+                    if let writerProblem {
+                        Label(writerProblem, systemImage: "exclamationmark.triangle")
+                            .font(.system(size: typography.caption)).foregroundStyle(theme.warningText)
+                            .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 8)
                     }
                     if terminalGone {
                         Label("That terminal is no longer available.", systemImage: "info.circle")
@@ -667,6 +684,9 @@ struct CrewBoardPanel: View {
             }
         }
         .font(.system(size: typography.body))
+        .task(id: current ? boardModel.board?.writer : nil) {
+            await space?.watchWriter(current ? boardModel.board?.writer : nil) { writerProblem = $0 }
+        }
     }
 
     private func header(_ space: CrewSpace) -> some View {

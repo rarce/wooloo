@@ -51,6 +51,11 @@ enum CrewManifestTransition {
         func promptChanged(_ role: CrewManifest.Role) -> Bool {
             new.role(role.name).map { !same($0.prompt, role.prompt) } ?? true
         }
+        // Only a new choice: a crew that has such a writer already can be edited, and its plan and its board say it.
+        if writerChanged, case .hosts(let placed) = hosts, let machine = placed.machine(of: new.board.writer) {
+            throw CrewSaveError.refused("\(new.board.writer) runs on \(machine), and a role on another machine can't write the board, which stays on this Mac. "
+                + "Choose a board writer that runs on this Mac.")
+        }
         func isTold(_ role: CrewManifest.Role) -> Bool { rosterChanged || writerChanged || promptChanged(role) }
         func checkTerminal(_ label: String, _ session: String) throws {
             guard let role = old.sessionRole(label), isTold(role) else { return }
@@ -222,7 +227,7 @@ enum CrewManifestTransition {
             return .warned("\(machine) could not be checked: if \(role) runs there, it keeps its old instructions until it is brought up again")
         case .unknown(.anotherMachine):
             return .refused("\(role) was started on another machine that was called \(machine), which cannot be checked; if it no longer runs there, "
-                + "take the role off the machine and place it again")
+                + "place \(role) again, there or elsewhere")
         case .unknown(.renamed(let now)):
             return .refused("\(machine) is now called \(now): first \(CrewMachines.renamedAdvice(role, now: now))")
         case .unknown: return .refused("The crew places \(role) on \(machine), which cannot be checked")

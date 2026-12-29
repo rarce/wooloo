@@ -1310,7 +1310,7 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         core.update { $0.machines = [["name": "build-box", "state": "connected"]]; $0.terminalsAnswer = [:] }
         try declare(session: "crew-fixtures", core: "core-of-before")
         try check("fx-dev was started on another machine that was called build-box",
-                  end: ". If it no longer runs there, take the role off the machine and place it again")
+                  end: ". If it no longer runs there, place fx-dev again, there or elsewhere")
         core.update { $0.machines = [["name": "old-box", "state": "connected", "id": "core-of-before"]] }
         try check("The crew places fx-dev on build-box, which is now called old-box", end: ". To go on with it, the person has to place fx-dev on old-box, in the same folder")
         XCTAssertTrue(core.callsTo("machine.exec").isEmpty, "that machine is not asked")
@@ -1342,7 +1342,7 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         core.update { $0.machines = [["name": "build-box", "state": "connected"]]; $0.terminalsAnswer = [:] }
         try declare(session: "crew-fixtures", core: "core-of-before")
         try assertNotSent("unreachable", "t4 claims fx-dev here, but it was started on another machine that was called build-box; nothing was sent. "
-            + "If it no longer runs there, take the role off the machine and place it again")
+            + "If it no longer runs there, place fx-dev again, there or elsewhere")
         core.update { $0.machines = [["name": "old-box", "state": "connected", "id": "core-of-before"]] }
         try assertNotSent("unreachable", "t4 claims fx-dev here, but the crew places it on build-box, which is now called old-box; nothing was sent. To go on with it, the person has to place fx-dev on old-box, in the same folder")
         core.update { $0.machines = [["name": "build-box", "state": "connected"]] }
@@ -1375,7 +1375,7 @@ final class CrewRemoteMessagingFlowTests: XCTestCase {
         core.update { $0.machines = [["name": "build-box", "state": "connected"]]; $0.terminalsAnswer = [:] }
         try declare(session: "crew-fixtures", core: "core-of-before")
         check("unreachable", "fx-dev was started on another machine that was called build-box, so this terminal cannot be taken for it. "
-            + "If it no longer runs there, take the role off the machine and place it again")
+            + "If it no longer runs there, place fx-dev again, there or elsewhere")
         core.update { $0.machines = [["name": "old-box", "state": "connected", "id": "core-of-before"]] }
         check("unreachable", "The crew places fx-dev on build-box, which is now called old-box, so this terminal cannot be taken for it. To go on with it, the person has to place fx-dev on old-box, in the same folder")
         core.update { $0.machines = [["name": "build-box", "state": "connected"]] }

@@ -7,6 +7,8 @@ struct TUISessionBackend: SessionBackend {
     let socketPath: String
     /// The binary client endpoint for live terminal surfaces, `herdr-client.sock`.
     var surfacePath = ""
+    /// The questions Herdr does not notice: the watcher finds them, and the snapshots read here apply them.
+    var questions = TUIQuestionWatch()
 
     var kind: BackendKind { .tui }
 
@@ -110,9 +112,9 @@ struct TUISessionBackend: SessionBackend {
         }
     }
 
-    func snapshot() throws -> HerdrSnapshot { try HerdrSocket.snapshot(path: socketPath) }
+    func snapshot() throws -> HerdrSnapshot { questions.apply(to: try HerdrSocket.snapshot(path: socketPath)) }
 
-    func makeWatcher() -> any SessionWatcher { TUISessionWatcher(socketPath: socketPath) }
+    func makeWatcher() -> any SessionWatcher { TUISessionWatcher(socketPath: socketPath, questions: questions) }
 
     func paneDirectory(_ paneID: String) throws -> String? {
         try HerdrSocket.paneDirectory(path: socketPath, paneID: paneID)
@@ -154,9 +156,12 @@ struct TUISessionBackend: SessionBackend {
 /// Herdr's `events.subscribe` stream: each event triggers a fresh `session.snapshot`.
 final class TUISessionWatcher: SessionWatcher, @unchecked Sendable {
     private let socketPath: String
-    private let stream = HerdrEventStream()
+    private let stream: HerdrEventStream
 
-    init(socketPath: String) { self.socketPath = socketPath }
+    init(socketPath: String, questions: TUIQuestionWatch) {
+        self.socketPath = socketPath
+        stream = HerdrEventStream(questions: questions)
+    }
 
     func run(onChange: @escaping @Sendable (HerdrSnapshot, UInt64) -> Void) throws {
         try stream.run(path: socketPath, onSnapshot: onChange)

@@ -147,6 +147,18 @@ final class AgentAttentionTests: XCTestCase {
         XCTAssertEqual(AgentState.mostUrgent(session.agents.map(\.state)), .blocked)
     }
 
+    /// What tells one question from the next reaches the row (#497), and only while the agent is blocked.
+    func testABlockedAgentCarriesWhatItAsks() {
+        let agents = session([
+            CoreTerminal(address: "t1", argv: ["claude"], cwd: "/src/api", status: status("blocked", kind: "question", msg: "answer: Tea or coffee?")),
+            CoreTerminal(address: "t2", argv: ["claude"], cwd: "/src/api", status: status("working", msg: "Editing"),
+                         records: ["agent/1": status("blocked", kind: "permission", msg: "approve Bash: ls")]),
+            CoreTerminal(address: "t3", argv: ["claude"], cwd: "/src/api", status: status("working", msg: "Editing")),
+        ]).agents
+        XCTAssertEqual(agents.map(\.question), [AgentQuestion(kind: "question", text: "answer: Tea or coffee?"),
+                                                AgentQuestion(kind: "permission", text: "approve Bash: ls"), nil])
+    }
+
     func testAnErrorIsUrgentButNotAQuestion() {
         XCTAssertTrue(AgentState.error.needsAttention)
         XCTAssertFalse(AgentState.error.needsYou)

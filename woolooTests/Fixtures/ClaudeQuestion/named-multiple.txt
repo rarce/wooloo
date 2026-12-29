@@ -1,0 +1,33 @@
+
+
+❯ Call AskUserQuestion once: question 'Which of these
+  storage engines should the new reporting service use
+  when it is first deployed to the staging environment,
+  and why would that be the best choice for the team?'
+  header Storage, options Postgres, SQLite, DuckDB,
+  Parquet files, each with a two sentence description.
+
+● Declined to answer Claude's questions:
+  ⎿  · Which of these storage engines should the new
+     reporting service use when it is first deployed to
+     the staging environment, and why would that be the
+     best choice for the team? (Postgres / SQLite /
+     DuckDB / Parquet files)
+
+❯ Call AskUserQuestion once: 'Red or blue?' options Red,
+  Blue, multiSelect true.
+
+
+─────────────────────────────────────────────────────────
+  Ask · Color
+
+  Red or blue?
+  ❯ 1. [ ] Red
+           Choose red.
+    2. [ ] Blue
+           Choose blue.
+    3. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel
+──────────────────────────────────────────────── narrow ─

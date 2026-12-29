@@ -39,6 +39,7 @@ extension CrewPlanner {
             }
             create.append(role.name)
             if let hub, let request = CrewHostsConsent.required(at: .starting, machine: verdict.machine, hub: hub,
+                                                                core: remote.facts.machines?.first { $0.name == verdict.machine }?.id,
                                                                 accepted: remote.accepted),
                !plan.consents.contains(request) {
                 plan.consents.append(request)
@@ -62,6 +63,8 @@ extension CrewPlanner {
         } else if let hub, let machine = remote.hosts.machine(of: hub), roles.contains(where: { $0.name == hub }), !deferred.contains(where: { $0.role.name == hub }) {
             plan.steps.append(.warn(CrewRemotePlan.Problem.isTheHub.message(role: hub, machine: machine, session: remote.here.session)))
         }
+        // The crew starts anyway: it works, and its board stays as it was.
+        if hub != manifest.board.writer, let why = CrewRemotePlan.writerProblem(manifest.board.writer, in: remote.hosts) { plan.steps.append(.warn(why)) }
         // A role the hosts file places that the crew does not have is the file's mistake, said once.
         for verdict in found where verdict.problems.contains(.unknownRole) {
             plan.steps.append(.warn(CrewRemotePlan.Problem.unknownRole.message(role: verdict.role, machine: verdict.machine, session: remote.here.session)))
@@ -226,8 +229,12 @@ extension CrewPlanner {
         let origin: CrewStarHealth.Origin
         /// The core's session that lists it, for the commands to run.
         let session: String
+        /// The machine where the role is placed, when this may be the role itself: this core started it, and with no list of machines nothing says
+        /// whether that machine has another name now. Nil when it is known to be a copy.
+        var mayBeOn: String?
 
-        private var seen: String { "\(machine) has a terminal that says it is \(role) (\(address))" }
+        /// An address that isn't a plain one is the machine's own text, and is not shown.
+        private var seen: String { "\(machine) has a terminal that says it is \(role)" + (CrewRemoteMessaging.isPlainAddress(address) ? " (\(address))" : "") }
 
         /// Of a terminal that another core started, or may have: no command that ends it, since it may be the working role of another Mac.
         private var notOurs: String? {
@@ -240,8 +247,15 @@ extension CrewPlanner {
             }
         }
 
+        /// It may be the working role, so no command and no advice to close it.
+        private var unsure: String? {
+            mayBeOn.map { "\(seen). wooloo could not read the machines of this core, so it doesn't know whether that is \(role) itself, on \($0) under another name, "
+                + "or a copy of it. Refresh the plan to read them again" }
+        }
+
         /// Why the role is left alone, and the ways out.
         var why: String {
+            if let unsure { return unsure }
             if let notOurs {
                 return "\(seen) with the conversation that \(role) would resume, so its role is left as it is. \(notOurs). Start a new conversation for \(role)"
             }
@@ -251,14 +265,16 @@ extension CrewPlanner {
         private var whyHere: String {
             "\(seen) with the conversation that \(role) would resume, and \(CrewHosts.file) does not place \(role) there, so its role is left as it is. "
                 + "Start a new conversation for \(role), or close that terminal on \(machine) (its conversation stays there), or take \(machine) out of "
-                + "herdr-core with \(CrewMachines.advised("machine rm \(machine)", session: session)), which only suspends the access it has until it is added again"
+                + "herdr-core with \(CrewMachines.advised("machine rm \(CrewPlanner.shellWord(machine))", session: session)), which only suspends the access it has until it is added again"
         }
 
         /// What is said when it holds nothing back.
         var warning: String {
+            if let unsure { return unsure }
             if let notOurs { return "\(seen). \(notOurs), so it does not count as \(role) here and wooloo leaves it alone" }
+            let end = CrewMachines.advised("kill", terminal: address, session: session).map { "(\($0) on this Mac ends it)" } ?? "on \(machine)"
             return "\(seen), and \(CrewHosts.file) does not place \(role) there. It does not count as \(role): if its agent still runs there, close it "
-                + "(\(CrewMachines.advised("kill \(address)", session: session)) on this Mac ends it), or two agents work as \(role)"
+                + "\(end), or two agents work as \(role)"
         }
     }
 
@@ -270,6 +286,9 @@ extension CrewPlanner {
         let renamed = remote.hosts.machine(of: role).flatMap { machine in
             remote.hosts.placement(on: machine).flatMap { CrewMachines.newName(of: $0, placedOn: machine, in: remote.facts.machines) }
         }
+        // With a list that failed and a noted id that can't be told. Without the id the name is all there is.
+        let placed = remote.hosts.machine(of: role)
+        let unread = remote.facts.machinesUnread && placed.flatMap(remote.hosts.placement(on:))?.core != nil
         let claims = remote.terminals.compactMap { terminal -> Claim? in
             guard terminal.state == "live", let machine = machine(of: terminal.address), placedRole(of: terminal, hosts: remote.hosts) == nil,
                   terminal.label("crew.tab").map({ CrewBoardText.same($0, role) }) == true, crewOf(terminal, is: crew) else { return nil }
@@ -278,7 +297,7 @@ extension CrewPlanner {
             if origin == .here, machine == renamed { return nil }
             return Claim(role: role, machine: machine, address: terminal.address,
                          sameConversation: session != nil && terminal.label("crew.session") == session,
-                         origin: origin, session: remote.here.session)
+                         origin: origin, session: remote.here.session, mayBeOn: unread && origin == .here ? placed : nil)
         }
         return claims.first(where: \.sameConversation) ?? claims.first
     }
@@ -347,7 +366,7 @@ extension CrewPlanner {
 
     /// The text of the consents a plan asks for, in the token (so the words read are the words started).
     static func consentDigest(_ consents: [CrewHostsConsent.Request]) -> String? {
-        consents.isEmpty ? nil : CrewManifestStore.revision(of: consents.map { "\($0.machine)\n\($0.hub)\n\($0.text)" }.joined(separator: "\n--\n"))
+        consents.isEmpty ? nil : CrewManifestStore.revision(of: consents.map { "\($0.machine)\n\($0.core ?? "")\n\($0.hub)\n\($0.text)" }.joined(separator: "\n--\n"))
     }
 }
 
@@ -357,6 +376,18 @@ extension CrewMachines {
     /// names the core's session, and drops the socket that would win over it. In a Terminal window `hc` alone reaches the default core, where the
     /// same address may be another terminal. `env` makes it the same line in any shell.
     static func advised(_ words: String, session: String) -> String { "`\(command(words, session: session))`" }
+
     /// The same command bare, for a line of its own that is copied whole.
     static func command(_ words: String, session: String) -> String { "env -u HC_SOCKET HC_SESSION=\(CrewPlanner.shellWord(session)) hc \(words)" }
+
+    /// `hc` with `verb` on the terminal at `address`, as `command` gives it. Nil when the address isn't a plain one: a machine writes part of it, and it
+    /// would run in a shell of this Mac.
+    static func command(_ verb: String, terminal address: String, session: String) -> String? {
+        CrewRemoteMessaging.isPlainAddress(address) ? command("\(verb) \(address)", session: session) : nil
+    }
+
+    /// The same between backquotes.
+    static func advised(_ verb: String, terminal address: String, session: String) -> String? {
+        command(verb, terminal: address, session: session).map { "`\($0)`" }
+    }
 }
