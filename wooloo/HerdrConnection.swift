@@ -588,7 +588,8 @@ final class HerdrStore: ObservableObject {
     @Published private(set) var actionNotice: String?
     @Published private(set) var sessionSelectionError: String?
     @Published private(set) var workspaceGitStatuses: [String: HerdrGitStatus] = [:]
-    /// What Herdr last said of each Space's Git; nil before the first answer, which changes nothing.
+    /// What Herdr last said of each Space's Git; nil before the first answer, which changes nothing. Kept while the terminal's
+    /// connection is down or another destination is shown, since a shell can change folder meanwhile.
     private var shellGit: [String: HerdrAgentSnapshot.Workspace]?
     private var snapshotRead: Task<Void, Never>?
     private var snapshotAsked = false
@@ -1471,7 +1472,6 @@ final class HerdrStore: ObservableObject {
 
     private func resetAgentView() {
         if !workspaceGitStatuses.isEmpty { workspaceGitStatuses = [:] }
-        shellGit = nil
         agentPresentation = HerdrAgentPresentation()
         if agentViewState != nil { agentViewState = nil }
     }
@@ -1491,6 +1491,7 @@ final class HerdrStore: ObservableObject {
         eventTask?.cancel()
         eventTask = nil
         snapshotRead = nil
+        shellGit = nil
         tuiQuestions = TUIQuestionWatch()
         paneTask?.cancel()
         paneTask = nil

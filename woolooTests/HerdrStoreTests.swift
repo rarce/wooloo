@@ -244,6 +244,14 @@ final class HerdrStoreTests: XCTestCase {
         await waitUntil("the state is read again") { read.withLock { $0.count } == 2 }
         XCTAssertEqual(snapshots(), before + 1)
         withExtendedLifetime(lease) {}
+
+        // Another destination was shown meanwhile: what Herdr says on the way back is compared with what it said before.
+        store.setPresentationActive(false)
+        state.update { $0.panes[0]["cwd"] = "/three" }
+        store.setPresentationActive(true)
+        decoder = HerdrAgentProjectionDecoder()
+        try receive("third", revision: 1)
+        await waitUntil("the folder after a cd nobody saw") { root() == "/three" }
     }
 
     func testConnectingSelectsTheServersFocus() async {

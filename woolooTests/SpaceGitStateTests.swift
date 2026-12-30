@@ -390,6 +390,57 @@ final class SpaceGitStoreTests: XCTestCase {
         withExtendedLifetime(lease) {}
     }
 
+    /// A subfolder can become a repository of its own, which only a read of it tells.
+    func testEverySubfolderThatAskedIsRead() async {
+        let top = store.lease(space("/repo", id: "w1"))
+        await reads.answer(state("main"))
+        let docs = store.lease(space("/repo/docs", id: "w2")), web = store.lease(space("/repo/web", id: "w3"))
+        await reads.answer(state("main"))
+        await reads.answer(state("main"))
+        await settle(0.6)
+        while reads.running > 0 { await reads.answer(state("main")) }
+        let before = reads.folders.count
+        // The top one asks last, and is served by the read of any other.
+        for folder in ["/repo/docs", "/repo/web", "/repo"] { store.changed(at: space(folder), .repository) }
+        await reads.answer(state("main"))
+        await reads.answer(state("main"))
+        await settle(0.7)
+        XCTAssertEqual(reads.folders.dropFirst(before).sorted(), ["/repo/docs", "/repo/web"])
+        // Files alone don't make another repository: one read is enough.
+        for folder in ["/repo/docs", "/repo/web", "/repo"] { store.changed(at: space(folder), .files) }
+        await reads.answer(state("main"))
+        await settle(0.7)
+        XCTAssertEqual(reads.folders.count, before + 3)
+        withExtendedLifetime((top, docs, web)) {}
+    }
+
+    /// Where a folder belonged when it was last shown may no longer be so.
+    func testASubfolderShownAgainIsReadBeforeItIsTrusted() async {
+        let top = store.lease(space("/repo", id: "w1"))
+        await reads.answer(state("main"))
+        var docs = store.lease(space("/repo/docs", id: "w2"))
+        await reads.answer(state("main"))
+        XCTAssertTrue(docs.isConfirmed)
+        docs.release()
+        var changes = 0
+        docs = store.lease(space("/repo/docs", id: "w2")) { changes += 1 }
+        XCTAssertEqual(docs.value?.status?.branch, "main")
+        XCTAssertFalse(docs.isConfirmed)
+        XCTAssertTrue(top.isConfirmed)
+        // The end of the lease before is told too.
+        await settle()
+        changes = 0
+        await reads.answer(state("main"))
+        XCTAssertEqual(reads.folders.last, "/repo/docs")
+        XCTAssertTrue(docs.isConfirmed)
+        XCTAssertEqual(changes, 1, "An equal answer still turns the operations on")
+        docs.release()
+        docs = store.lease(space("/repo/docs", id: "w2"))
+        await reads.answer(state("nested", root: "/repo/docs"))
+        XCTAssertEqual(docs.value?.status?.branch, "nested")
+        XCTAssertEqual(top.value?.status?.branch, "main")
+    }
+
     /// What was read before the window was hidden may be of another branch.
     func testAWindowSeenAgainConfirmsNothingUntilItIsRead() async {
         let row = store.lease(space("/repo"), onlyWatches: true)

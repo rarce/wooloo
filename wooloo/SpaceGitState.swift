@@ -219,13 +219,18 @@ final class SpaceGitStore {
         case (.failure, _): worktree = entry.key
         }
         worktrees[folder] = worktree == folder ? nil : worktree
-        guard worktree != entry.key else { return entry.take(reading, at: date) }
+        guard worktree != entry.key else {
+            entry.take(reading, at: date)
+            if case .success = reading.repository { entry.confirm(folder) }
+            return
+        }
         if !others, entries[worktree] == nil {
             released = released.map { $0 == entry.key ? worktree : $0 }
             forget(entry.key)
             entry.key = worktree
             entries[worktree] = entry
             worktrees[folder] = worktree == folder ? nil : worktree
+            entry.confirm(folder)
             return entry.take(reading, at: date)
         }
         let target = entries[worktree] ?? SpaceGitEntry(key: worktree, store: self)
@@ -239,6 +244,7 @@ final class SpaceGitStore {
             released.removeAll { $0 == worktree }
             entry.move(lease, to: target)
         }
+        target.confirm(folder)
         if others { return entry.ask(.now) }
         released.removeAll { $0 == entry.key }
         forget(entry.key)
@@ -295,7 +301,7 @@ final class SpaceGitLease {
     /// the repository be changed from what is shown.
     var isConfirmed: Bool {
         if case .failed = entry.freshness { return false }
-        return entry.isConfirmed
+        return entry.isConfirmed && entry.isOfWorktree(location.gitKey)
     }
     /// The status while a window keeps it up to date.
     var liveStatus: WorkspaceBranchStatus? {
@@ -329,8 +335,13 @@ fileprivate final class SpaceGitEntry {
     private var readAt: Date?
 
     private var pace: SpaceGitPace
-    /// The folder of the last request, whose worktree the next read then checks.
-    private var askedFolder: SpaceGitKey?
+    /// The folders that asked for the next read, and whether something of a repository changed there. A read tells the worktree
+    /// only of the folder it runs in, and a subfolder can become a repository of its own.
+    private var askedFolders: [SpaceGitKey: Bool] = [:]
+    /// When each folder was read.
+    private var folderReads: [SpaceGitKey: TimeInterval] = [:]
+    /// The subfolders and links whose worktree was found to be this one since someone looks at them.
+    private var ofWorktree: Set<SpaceGitKey> = []
     private var needsFresh = false
     private var timer: Task<Void, Never>?
     /// When the running read started.
@@ -370,10 +381,18 @@ fileprivate final class SpaceGitEntry {
         if !wasLive {
             // What was read before may be hours old.
             isConfirmed = false
-            becameLive(reusingRecent: true)
-        } else if freshness != .current {
-            ask(.now, for: lease.location.gitKey)
+            becameLive(reusingRecent: true, for: lease.location.gitKey)
+        } else if freshness != .current || !isOfWorktree(lease.location.gitKey) {
+            ask(.now, for: lease.location.gitKey, reusingRecent: true)
         }
+    }
+
+    func isOfWorktree(_ folder: SpaceGitKey) -> Bool { folder == key || ofWorktree.contains(folder) }
+
+    /// A read of `folder` found this worktree.
+    func confirm(_ folder: SpaceGitKey) {
+        guard ofWorktree.insert(folder).inserted, folder != key else { return }
+        leases.forEach { if $0.location.gitKey == folder { $0.onChange() } }
     }
 
     func remove(_ lease: SpaceGitLease) {
@@ -401,19 +420,23 @@ fileprivate final class SpaceGitEntry {
         // What was read before may be hours old, unless another window kept it up to date.
         if !holders.contains(where: { $0.lease !== lease && $0.lease?.reads == true }) { isConfirmed = false }
         // What happened while nobody could see it, also where nothing watches the files.
-        becameLive(reusingRecent: false)
+        becameLive(reusingRecent: false, for: lease.location.gitKey)
     }
 
-    private func becameLive(reusingRecent: Bool) {
+    private func becameLive(reusingRecent: Bool, for folder: SpaceGitKey) {
         // Nothing was late while nobody looked.
         if servingSince != nil { servingSince = store?.clock.now }
         askedSince = nil
-        ask(.now, reusingRecent: reusingRecent)
+        ask(.now, for: folder, reusingRecent: reusingRecent)
         leases.forEach { $0.onChange() }
     }
 
     /// Those that only watch show the state only while another lease keeps it up to date.
     private func liveChanged() {
+        let shown = Set(leases.filter(\.reads).map(\.location.gitKey))
+        ofWorktree.formIntersection(shown)
+        folderReads = folderReads.filter { shown.contains($0.key) }
+        askedFolders = askedFolders.filter { shown.contains($0.key) }
         schedule()
         watchPatience()
         leases.forEach { $0.onChange() }
@@ -424,7 +447,7 @@ fileprivate final class SpaceGitEntry {
     func ask(_ trigger: SpaceGitPace.Trigger, for folder: SpaceGitKey? = nil, reusingRecent: Bool = false) {
         guard let now = store?.clock.now else { return }
         pace.note(trigger, at: now)
-        if let folder { askedFolder = folder }
+        if let folder { askedFolders[folder] = askedFolders[folder] == true || trigger != .files }
         if !reusingRecent { needsFresh = true }
         askedSince = askedSince ?? now
         watchPatience()
@@ -482,8 +505,15 @@ fileprivate final class SpaceGitEntry {
     private func start() {
         guard let store, reading == nil else { return }
         let leases = leases
-        guard let location = (leases.first { $0.reads && $0.location.gitKey == askedFolder } ?? leases.first { $0.reads }
-            ?? leases.first)?.location ?? lastLocation else { return }
+        let readers = leases.filter(\.reads)
+        let asked = readers.filter { askedFolders[$0.location.gitKey] != nil }
+        // Subfolders before the top one, which any of them serves; then the one not read for longest.
+        let next = (asked.isEmpty ? readers : asked).min {
+            let (a, b) = ($0.location.gitKey, $1.location.gitKey)
+            if !asked.isEmpty, (a == key) != (b == key) { return b == key }
+            return folderReads[a] ?? -.infinity < folderReads[b] ?? -.infinity
+        }
+        guard let location = (next ?? leases.first)?.location ?? lastLocation else { return }
         lastLocation = location
         let started = store.clock.now
         // By itself, over SSH: nobody ran a batch to share.
@@ -491,8 +521,12 @@ fileprivate final class SpaceGitEntry {
         let batchCost = reusingRecent ? batchCost : 0
         self.batchCost = 0
         needsFresh = false
-        askedFolder = nil
+        folderReads[location.gitKey] = started
+        // The others where a repository may have been made need a read of their own.
+        let shown = Set(asked.map(\.location.gitKey))
+        askedFolders = askedFolders.filter { $0.value && shown.contains($0.key) && $0.key != key && $0.key != location.gitKey }
         pace.served()
+        if !askedFolders.isEmpty { pace.note(.repository, at: started) }
         servingSince = askedSince ?? started
         askedSince = nil
         reading = started
