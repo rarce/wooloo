@@ -111,7 +111,7 @@ final class WorkspaceGitHubTests: XCTestCase {
         XCTAssertFalse(model.isLoading)
     }
 
-    /// The section takes half the column only for rows to list; a sign-in, an error or nothing open takes what it says (#585).
+    /// The section keeps its height for a list, also with nothing open; a sign-in or an error takes what it says (#585).
     func testOnlyAListTakesRoomFromTheFiles() async {
         let fixture = GitHubReadFixture()
         let model = WorkspaceGitHubModel(loadRepository: { _ in await fixture.repository },
@@ -120,7 +120,7 @@ final class WorkspaceGitHubTests: XCTestCase {
         XCTAssertFalse(model.needsRoom, "nothing is known yet")
         await model.load(location, kind: .issues)
         XCTAssertTrue(model.needsRoom)
-        // An error over earlier rows still lists them; a list with nothing in it does not.
+        // An error over earlier rows still lists them.
         await fixture.fail()
         await model.load(location, kind: .issues, refresh: true)
         XCTAssertNotNil(model.error)
@@ -128,17 +128,18 @@ final class WorkspaceGitHubTests: XCTestCase {
         await model.load(location, kind: .prs)
         XCTAssertNil(model.items)
         XCTAssertFalse(model.needsRoom, "only the error to show")
-        await model.load(location, kind: .issues)
         model.showsDetail = true
+        XCTAssertTrue(model.needsRoom, "an open item is read in the same room as before")
         let closed = GitHubReadFixture()
         await closed.closeAll()
         let empty = WorkspaceGitHubModel(loadRepository: { _ in await closed.repository },
                                          loadItems: { location, kind, _ in try await closed.read(location, kind: kind) })
         await empty.load(location, kind: .issues)
         XCTAssertEqual(empty.items, [])
-        XCTAssertFalse(empty.needsRoom)
-        empty.showsDetail = true
-        XCTAssertTrue(empty.needsRoom, "an open issue is read in the same room as before")
+        XCTAssertTrue(empty.needsRoom, "no open issues")
+        await empty.load(location, kind: .prs)
+        XCTAssertEqual(empty.items, [])
+        XCTAssertTrue(empty.needsRoom, "no open pull requests")
     }
 
     func testTheSectionsHeightFollowsWhatItShows() {
