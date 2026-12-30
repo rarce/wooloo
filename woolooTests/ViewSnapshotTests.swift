@@ -1011,7 +1011,7 @@ final class ViewSnapshotTests: XCTestCase {
     }
 
     /// The files column at 700 pt with GitHub asking to sign in, which leaves the room to the files and has a Retry that
-    /// looks like a button, and with a list, which shares the column (#585).
+    /// looks like a button, and with a list, which shares the column (#585) even with nothing in it.
     func testExplorerOverGitHub() throws {
         let (sandbox, repo) = try snapshotRepository()
         defer { sandbox.tearDown() }
@@ -1019,11 +1019,12 @@ final class ViewSnapshotTests: XCTestCase {
         let savedCollapsed = defaults.object(forKey: "GitHubCollapsed")
         defer { defaults.set(savedCollapsed, forKey: "GitHubCollapsed") }
         defaults.set(false, forKey: "GitHubCollapsed")
-        for (name, signedIn) in [("explorer-github-sign-in", false), ("explorer-github-list", true)] {
+        for (name, signedIn) in [("explorer-github-sign-in", false), ("explorer-github-list", true), ("explorer-github-empty", true)] {
             let github = WorkspaceGitHubModel(loadRepository: { _ in
                 guard signedIn else { throw WorkspaceFileError.message("To get started with GitHub CLI, please run:  gh auth login") }
                 return WorkspaceGitHubRepository(nameWithOwner: "rarce/wooloo", url: "https://github.com/rarce/wooloo", hasIssuesEnabled: true)
             }, loadItems: { _, _, _ in
+                name == "explorer-github-empty" ? [] :
                 [WorkspaceGitHubItem(number: 142, title: "Improve SSH reconnection", url: "https://github.com/rarce/wooloo/issues/142",
                                      author: .init(login: "roberto"))]
             })

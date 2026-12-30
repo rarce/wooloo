@@ -250,11 +250,12 @@ final class WorkspaceGitHubModel: ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var kind: WorkspaceGitHubKind?
     @Published private(set) var context: String?
-    /// The last answer has rows to list. Kept while something else loads, so the panel changes height once, when it knows.
-    @Published private(set) var hasRows = false
+    /// The last answer is a list, even one with nothing open, so that going from issues to pull requests keeps the height.
+    /// Kept while something else loads, so the panel changes height once, when it knows.
+    @Published private(set) var hasList = false
     /// An issue or pull request is open over the list.
     @Published var showsDetail = false
-    var needsRoom: Bool { hasRows || showsDetail }
+    var needsRoom: Bool { hasList || showsDetail }
     private var generation = UUID()
     private var repositories: [String: WorkspaceGitHubRepository] = [:]
     private var cache: [String: [WorkspaceGitHubItem]] = [:]
@@ -394,13 +395,13 @@ final class WorkspaceGitHubModel: ObservableObject {
     var hasUnsettledStatuses: Bool { shownStatuses.values.contains(where: \.isUnsettled) }
 
     private func settleRoom() {
-        let rows = items?.isEmpty == false
-        if hasRows != rows { hasRows = rows }
+        let list = items != nil
+        if hasList != list { hasList = list }
     }
 }
 
-/// The height of the GITHUB section under Explorer: half the column, or as dragged, for a list; what it says needs for
-/// everything else (nothing open, a sign-in, an error, folded), so the files keep the rest (#585).
+/// The height of the GITHUB section under Explorer: half the column, or as dragged, for a list, also an empty one;
+/// what it says needs for everything else (a sign-in, an error, folded), so the files keep the rest (#585).
 enum GitHubPanelHeight: Equatable {
     /// Out of view: GitHub does not apply to the Space.
     case none
