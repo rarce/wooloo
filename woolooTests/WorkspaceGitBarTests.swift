@@ -246,6 +246,7 @@ final class WorkspaceGitBarModelTests: XCTestCase {
         XCTAssertNotNil(model.loadError)
         XCTAssertNotNil(SpaceGitAge.text(model.freshness))
         XCTAssertFalse(model.canMutate(at: repo.identity))
+        XCTAssertTrue(model.canWrite(at: repo.identity), "A message being typed goes on")
         try index.write(to: URL(fileURLWithPath: sandbox.path("repo/.git/index")))
         await model.retryLoad()?.value
         XCTAssertNil(model.loadError)
@@ -607,6 +608,39 @@ final class WorkspaceCommitBoxTests: XCTestCase {
             XCTAssertTrue(column.box === box, "the same box after “\(text)”")
             XCTAssertEqual(column.box?.string, "Half a message", text)
         }
+    }
+
+    /// A read that fails while someone types a message must not take the keyboard from them.
+    func testTypingGoesOnWhenAReadFails() async throws {
+        let sandbox = try WorkspaceGitSandbox()
+        defer { sandbox.tearDown() }
+        let repo = try sandbox.repository("repo", files: ["a.txt": "one\n"])
+        try sandbox.write(["a.txt": "two\n"], in: "repo")
+        let column = Column(repo, github: WorkspaceGitHubModel(loadRepository: { _ in throw WorkspaceFileError.message("auth login") },
+                                                               loadItems: { _, _, _ in [] }))
+        defer { column.close() }
+        let watch = SpaceGitStore.shared.lease(repo, onlyWatches: true)
+        await waitUntil("the commit box is ready") { watch.isConfirmed && column.explorer.listing != nil && column.box?.isEditable == true }
+        try await Task.sleep(for: .milliseconds(300))
+        let box = try XCTUnwrap(column.box)
+        XCTAssertTrue(try XCTUnwrap(box.window).makeFirstResponder(box))
+        box.insertText("Half a", replacementRange: NSRange(location: 0, length: 0))
+        let index = URL(fileURLWithPath: sandbox.path("repo/.git/index"))
+        let good = try Data(contentsOf: index)
+        try Data("invalid index".utf8).write(to: index)
+        SpaceGitStore.shared.changed(at: repo, .now)
+        await waitUntil("the read fails") { watch.freshness != .current }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(column.box === box)
+        XCTAssertTrue(box.isEditable)
+        XCTAssertTrue(box.window?.firstResponder === box)
+        box.insertText(" message", replacementRange: NSRange(location: 6, length: 0))
+        try good.write(to: index)
+        SpaceGitStore.shared.changed(at: repo, .now)
+        await waitUntil("the read works again") { watch.freshness == .current }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(column.box?.string, "Half a message")
+        XCTAssertTrue(box.window?.firstResponder === box)
     }
 
     /// GitHub's section puts the pull request of the checked out branch first, so the bar says which one it is.

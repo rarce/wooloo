@@ -36,8 +36,8 @@ Processes started by one window in 20 s, on a small local repository with a file
 
 | | Before | Now |
 |---|---:|---:|
-| Commands for the Git state | about 599 | about 84 |
-| All commands, with the listing | 904 | 364 |
+| Commands for the Git state | about 599 | about 90 |
+| All commands, with the listing | 904 | 375 |
 | Idle | 0 | 0 |
 
 ## Not here

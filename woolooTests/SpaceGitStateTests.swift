@@ -209,6 +209,25 @@ final class SpaceGitStoreTests: XCTestCase {
         XCTAssertEqual(top.freshness, .current)
     }
 
+    /// A line that drops fails for the subfolder's Space as for the others: it keeps its branch, and joins them again after.
+    func testAFailureInASubfolderKeepsItsStateToo() async {
+        let row = store.lease(space("/repo", id: "w1"), onlyWatches: true)
+        let bar = store.lease(space("/repo/docs", id: "w2"))
+        await reads.answer(state("main", ahead: 1))
+        XCTAssertEqual(row.liveStatus?.ahead, 1)
+        bar.askAgain()
+        await reads.answer(failed)
+        XCTAssertEqual(bar.value?.status?.branch, "main")
+        XCTAssertEqual(bar.value?.repository?.root, "/repo")
+        guard case .failed("The line is down", since: .some) = bar.freshness else { return XCTFail("\(bar.freshness)") }
+        XCTAssertFalse(bar.isConfirmed)
+        bar.askAgain()
+        await reads.answer(state("topic"))
+        XCTAssertEqual(bar.freshness, .current)
+        XCTAssertTrue(bar.isConfirmed)
+        XCTAssertEqual(row.liveStatus?.branch, "topic")
+    }
+
     func testAFailureKeepsTheStateAndSaysWhenItWasRead() async throws {
         let lease = store.lease(space("/repo"))
         XCTAssertFalse(lease.isConfirmed, "Nothing may be changed before a read")

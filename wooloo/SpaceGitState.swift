@@ -211,6 +211,8 @@ final class SpaceGitStore {
         }
         let target = entries[worktree] ?? SpaceGitEntry(key: worktree, store: self)
         entries[worktree] = target
+        // Perhaps the whole machine failed: the folder keeps what it showed.
+        if case .failure = reading.repository { target.inherit(from: entry) }
         target.take(reading, at: date)
         for lease in entry.leases where lease.location.gitKey == folder {
             released.removeAll { $0 == worktree }
@@ -281,7 +283,7 @@ final class SpaceGitLease {
 
     /// Reads again, and returns once a read that started at `time` (of the store's clock) or later was published: now, when
     /// there is no time. Also while the window can't be seen.
-    func refresh(startedAfter time: TimeInterval? = nil) async { await entry.refresh(startedAfter: time) }
+    func refresh(startedAfter time: TimeInterval? = nil) async { await entry.refresh(startedAfter: time, for: location.gitKey) }
 
     /// Asks for a read as soon as possible.
     func askAgain() { entry.ask(.now, for: location.gitKey) }
@@ -406,13 +408,13 @@ fileprivate final class SpaceGitEntry {
         watchPatience()
     }
 
-    func refresh(startedAfter time: TimeInterval?) async {
+    func refresh(startedAfter time: TimeInterval?, for folder: SpaceGitKey) async {
         guard let store else { return }
         let time = time ?? store.clock.now
         if let lastRead, lastRead >= time { return }
         await withCheckedContinuation { continuation in
             waiting.append((time, continuation))
-            if reading.map({ $0 < time }) ?? true { ask(.now) }
+            if reading.map({ $0 < time }) ?? true { ask(.now, for: folder) }
         }
     }
 
@@ -485,6 +487,13 @@ fileprivate final class SpaceGitEntry {
     }
 
     // MARK: The state
+
+    /// The state of the entry a folder leaves, for one that has none.
+    func inherit(from other: SpaceGitEntry) {
+        guard value == nil else { return }
+        value = other.value
+        readAt = other.readAt
+    }
 
     func take(_ reading: SpaceGitReading, at date: Date) {
         var value = value ?? SpaceGitValue()

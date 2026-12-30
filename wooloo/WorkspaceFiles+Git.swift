@@ -226,7 +226,8 @@ extension WorkspaceFiles {
     static func gitState(at location: WorkspaceFileLocation, reusingRecent: Bool) -> SpaceGitReading {
         let key = location.gitKey.text
         if !reusingRecent {
-            // The root stays: it only spares a command, and a folder that stops being a work tree fails in the others.
+            // Also the root: the status of a repository just made in a subfolder must not go to the worktree around it.
+            gitRoots.forget(key)
             repositoryLoads.forget(key)
             remoteRefreshes.forget(key)
         }

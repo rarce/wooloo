@@ -228,11 +228,13 @@ struct WorkspaceGitBar: View {
                 }
             }
             .keyboardShortcut(.return, modifiers: .command)
+            .disabled(!coherent)
         }
         .padding(.horizontal, 9)
         .padding(.top, 8)
         .padding(.bottom, 7)
-        .disabled(!coherent || running != nil)
+        // Not by `coherent`: a read that fails must not take the keyboard from someone who types.
+        .disabled(!model.canWrite(at: location.identity) || listingIdentity != location.identity || running != nil)
     }
 
     /// Reports an operation's failure under `title`, then lets the explorer refresh.
@@ -638,6 +640,11 @@ final class WorkspaceGitBarModel: ObservableObject {
 
     func canMutate(at identity: WorkspaceFileLocation.Identity) -> Bool {
         location?.identity == identity && loadedLocationIdentity == identity
+    }
+
+    /// Whether the commit message can be typed: also after a failed read, when nothing can be committed.
+    func canWrite(at identity: WorkspaceFileLocation.Identity) -> Bool {
+        location?.identity == identity && status != nil
     }
 
     func canCommit(_ plan: WorkspaceCommitPlan) -> Bool {

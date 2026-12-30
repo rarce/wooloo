@@ -71,6 +71,24 @@ final class SpaceGitRealTests: XCTestCase {
         XCTAssertEqual(leases.map { $0.value?.status?.branch }, ["topic", "topic", "topic", "linked"])
     }
 
+    /// The top folder found a moment ago is no longer the one of a folder that became a repository.
+    func testARepositoryMadeInASubfolderNeverShowsInItsParent() async throws {
+        try sandbox.write(["docs/a.md": "a\n"], in: "repo")
+        let store = SpaceGitStore()
+        let top = store.lease(repo), folder = store.lease(sandbox.location("repo/docs"))
+        await top.refresh()
+        await folder.refresh()
+        XCTAssertEqual(folder.value?.status?.branch, "main")
+        // Not by the sandbox, which forgets the results that wooloo keeps.
+        let git = Process()
+        git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        git.arguments = ["init", "-q", "-b", "nested", sandbox.path("repo/docs")]
+        _ = try git.runAndWait()
+        await folder.refresh()
+        XCTAssertEqual(folder.value?.status?.branch, "nested")
+        XCTAssertEqual(top.value?.status?.branch, "main")
+    }
+
     /// An operation of wooloo in one worktree reaches those that hold its branches.
     func testAnOperationHereIsReadInTheOtherWorktrees() async throws {
         try sandbox.sh("git worktree add -q ../linked -b linked", in: "repo")
