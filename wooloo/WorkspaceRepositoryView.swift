@@ -356,7 +356,7 @@ struct WorkspaceRepositoryView: View {
                 .help("Add worktree")
                 .accessibilityLabel("Add Worktree")
                 .padding(.trailing, 11)
-                .disabled(listing.branches.isEmpty)
+                .disabled(listing.branches.isEmpty || !model.canMutate)
             }
             ForEach(listing.worktrees) { tree in
                 HStack(spacing: 6) {
@@ -382,6 +382,7 @@ struct WorkspaceRepositoryView: View {
                         .buttonStyle(.plain)
                         .help("Remove worktree")
                         .accessibilityLabel("Remove Worktree \(tree.branch ?? (tree.path as NSString).lastPathComponent)")
+                        .disabled(!model.canMutate)
                     }
                 }
                 .padding(.horizontal, 11)
@@ -408,6 +409,7 @@ struct WorkspaceRepositoryView: View {
                         Button("Remove Worktree…", systemImage: "minus.circle", role: .destructive) {
                             askToRemove(tree)
                         }
+                        .disabled(!model.canMutate)
                     }
                 }
             }
@@ -430,7 +432,7 @@ struct WorkspaceRepositoryView: View {
                 .buttonStyle(.plain)
                 .help("Delete branch")
                 .accessibilityLabel("Delete branch \(branch.name)")
-                .disabled(model.isDeletingBranch)
+                .disabled(model.isDeletingBranch || !model.canMutate)
             }
         }
         .font(.system(size: typography.body))
@@ -447,8 +449,10 @@ struct WorkspaceRepositoryView: View {
                        systemImage: "arrow.triangle.swap") {
                     if let location { model.switchBranch(branch, at: location, onSwitched: onChange) }
                 }
+                .disabled(!model.canMutate)
             }
             Button("Add Worktree from Branch…", systemImage: "plus") { prepareAdd(listing, from: branch) }
+                .disabled(!model.canMutate)
             Divider()
             Button("Copy Branch Name", systemImage: "doc.on.doc") { AppActions.copy(branch.name) }
             if !branch.upstream.isEmpty {
@@ -463,7 +467,7 @@ struct WorkspaceRepositoryView: View {
                         model.askToDeleteUnmerged(branch, at: location)
                     }
                 }
-                .disabled(model.isDeletingBranch)
+                .disabled(model.isDeletingBranch || !model.canMutate)
             } else if !branch.isRemote, !branch.isCurrent, listing.worktrees.contains(where: { $0.branch == branch.name }) {
                 Divider()
                 Button("Delete Branch (Checked Out in a Worktree)", systemImage: "minus.circle") {}
@@ -621,6 +625,8 @@ final class WorkspaceRepositoryModel: ObservableObject {
         guard let lease, listing != nil else { return nil }
         return SpaceGitAge.text(lease.freshness) ?? (error == nil ? nil : "Couldn't refresh")
     }
+    /// Whether the last read worked since someone looks, so that the repository may be changed from what is shown.
+    var canMutate: Bool { lease?.isConfirmed == true && error == nil }
     private let store: SpaceGitStore
     private var lease: SpaceGitLease?
     /// Bumped after an operation changes the repository, so the history is read again.

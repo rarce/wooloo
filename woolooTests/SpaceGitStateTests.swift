@@ -390,6 +390,70 @@ final class SpaceGitStoreTests: XCTestCase {
         withExtendedLifetime(lease) {}
     }
 
+    /// What was read before the window was hidden may be of another branch.
+    func testAWindowSeenAgainConfirmsNothingUntilItIsRead() async {
+        let row = store.lease(space("/repo"), onlyWatches: true)
+        let bar = store.lease(space("/repo"))
+        await reads.answer(state("main"))
+        bar.isVisible = false
+        bar.isVisible = true
+        XCTAssertEqual(bar.value?.status?.branch, "main")
+        XCTAssertFalse(bar.isConfirmed)
+        XCTAssertNil(row.liveStatus)
+        await reads.answer(state("topic"))
+        XCTAssertTrue(bar.isConfirmed)
+        XCTAssertEqual(row.liveStatus?.branch, "topic")
+        // Another window kept it up to date.
+        let other = store.lease(space("/repo"))
+        bar.isVisible = false
+        bar.isVisible = true
+        XCTAssertTrue(bar.isConfirmed)
+        withExtendedLifetime(other) {}
+    }
+
+    func testASubfolderOverSSHIsAskedAgainAfterAFailure() async {
+        store = SpaceGitStore(read: { [reads] in await reads.read($0, $1) }, pollInterval: 0.2, notifications: center)
+        let row = store.lease(space("/repo", id: "w1", machine: "box"), onlyWatches: true)
+        let bar = store.lease(space("/repo/docs", id: "w2", machine: "box"))
+        await reads.answer(state("main"))
+        await reads.answer(failed)
+        XCTAssertFalse(bar.isConfirmed)
+        await reads.answer(state("topic"))
+        XCTAssertEqual(bar.value?.status?.branch, "topic")
+        XCTAssertTrue(bar.isConfirmed)
+        withExtendedLifetime(row) {}
+    }
+
+    /// On a slow machine the listing's batch takes longer than the time between polls.
+    func testNothingIsAskedWhileABatchRunsAndItsCostCounts() async {
+        store = SpaceGitStore(read: { [reads] in await reads.read($0, $1) }, pollInterval: 0.2, notifications: center)
+        let remote = space("/repo", machine: "box")
+        let bar = store.lease(remote)
+        await reads.answer(state("main"))
+        store.expectsAnswer(at: remote)
+        await settle(0.6)
+        XCTAssertEqual(reads.folders.count, 1)
+        store.changed(at: remote, .now, reusingRecent: true)
+        await reads.answer(state("main"))
+        await settle(0.6)
+        XCTAssertEqual(reads.reused, [true, true], "The next one is due after three times what the batch took")
+        await reads.answer(state("main"))
+        XCTAssertEqual(reads.reused.last, false)
+        withExtendedLifetime(bar) {}
+    }
+
+    /// Git can hang for good on a volume that stopped answering.
+    func testReadsThatHangOnThisMacDoNotHoldTheOthers() async {
+        let hung = [store.lease(space("/r1")), store.lease(space("/r2"))]
+        await settle()
+        XCTAssertEqual(reads.running, 2)
+        let healthy = store.lease(space("/r3"))
+        await settle()
+        XCTAssertEqual(reads.running, 3)
+        for _ in 0..<3 { await reads.answer(failed) }
+        withExtendedLifetime((hung, healthy)) {}
+    }
+
     func testOneMachineIsAskedAboutTwoWorktreesAtATime() async {
         let leases = (0..<4).map { store.lease(space("/r\($0)", machine: "box")) }
         let here = store.lease(space("/r0"))

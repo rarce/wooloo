@@ -57,7 +57,10 @@ struct SpaceGitPace: Sendable {
     static let together: TimeInterval = 0.02
     static let repositoryWait: TimeInterval = 0.1
     static let pollInterval: TimeInterval = 10
+    /// More than the time limits let a batch run.
+    static let longestBatch: TimeInterval = 60
 
+    var pollInterval = Self.pollInterval
     private var asked: TimeInterval?
     private var repository: TimeInterval?
     private var files = ReviewThrottle()
@@ -82,7 +85,7 @@ struct SpaceGitPace: Sendable {
     }
 
     /// When a machine whose files can't be watched is due without anything noted.
-    var pollDeadline: TimeInterval? { lastEnd.map { $0 + max(Self.pollInterval, 3 * lastCost) } }
+    var pollDeadline: TimeInterval? { lastEnd.map { $0 + max(pollInterval, 3 * lastCost) } }
 
     /// A read starts: it serves what was noted so far, and what comes later needs another one.
     mutating func served() {
@@ -95,6 +98,12 @@ struct SpaceGitPace: Sendable {
         lastEnd = end
         lastCost = cost
     }
+
+    /// The last read was also of another worktree's entry.
+    mutating func didRead(like other: SpaceGitPace) {
+        lastEnd = other.lastEnd
+        lastCost = other.lastCost
+    }
 }
 
 /// The Git state of every worktree on screen, once for the whole app (#606, `docs/space-git-state.md`).
@@ -105,7 +114,8 @@ final class SpaceGitStore {
     static let shared = SpaceGitStore()
     /// Worktrees nobody shows any more whose state is kept, for the way back.
     static let kept = 16
-    /// Reads of one machine at a time, of the slots `BlockingWork` gives it.
+    /// Reads of one SSH machine at a time, of the slots `BlockingWork` gives it. This Mac has only the limit of `BlockingWork`:
+    /// a read that hangs for good, as on a dead network volume, must not hold those of other folders.
     static let readsPerMachine = 2
     /// Without an answer for this long, the state says how old it is.
     nonisolated static let patience: TimeInterval = 5
@@ -113,6 +123,7 @@ final class SpaceGitStore {
     fileprivate let read: Read
     fileprivate let clock: ReviewClock
     fileprivate let patience: TimeInterval
+    fileprivate let pollInterval: TimeInterval
     /// By worktree, once a read told it; until then by the folder asked about.
     private var entries: [SpaceGitKey: SpaceGitEntry] = [:]
     /// The worktree of each folder that isn't the top one or is spelled another way.
@@ -125,10 +136,12 @@ final class SpaceGitStore {
     private nonisolated(unsafe) var observer: NSObjectProtocol?
 
     init(read: @escaping Read = { await SpaceGitStore.readGit(at: $0, reusingRecent: $1) }, clock: ReviewClock = SystemReviewClock(),
-         patience: TimeInterval = SpaceGitStore.patience, notifications: NotificationCenter = .default) {
+         patience: TimeInterval = SpaceGitStore.patience, pollInterval: TimeInterval = SpaceGitPace.pollInterval,
+         notifications: NotificationCenter = .default) {
         self.read = read
         self.clock = clock
         self.patience = patience
+        self.pollInterval = pollInterval
         self.notifications = notifications
         // Posted on any thread after a Git operation of wooloo or an explicit refresh, which can change every worktree of the
         // repository. With an object, it is about the files or the index of one Space.
@@ -155,7 +168,9 @@ final class SpaceGitStore {
 
     /// Something changed at `location`. It is read when a window that can be seen shows it, or else when one does.
     func changed(at location: WorkspaceFileLocation, _ trigger: SpaceGitPace.Trigger, reusingRecent: Bool = false) {
-        entry(of: location)?.ask(trigger, for: location.gitKey, reusingRecent: reusingRecent)
+        guard let entry = entry(of: location) else { return }
+        if reusingRecent { entry.answerArrived() }
+        entry.ask(trigger, for: location.gitKey, reusingRecent: reusingRecent)
     }
 
     /// A batch that brings the state of `location` started. `changed` follows when it ends, and until then the state may get late.
@@ -167,9 +182,10 @@ final class SpaceGitStore {
         entries[worktrees[location.gitKey] ?? location.gitKey]
     }
 
-    fileprivate func slot(for machine: String?) -> BlockingWorkLimit {
-        let limit = slots[machine ?? ""] ?? BlockingWorkLimit(Self.readsPerMachine)
-        slots[machine ?? ""] = limit
+    fileprivate func slot(for machine: String?) -> BlockingWorkLimit? {
+        guard let machine else { return nil }
+        let limit = slots[machine] ?? BlockingWorkLimit(Self.readsPerMachine)
+        slots[machine] = limit
         return limit
     }
 
@@ -213,6 +229,8 @@ final class SpaceGitStore {
         entries[worktree] = target
         // Perhaps the whole machine failed: the folder keeps what it showed.
         if case .failure = reading.repository { target.inherit(from: entry) }
+        // It has to be polled too.
+        target.didRead(like: entry)
         target.take(reading, at: date)
         for lease in entry.leases where lease.location.gitKey == folder {
             released.removeAll { $0 == worktree }
@@ -307,7 +325,7 @@ fileprivate final class SpaceGitEntry {
     /// When the read that gave the status started.
     private var readAt: Date?
 
-    private var pace = SpaceGitPace()
+    private var pace: SpaceGitPace
     /// The folder of the last request, whose worktree the next read then checks.
     private var askedFolder: SpaceGitKey?
     private var needsFresh = false
@@ -320,10 +338,14 @@ fileprivate final class SpaceGitEntry {
     /// Since when an answer is missing: for the running read, and for the one after it.
     private var servingSince: TimeInterval?
     private var askedSince: TimeInterval?
+    /// Since when a batch that will bring the state runs, and what the last one took.
+    private var batchSince: TimeInterval?
+    private var batchCost: TimeInterval = 0
     private var lateTimer: Task<Void, Never>?
 
     init(key: SpaceGitKey, store: SpaceGitStore) {
         self.key = key
+        pace = SpaceGitPace(pollInterval: store.pollInterval)
         self.store = store
     }
 
@@ -372,8 +394,11 @@ fileprivate final class SpaceGitEntry {
 
     func visibilityChanged(of lease: SpaceGitLease) {
         guard !lease.onlyWatches, holders.contains(where: { $0.lease === lease }) else { return }
+        guard lease.isVisible else { return liveChanged() }
+        // What was read before may be hours old, unless another window kept it up to date.
+        if !holders.contains(where: { $0.lease !== lease && $0.lease?.reads == true }) { isConfirmed = false }
         // What happened while nobody could see it, also where nothing watches the files.
-        if lease.isVisible { becameLive(reusingRecent: false) } else { liveChanged() }
+        becameLive(reusingRecent: false)
     }
 
     private func becameLive(reusingRecent: Bool) {
@@ -405,7 +430,16 @@ fileprivate final class SpaceGitEntry {
 
     func expectsAnswer() {
         askedSince = askedSince ?? store?.clock.now
+        batchSince = store?.clock.now
         watchPatience()
+        schedule()
+    }
+
+    /// The batch ended, and the next read takes the state from it.
+    func answerArrived() {
+        guard let store, let since = batchSince else { return }
+        batchSince = nil
+        batchCost = store.clock.now - since
     }
 
     func refresh(startedAfter time: TimeInterval?, for folder: SpaceGitKey) async {
@@ -431,7 +465,9 @@ fileprivate final class SpaceGitEntry {
         timer?.cancel()
         timer = nil
         guard let store, reading == nil, isLive || !waiting.isEmpty else { return }
-        let poll = key.machine != nil && isLive ? pace.pollDeadline : nil
+        var poll = key.machine != nil && isLive ? pace.pollDeadline : nil
+        // A poll during a batch would run a second one; but the batch's end may never be told.
+        if let since = poll, let batchSince { poll = max(since, batchSince + SpaceGitPace.longestBatch) }
         guard let deadline = [pace.deadline, poll].compactMap({ $0 }).min() else { return }
         let wait = max(0, deadline - store.clock.now)
         timer = Task { [weak self] in
@@ -449,6 +485,8 @@ fileprivate final class SpaceGitEntry {
         let started = store.clock.now
         // By itself, over SSH: nobody ran a batch to share.
         let reusingRecent = !needsFresh && pace.deadline != nil
+        let batchCost = reusingRecent ? batchCost : 0
+        self.batchCost = 0
         needsFresh = false
         askedFolder = nil
         pace.served()
@@ -461,24 +499,25 @@ fileprivate final class SpaceGitEntry {
         let date = Date()
         // Nothing cancels it. What is asked for meanwhile is read after it.
         Task { [self] in
-            try? await slot.acquire()
+            try? await slot?.acquire()
             let answer = await read(location, reusingRecent)
-            slot.release()
-            finish(answer, of: location.gitKey, started: started, at: date)
+            slot?.release()
+            finish(answer, of: location.gitKey, started: started, batchCost: batchCost, at: date)
         }
     }
 
     /// For someone who waits after the last lease went.
     private var lastLocation: WorkspaceFileLocation?
 
-    private func finish(_ answer: SpaceGitReading, of folder: SpaceGitKey, started: TimeInterval, at date: Date) {
+    private func finish(_ answer: SpaceGitReading, of folder: SpaceGitKey, started: TimeInterval, batchCost: TimeInterval,
+                        at date: Date) {
         reading = nil
         lastRead = started
         servingSince = nil
         let served = waiting.filter { $0.time <= started }
         waiting.removeAll { $0.time <= started }
         if let store {
-            pace.didRead(until: store.clock.now, cost: store.clock.now - started)
+            pace.didRead(until: store.clock.now, cost: max(batchCost, store.clock.now - started))
             store.settle(answer, of: folder, asked: self, at: date)
         }
         served.forEach { $0.resume.resume() }
@@ -487,6 +526,8 @@ fileprivate final class SpaceGitEntry {
     }
 
     // MARK: The state
+
+    func didRead(like other: SpaceGitEntry) { pace.didRead(like: other.pace) }
 
     /// The state of the entry a folder leaves, for one that has none.
     func inherit(from other: SpaceGitEntry) {
