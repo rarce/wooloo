@@ -1795,6 +1795,22 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         XCTAssertEqual(forgotten.count, 1)
     }
 
+    func testAnUnmergedBranchIsCheckedAndDeletedOverSSH() throws {
+        try sandbox.repository("repo")
+        try sandbox.sh("""
+            git worktree add -q -b topic "../it's linked" && cd "../it's linked" && git commit -q --allow-empty -m one
+            """, in: "repo")
+        let repo = remote("repo")
+        let tree = try XCTUnwrap(WorkspaceFiles.repository(at: repo).worktrees.first { $0.branch == "topic" })
+        XCTAssertEqual(WorkspaceFiles.worktreeRemoval(tree, at: repo).commits, WorkspaceUnmergedCommits(count: 1, unique: 1))
+        try WorkspaceFiles.removeWorktree(at: repo, path: tree.path)
+
+        let deletion = try WorkspaceFiles.unmergedDeletion(of: Data("refs/heads/topic".utf8), at: repo)
+        XCTAssertEqual(deletion.unmerged, WorkspaceUnmergedCommits(count: 1, unique: 1))
+        try WorkspaceFiles.deleteBranch(deletion, at: repo)
+        XCTAssertThrowsError(try sandbox.sh("git show-ref --verify refs/heads/topic", in: "repo"))
+    }
+
     /// Runs `body` on another thread; the returned group is done when it returns.
     private func inBackground(_ body: @escaping () -> Void) -> DispatchGroup {
         let group = DispatchGroup()

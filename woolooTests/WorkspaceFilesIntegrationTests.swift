@@ -874,6 +874,114 @@ final class WorkspaceFilesIntegrationTests: XCTestCase {
         XCTAssertNoThrow(try sandbox.sh("git show-ref --verify refs/heads/topic/merged", in: "repo"))
     }
 
+    func testOffersUnmergedBranchesApartFromMergedOnesAndNeverProtectedOnes() throws {
+        try sandbox.sh("git init -q --bare -b main server.git")
+        let repo = try sandbox.repository("repo")
+        try sandbox.sh("""
+            git remote add origin ../server.git && git push -q origin main && git remote set-head origin main &&
+            git branch merged &&
+            for name in topic linked staging; do
+                git switch -qc $name main && git commit -q --allow-empty -m $name && git push -q origin $name
+            done
+            git switch -q main && git commit -q --allow-empty -m ahead &&
+            git worktree add -q ../linked linked && git switch -qc current
+            """, in: "repo")
+        let listing = try WorkspaceFiles.repository(at: repo)
+        XCTAssertEqual(Set(listing.branchDeletions.values.map(\.ref)), ["refs/heads/merged"])
+        XCTAssertEqual(Set(listing.unmergedBranches.values.map(\.ref)),
+                       ["refs/heads/topic", "refs/remotes/origin/topic", "refs/remotes/origin/linked"])
+        XCTAssertEqual(Set(listing.unmergedBranches.values.map(\.base)), ["refs/remotes/origin/main"])
+        for ref in ["refs/heads/main", "refs/heads/staging", "refs/heads/linked", "refs/heads/current", "refs/remotes/origin/main"] {
+            XCTAssertThrowsError(try WorkspaceFiles.unmergedDeletion(of: Data(ref.utf8), at: repo), ref)
+        }
+    }
+
+    func testDeletesAnUnmergedLocalBranchOnlyAsItWasConfirmed() throws {
+        let repo = try sandbox.repository("repo")
+        try sandbox.sh("""
+            git switch -qc topic && git commit -q --allow-empty -m one && git tag kept &&
+            git commit -q --allow-empty -m two && git switch -q main && git branch copy topic
+            """, in: "repo")
+        let ref = Data("refs/heads/topic".utf8)
+        let shared = try WorkspaceFiles.unmergedDeletion(of: ref, at: repo)
+        XCTAssertEqual(shared.unmerged, WorkspaceUnmergedCommits(count: 2, unique: 0), "copy has them all")
+
+        // The branch that kept the commits goes away while the confirmation is open.
+        try sandbox.sh("git branch -qD copy", in: "repo")
+        XCTAssertThrowsError(try WorkspaceFiles.deleteBranch(shared, at: repo))
+        let confirmed = try WorkspaceFiles.unmergedDeletion(of: ref, at: repo)
+        XCTAssertEqual(confirmed.unmerged, WorkspaceUnmergedCommits(count: 2, unique: 1), "a tag has the first")
+
+        // So does a new commit.
+        let tip = try sandbox.sh("git rev-parse topic", in: "repo").trimmingCharacters(in: .newlines)
+        try sandbox.sh("git switch -q topic && git commit -q --allow-empty -m three && git switch -q main", in: "repo")
+        XCTAssertThrowsError(try WorkspaceFiles.deleteBranch(confirmed, at: repo))
+        XCTAssertNoThrow(try sandbox.sh("git show-ref --verify refs/heads/topic", in: "repo"))
+
+        // A deletion for a merged branch cannot be used for one that is not.
+        try sandbox.sh("git branch -f topic \(tip)", in: "repo")
+        var unwarned = confirmed
+        unwarned.unmerged = nil
+        XCTAssertThrowsError(try WorkspaceFiles.deleteBranch(unwarned, at: repo))
+
+        try sandbox.sh("git worktree add -q ../linked topic", in: "repo")
+        XCTAssertThrowsError(try WorkspaceFiles.deleteBranch(confirmed, at: repo), "checked out")
+        try sandbox.sh("git worktree remove ../linked", in: "repo")
+
+        try WorkspaceFiles.deleteBranch(confirmed, at: repo)
+        XCTAssertThrowsError(try sandbox.sh("git show-ref --verify refs/heads/topic", in: "repo"))
+    }
+
+    func testDeletesAnUnmergedRemoteBranchOnTheServerAndRejectsAStaleTip() throws {
+        try sandbox.sh("git init -q --bare -b main server.git")
+        let repo = try sandbox.repository("repo")
+        try sandbox.sh("""
+            git remote add origin ../server.git && git push -q origin main && git remote set-head origin main &&
+            git switch -qc topic && git commit -q --allow-empty -m one && git push -q origin topic && git switch -q main
+            """, in: "repo")
+        let ref = "refs/remotes/origin/topic"
+        XCTAssertEqual(try WorkspaceFiles.unmergedDeletion(of: Data(ref.utf8), at: repo).unmerged,
+                       WorkspaceUnmergedCommits(count: 1, unique: 0), "the local branch has it")
+        try sandbox.sh("git branch -qD topic", in: "repo")
+        let deletion = try WorkspaceFiles.unmergedDeletion(of: Data(ref.utf8), at: repo)
+        XCTAssertEqual(deletion.unmerged, WorkspaceUnmergedCommits(count: 1, unique: 1))
+
+        // Someone pushed since the last fetch.
+        let tip = try sandbox.sh("git rev-parse topic", in: "server.git").trimmingCharacters(in: .newlines)
+        try sandbox.sh("git update-ref refs/heads/topic main", in: "server.git")
+        XCTAssertThrowsError(try WorkspaceFiles.deleteBranch(deletion, at: repo))
+        XCTAssertNoThrow(try sandbox.sh("git show-ref --verify refs/heads/topic", in: "server.git"))
+
+        // Nor can the server's default branch go, whatever the cached one says.
+        try sandbox.sh("git update-ref refs/heads/topic \(tip) && git symbolic-ref HEAD refs/heads/topic", in: "server.git")
+        XCTAssertThrowsError(try WorkspaceFiles.deleteBranch(deletion, at: repo))
+        try sandbox.sh("git symbolic-ref HEAD refs/heads/main", in: "server.git")
+
+        try WorkspaceFiles.deleteBranch(deletion, at: repo)
+        XCTAssertThrowsError(try sandbox.sh("git show-ref --verify refs/heads/topic", in: "server.git"))
+        XCTAssertThrowsError(try sandbox.sh("git show-ref --verify " + ref, in: "repo"))
+    }
+
+    func testAWorktreesRemovalSaysWhichCommitsAreNotMergedOrInNoBranch() throws {
+        let repo = try sandbox.repository("repo")
+        try sandbox.sh("""
+            git worktree add -q -b topic ../topic && git worktree add -q -b clean '../clean one' &&
+            git worktree add -q --detach ../loose
+            """, in: "repo")
+        try sandbox.sh("git commit -q --allow-empty -m one", in: "topic")
+        try sandbox.sh("git commit -q --allow-empty -m loose && git commit -q --allow-empty -m two", in: "loose")
+        func removal(_ name: String) throws -> WorkspaceWorktreeRemoval {
+            let trees = try WorkspaceFiles.repository(at: repo).worktrees
+            return WorkspaceFiles.worktreeRemoval(try XCTUnwrap(trees.first { $0.path == sandbox.path(name) }), at: repo)
+        }
+        XCTAssertEqual(try removal("topic").commits?.count, 1)
+        XCTAssertEqual(try removal("topic").base, "refs/heads/main")
+        XCTAssertEqual(try removal("clean one").commits?.count, 0)
+        XCTAssertEqual(try removal("loose").commits?.unique, 2)
+        try sandbox.sh("git tag kept", in: "loose")
+        XCTAssertEqual(try removal("loose").commits?.unique, 0)
+    }
+
     func testProtectsStagingBranchesWhenTheCachedRemoteHeadStillPointsToMain() throws {
         try sandbox.sh("git init -q --bare -b main server.git")
         let repo = try sandbox.repository("repo")
