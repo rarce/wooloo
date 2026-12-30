@@ -21,21 +21,8 @@ struct WorkspaceRepositoryView: View {
     var selectedTab = 0
     @Binding var selectedCommit: WorkspaceCommit?
     @State private var addRequest: AddWorktreeRequest?
-    @State private var removal: Removal?
     @State private var selectedCommitFile: String?
     @FocusState private var focus: WorkspaceHistoryFocus?
-
-    private enum Removal {
-        case worktree(WorkspaceWorktree)
-        case branch(WorkspaceBranchDeletion)
-
-        var title: String {
-            switch self {
-            case .worktree: "Remove worktree?"
-            case .branch(let branch): branch.remote == nil ? "Delete local branch?" : "Delete remote branch?"
-            }
-        }
-    }
 
     private var listing: WorkspaceRepositoryListing? { model.listing }
     private var error: String? { model.error }
@@ -68,7 +55,7 @@ struct WorkspaceRepositoryView: View {
         .onChange(of: location?.identity) { _, _ in
             selectedCommit = nil
             historyPath = nil
-            removal = nil
+            model.cancelRemoval()
         }
         .onChange(of: historyPath) { _, path in
             guard path != nil else { return }
@@ -80,13 +67,13 @@ struct WorkspaceRepositoryView: View {
             }
             .allowsQuitWhileShown()
         }
-        .confirmationDialog(removal?.title ?? "", isPresented: Binding(
-            get: { removal != nil }, set: { if !$0 { removal = nil } }
-        ), presenting: removal) { removal in
+        .confirmationDialog(model.removal?.title ?? "", isPresented: Binding(
+            get: { model.removal != nil }, set: { if !$0 { model.cancelRemoval() } }
+        ), presenting: model.removal) { removal in
             switch removal {
-            case .worktree(let tree):
-                Button("Remove \((tree.path as NSString).lastPathComponent)", role: .destructive) {
-                    if let location { model.removeWorktree(tree, at: location) }
+            case .worktree(let removal):
+                Button("Remove \((removal.tree.path as NSString).lastPathComponent)", role: .destructive) {
+                    if let location { model.removeWorktree(removal.tree, at: location) }
                 }
             case .branch(let branch):
                 Button("Delete \(branch.name)", role: .destructive) {
@@ -94,17 +81,9 @@ struct WorkspaceRepositoryView: View {
                 }
             }
         } message: { removal in
-            switch removal {
-            case .worktree:
-                Text("Git will remove this worktree only if it has no uncommitted changes.")
-            case .branch(let branch):
-                if let remote = branch.remote {
-                    Text("This will delete \(branch.name) from the remote repository \(remote).")
-                } else {
-                    Text("This will delete the local branch \(branch.name).")
-                }
-            }
+            Text(removal.message)
         }
+        .dialogSeverity(model.removal?.isWarning == true ? .critical : .automatic)
         .alert(model.operationErrorTitle ?? "Operation Failed", isPresented: Binding(
             get: { model.operationError != nil }, set: { if !$0 { model.clearOperationError() } }
         )) {
@@ -386,7 +365,7 @@ struct WorkspaceRepositoryView: View {
                     }
                     Spacer(minLength: 0)
                     if tree.path != listing.root && !tree.isBare && !tree.isLocked && !tree.isPrunable {
-                        Button { removal = .worktree(tree) } label: {
+                        Button { askToRemove(tree) } label: {
                             Image(systemName: "minus.circle").font(.system(size: typography.body))
                         }
                         .buttonStyle(.plain)
@@ -416,7 +395,7 @@ struct WorkspaceRepositoryView: View {
                     if tree.path != listing.root && !tree.isBare && !tree.isLocked && !tree.isPrunable {
                         Divider()
                         Button("Remove Worktree…", systemImage: "minus.circle", role: .destructive) {
-                            removal = .worktree(tree)
+                            askToRemove(tree)
                         }
                     }
                 }
@@ -434,7 +413,7 @@ struct WorkspaceRepositoryView: View {
             Text(branch.name).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
             if let deletion {
-                Button { removal = .branch(deletion) } label: {
+                Button { model.removal = .branch(deletion) } label: {
                     Image(systemName: "minus.circle")
                 }
                 .buttonStyle(.plain)
@@ -464,14 +443,26 @@ struct WorkspaceRepositoryView: View {
             if !branch.upstream.isEmpty {
                 Button("Copy Upstream Name") { AppActions.copy(branch.upstream) }
             }
-            if let deletion {
+            if deletion != nil || listing.unmergedBranches[branch.refBytes] != nil {
                 Divider()
                 Button("Delete Branch…", systemImage: "minus.circle", role: .destructive) {
-                    removal = .branch(deletion)
+                    if let deletion {
+                        model.removal = .branch(deletion)
+                    } else if let location {
+                        model.askToDeleteUnmerged(branch, at: location)
+                    }
                 }
                 .disabled(model.isDeletingBranch)
+            } else if !branch.isRemote, !branch.isCurrent, listing.worktrees.contains(where: { $0.branch == branch.name }) {
+                Divider()
+                Button("Delete Branch (Checked Out in a Worktree)", systemImage: "minus.circle") {}
+                    .disabled(true)
             }
         }
+    }
+
+    private func askToRemove(_ tree: WorkspaceWorktree) {
+        if let location { model.askToRemove(tree, at: location) }
     }
 
     private func prepareAdd(_ listing: WorkspaceRepositoryListing, from preferred: WorkspaceBranch? = nil) {
@@ -540,6 +531,72 @@ struct WorkspaceRevisionMetadata: View {
     }
 }
 
+/// A worktree or branch to remove, as the confirmation says it.
+enum WorkspaceRemoval: Equatable {
+    case worktree(WorkspaceWorktreeRemoval)
+    case branch(WorkspaceBranchDeletion)
+
+    var title: String {
+        switch self {
+        case .worktree: "Remove worktree?"
+        case .branch(let branch):
+            "Delete \(branch.unmerged == nil ? "" : "unmerged ")\(branch.remote == nil ? "local" : "remote") branch?"
+        }
+    }
+
+    /// Whether commits that are not merged are involved.
+    var isWarning: Bool {
+        switch self {
+        case .worktree(let removal): Self.warning(for: removal) != nil
+        case .branch(let branch): branch.unmerged != nil
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .worktree(let removal):
+            return [Self.warning(for: removal), "Git will remove this worktree only if it has no uncommitted changes."]
+                .compactMap { $0 }.joined(separator: "\n\n")
+        case .branch(let branch):
+            let what = branch.remote.map { "This will delete \(branch.name) from the remote repository \($0)" }
+                ?? "This will delete the local branch \(branch.name)"
+            guard let commits = branch.unmerged else { return what + "." }
+            let loss = switch commits.unique {
+            case 0: "Other branches or tags also have them."
+            case 1: "1 commit is in no other branch or tag and will be lost."
+            default: "\(commits.unique) commits are in no other branch or tag and will be lost."
+            }
+            return """
+                \(branch.name) has \(Self.count(commits.count)) not in \(Self.shortName(branch.base)). \
+                A branch merged by squash or rebase also looks like this.
+
+                \(loss)
+
+                \(what)\(branch.remote == nil ? "." : ", for everyone who uses it.")
+                """
+        }
+    }
+
+    private static func warning(for removal: WorkspaceWorktreeRemoval) -> String? {
+        guard let branch = removal.tree.branch else {
+            guard let commits = removal.commits else {
+                return "wooloo couldn't check whether a branch has this worktree's commits. Any that none has will be lost."
+            }
+            guard commits.unique > 0 else { return nil }
+            return "This worktree is on no branch and has \(count(commits.unique)) in no branch or tag, which will be lost."
+        }
+        guard let base = removal.base, let commits = removal.commits, commits.count > 0 else { return nil }
+        return "Its branch \(branch) has \(count(commits.count)) not in \(shortName(base)). The branch and its commits are kept."
+    }
+
+    private static func count(_ commits: Int) -> String { commits == 1 ? "1 commit" : "\(commits) commits" }
+
+    private static func shortName(_ ref: String) -> String {
+        for prefix in ["refs/heads/", "refs/remotes/"] where ref.hasPrefix(prefix) { return String(ref.dropFirst(prefix.count)) }
+        return ref
+    }
+}
+
 /// The repository panel's listing, a selected commit's files, and worktree and branch operations.
 @MainActor
 final class WorkspaceRepositoryModel: ObservableObject {
@@ -552,6 +609,10 @@ final class WorkspaceRepositoryModel: ObservableObject {
     /// What `operationError` was doing, such as "Couldn't Delete Branch “topic”".
     private(set) var operationErrorTitle: String?
     @Published private(set) var isDeletingBranch = false
+    /// What the confirmation asks about; nil when none is shown.
+    @Published var removal: WorkspaceRemoval?
+    /// The latest check before a confirmation, so an earlier or cancelled one shows nothing.
+    private var removalCheck = 0
     @Published private(set) var commitFiles: [WorkspaceCommitFile]?
     @Published private(set) var commitFilesError: String?
     /// Commits of the file whose history is shown; nil while it loads or when none is.
@@ -637,6 +698,41 @@ final class WorkspaceRepositoryModel: ObservableObject {
     func switchBranch(_ branch: WorkspaceBranch, at location: WorkspaceFileLocation, onSwitched: @escaping () -> Void) {
         run(at: location, title: "Couldn't Switch to “\(branch.name)”", onSuccess: onSwitched) {
             try WorkspaceFiles.switchBranch(branch, at: location)
+        }
+    }
+
+    func cancelRemoval() {
+        removalCheck += 1
+        removal = nil
+    }
+
+    /// Asks before removing a worktree, once it is known what its commits are in.
+    func askToRemove(_ tree: WorkspaceWorktree, at location: WorkspaceFileLocation) {
+        cancelRemoval()
+        let check = removalCheck
+        Task {
+            let removal: WorkspaceWorktreeRemoval? = await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
+                WorkspaceFiles.worktreeRemoval(tree, at: location)
+            }
+            if removalCheck == check, let removal { self.removal = .worktree(removal) }
+        }
+    }
+
+    /// Asks before deleting a branch that is not merged, once it is known which commits that loses.
+    func askToDeleteUnmerged(_ branch: WorkspaceBranch, at location: WorkspaceFileLocation) {
+        cancelRemoval()
+        let check = removalCheck
+        Task {
+            let result = await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
+                Result { try WorkspaceFiles.unmergedDeletion(of: branch.refBytes, at: location) }
+            }
+            guard removalCheck == check else { return }
+            switch result {
+            case .success(let deletion): removal = .branch(deletion)
+            case .failure(let failure):
+                operationErrorTitle = "Couldn't Delete Branch “\(branch.name)”"
+                operationError = failure.localizedDescription
+            }
         }
     }
 

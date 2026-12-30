@@ -385,11 +385,25 @@ extension WorkspaceFiles {
         let integrationBranches: Set<String> = ["main", "master", "staging"]
         let candidateData = (try? outputs[2].get()) ?? Data()
         var deletions: [Data: WorkspaceBranchDeletion] = [:]
+        var bases: [WorkspaceUnmergedBranch] = []
         var remotes: [String] = []
         var protectedLocal = ""
         var base = ""
         var remote: String?
         var remoteURL: String?
+        /// Whether the ref can be deleted at all, merged or not.
+        func isDeletable(_ ref: String, base: String, remote: String?, remoteURL: String?) -> Bool {
+            guard available.contains(Data(ref.utf8)),
+                  !ref.utf8.elementsEqual(base.utf8), !ref.utf8.elementsEqual(protectedLocal.utf8) else { return false }
+            var name = String(ref.dropFirst("refs/heads/".count))
+            if let remote {
+                let owners = remotes.filter { ref.utf8.starts(with: ("refs/remotes/" + $0 + "/").utf8) }
+                guard remoteURL != nil, owners.count == 1,
+                      owners[0].utf8.elementsEqual(remote.utf8) else { return false }
+                name = String(ref.dropFirst("refs/remotes/".count + remote.count + 1))
+            }
+            return !integrationBranches.contains(name)
+        }
         for bytes in candidateData.split(separator: 10) {
             guard let line = String(data: bytes, encoding: .utf8) else {
                 // An undecodable base record must not let later rows inherit an earlier base.
@@ -404,25 +418,30 @@ extension WorkspaceFiles {
                 base = fields[1]
                 remote = fields[2].isEmpty ? nil : fields[2]
                 remoteURL = fields[3].isEmpty ? nil : fields[3]
+                bases.append(WorkspaceUnmergedBranch(ref: "", base: base, remote: remote, remoteURL: remoteURL))
             default:
                 let ref = fields[0]
-                let refBytes = Data(ref.utf8)
-                guard !base.isEmpty, fields.count == 3, fields[2].isEmpty, available.contains(refBytes),
-                      !ref.utf8.elementsEqual(base.utf8), !ref.utf8.elementsEqual(protectedLocal.utf8) else { continue }
-                if let remote {
-                    let owners = remotes.filter { ref.utf8.starts(with: ("refs/remotes/" + $0 + "/").utf8) }
-                    guard remoteURL != nil, owners.count == 1,
-                          owners[0].utf8.elementsEqual(remote.utf8) else { continue }
-                }
-                let deletion = WorkspaceBranchDeletion(ref: ref, tip: fields[1], base: base,
-                                                       remote: remote, remoteURL: remoteURL)
-                let branchName = remote.map { String(deletion.name.dropFirst($0.count + 1)) } ?? deletion.name
-                guard !integrationBranches.contains(branchName) else { continue }
-                deletions[refBytes] = deletion
+                guard !base.isEmpty, fields.count == 3, fields[2].isEmpty,
+                      isDeletable(ref, base: base, remote: remote, remoteURL: remoteURL) else { continue }
+                deletions[Data(ref.utf8)] = WorkspaceBranchDeletion(ref: ref, tip: fields[1], base: base,
+                                                                    remote: remote, remoteURL: remoteURL)
             }
         }
-        return WorkspaceRepositoryListing(branches: branches, worktrees: worktrees,
-                                          root: root ?? "", branchDeletions: deletions)
+        // Local branches are compared with the first local base, the remote's when there is one.
+        let localBase = bases.first { $0.remote == nil }
+        var unmerged: [Data: WorkspaceUnmergedBranch] = [:]
+        for branch in branches where deletions[branch.refBytes] == nil {
+            let base = branch.isRemote
+                ? bases.first { base in base.remote.map { branch.id.utf8.starts(with: "refs/remotes/\($0)/".utf8) } == true }
+                : localBase
+            guard let base, isDeletable(branch.id, base: base.base, remote: base.remote, remoteURL: base.remoteURL)
+            else { continue }
+            unmerged[branch.refBytes] = WorkspaceUnmergedBranch(ref: branch.id, base: base.base, remote: base.remote,
+                                                                remoteURL: base.remoteURL)
+        }
+        return WorkspaceRepositoryListing(branches: branches, worktrees: worktrees, root: root ?? "",
+                                          branchDeletions: deletions, unmergedBranches: unmerged,
+                                          localBase: localBase?.base)
     }
 
     private static func branchOperationRefs(_ data: Data) -> Set<Data> {
@@ -654,13 +673,69 @@ extension WorkspaceFiles {
         _ = try git(location, ["worktree", "remove", "--", path], limit: 20_000)
     }
 
+    /// What the person should know before a worktree is removed. Its branch stays; the commits of a
+    /// detached HEAD that are in no branch or tag do not.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func worktreeRemoval(_ tree: WorkspaceWorktree, at location: WorkspaceFileLocation) -> WorkspaceWorktreeRemoval {
+        let base = (try? repository(at: location))?.localBase
+        let ref = tree.branch.map { "refs/heads/" + $0 }
+        guard base != nil || ref == nil else { return WorkspaceWorktreeRemoval(tree: tree, base: nil, commits: nil) }
+        let tip = ref.map(quote) ?? "HEAD"
+        let commits = try? unmergedCommits("git -C \(quote(tree.path)) rev-parse --verify --quiet \(tip)",
+                                           base: base, ref: ref, at: location).commits
+        return WorkspaceWorktreeRemoval(tree: tree, base: base, commits: commits)
+    }
+
+    /// The deletion of a branch that is not merged, with its tip and the commits it would lose, to
+    /// warn about before `deleteBranch`.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func unmergedDeletion(of refBytes: Data, at location: WorkspaceFileLocation) throws -> WorkspaceBranchDeletion {
+        guard let branch = try loadRepository(at: location).repository.get().unmergedBranches[refBytes] else {
+            throw changedBranch
+        }
+        let ref = quote(branch.ref)
+        // A symbolic ref names another branch, whose tip this would show as its own.
+        let (tip, commits) = try unmergedCommits(
+            "! git symbolic-ref --quiet \(ref) >/dev/null && git rev-parse --verify --quiet \(ref)",
+            base: branch.base, ref: branch.ref, at: location)
+        return WorkspaceBranchDeletion(ref: branch.ref, tip: tip, base: branch.base, remote: branch.remote,
+                                       remoteURL: branch.remoteURL, unmerged: commits)
+    }
+
+    private static let changedBranch = WorkspaceFileError.message(
+        "This branch changed or is no longer eligible for deletion. Refresh and try again.")
+
+    /// Counts the commits of the tip that `readTip` prints, leaving `ref` itself out of the branches that keep them.
+    private static func unmergedCommits(_ readTip: String, base: String?, ref: String?, at location: WorkspaceFileLocation)
+        throws -> (tip: String, commits: WorkspaceUnmergedCommits) {
+        func others(_ option: String, _ namespace: String) -> String {
+            guard let ref, ref.hasPrefix(namespace) else { return option }
+            return "--exclude=\(quote(String(ref.dropFirst(namespace.count)))) \(option)"
+        }
+        // Without a base, which only a detached worktree's removal allows, `count` is 0 and means nothing.
+        let script = """
+            count() { git -c core.precomposeunicode=false --no-replace-objects rev-list --count "$@" --; }
+            tip=$(\(readTip)) || exit 1
+            printf '%s\\n' "$tip"
+            \(base.map { "count \"$tip\" --not " + quote($0) } ?? "echo 0") || exit 1
+            count "$tip" --not \(others("--branches", "refs/heads/")) --tags \(others("--remotes", "refs/remotes/"))
+            """
+        let output = try gitBatch(location, [GitSection([], limit: 20_000, script: script, usesGit: true)])[0].get()
+        let lines = String(decoding: output, as: UTF8.self).split(separator: "\n").map(String.init)
+        guard lines.count == 3, let count = Int(lines[1]), let unique = Int(lines[2]) else { throw changedBranch }
+        try validateCommit(lines[0])
+        return (lines[0], WorkspaceUnmergedCommits(count: count, unique: unique))
+    }
+
+    /// Deletes a merged branch, or one that is not when `deletion.unmerged` is what the person confirmed.
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func deleteBranch(_ deletion: WorkspaceBranchDeletion, at location: WorkspaceFileLocation) throws {
         defer { forgetRecentResults() }
-        let current = try loadRepository(at: location).repository.get()
-        guard current.branchDeletions[deletion.refBytes] == deletion else {
-            throw WorkspaceFileError.message("This branch changed or is no longer eligible for deletion. Refresh and try again.")
-        }
+        // Read again: a commit added, or the only other branch with these commits gone, needs a new warning.
+        let current = deletion.unmerged == nil
+            ? try loadRepository(at: location).repository.get().branchDeletions[deletion.refBytes]
+            : try unmergedDeletion(of: deletion.refBytes, at: location)
+        guard current == deletion else { throw changedBranch }
         if let remote = deletion.remote, let url = deletion.remoteURL {
             try deleteRemoteBranch(deletion, from: remote, url: url, at: location)
             return
@@ -668,7 +743,7 @@ extension WorkspaceFiles {
 
         let baseTip = try git(location, ["-c", "core.precomposeunicode=false", "rev-parse", "--verify", deletion.base], limit: 200)
         let base = String(decoding: baseTip, as: UTF8.self).trimmingCharacters(in: .newlines)
-        try requireMerged(deletion.tip, into: base, at: location)
+        if deletion.unmerged == nil { try requireMerged(deletion.tip, into: base, at: location) }
         // A checkout, rebase or bisect may have started since the listing was built.
         let checks = try gitBatch(location, [
             GitSection(["worktree", "list", "--porcelain", "-z"], limit: 200_000), branchOperationSection,
@@ -714,7 +789,7 @@ extension WorkspaceFiles {
         guard !symbolic.utf8.elementsEqual(("ref: " + ref).utf8) else {
             throw WorkspaceFileError.message("The remote’s default branch cannot be deleted.")
         }
-        try requireMerged(deletion.tip, into: tip, at: location)
+        if deletion.unmerged == nil { try requireMerged(deletion.tip, into: tip, at: location) }
         try requireRemoteDestination(remote, url: url, at: location)
         _ = try git(location, configuration + ["push", "--no-mirror", "--no-follow-tags",
                               "--force-with-lease=\(ref):\(deletion.tip)", "--", destination, ":" + ref],

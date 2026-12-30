@@ -325,7 +325,7 @@ struct WorkspaceBranch: Identifiable, Hashable {
     var refBytes: Data { Data(id.utf8) }
 }
 
-struct WorkspaceWorktree: Identifiable, Equatable {
+struct WorkspaceWorktree: Identifiable, Equatable, Sendable {
     let path: String
     let branch: String?
     let isBare: Bool
@@ -410,7 +410,36 @@ struct WorkspaceRepositoryListing {
     let branches: [WorkspaceBranch]
     let worktrees: [WorkspaceWorktree]
     let root: String
+    /// The merged branches that can be deleted.
     var branchDeletions: [Data: WorkspaceBranchDeletion] = [:]
+    /// The other branches that can be deleted, after a warning about their commits.
+    var unmergedBranches: [Data: WorkspaceUnmergedBranch] = [:]
+    /// The integration branch local branches are compared with; nil when none was found.
+    var localBase: String?
+}
+
+/// A branch that is not merged into `base`. `WorkspaceFiles.unmergedDeletion` reads what deleting it loses.
+struct WorkspaceUnmergedBranch: Equatable, Sendable {
+    let ref: String
+    let base: String
+    let remote: String?
+    let remoteURL: String?
+}
+
+struct WorkspaceUnmergedCommits: Equatable, Sendable {
+    /// Commits that are not in the integration branch.
+    let count: Int
+    /// Commits that no other branch or tag has.
+    let unique: Int
+}
+
+/// A worktree to remove, with what the person should know first.
+struct WorkspaceWorktreeRemoval: Equatable, Sendable {
+    let tree: WorkspaceWorktree
+    /// Nil without an integration branch.
+    let base: String?
+    /// Nil when it could not be read.
+    let commits: WorkspaceUnmergedCommits?
 }
 
 struct WorkspaceBranchDeletion: Equatable, Sendable {
@@ -419,6 +448,8 @@ struct WorkspaceBranchDeletion: Equatable, Sendable {
     let base: String
     let remote: String?
     let remoteURL: String?
+    /// Nil for a merged branch. Otherwise what the person was warned about, which must still hold.
+    var unmerged: WorkspaceUnmergedCommits? = nil
 
     var refBytes: Data { Data(ref.utf8) }
 
@@ -426,6 +457,7 @@ struct WorkspaceBranchDeletion: Equatable, Sendable {
         lhs.refBytes == rhs.refBytes && lhs.tip == rhs.tip && lhs.base.utf8.elementsEqual(rhs.base.utf8)
             && lhs.remote.map { Data($0.utf8) } == rhs.remote.map { Data($0.utf8) }
             && lhs.remoteURL.map { Data($0.utf8) } == rhs.remoteURL.map { Data($0.utf8) }
+            && lhs.unmerged == rhs.unmerged
     }
 
     var name: String {

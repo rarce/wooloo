@@ -162,6 +162,76 @@ final class WorkspaceRepositoryModelTests: XCTestCase {
         XCTAssertEqual(model.operationErrorTitle, "Couldn't Add Worktree “repo-again”")
     }
 
+    func testAnUnmergedBranchIsDeletedAfterAWarning() async throws {
+        try sandbox.sh("git switch -q other && git commit -q --allow-empty -m Work && git switch -q main", in: "repo")
+        await model.load(repo)
+        let other = try XCTUnwrap(model.listing?.branches.first { $0.name == "other" })
+        model.askToDeleteUnmerged(other, at: repo)
+        await waitUntil("the warning is shown") { model.removal != nil || model.operationError != nil }
+        let removal = try XCTUnwrap(model.removal)
+        XCTAssertTrue(removal.isWarning)
+        XCTAssertNoThrow(try sandbox.sh("git show-ref --verify refs/heads/other", in: "repo"), "Asking deletes nothing")
+        guard case .branch(let deletion) = removal else { return XCTFail("Not a branch") }
+
+        let version = model.reloadVersion
+        model.deleteBranch(deletion, at: repo) {}
+        await settle(from: version)
+        XCTAssertNil(model.operationError)
+        XCTAssertEqual(model.listing?.branches.map(\.name), ["main"])
+    }
+
+    /// Another Space chosen while the commits are counted must not get the question.
+    func testACancelledCheckAsksNothing() async throws {
+        try sandbox.sh("git worktree add -q ../linked other", in: "repo")
+        await model.load(repo)
+        let tree = try XCTUnwrap(model.listing?.worktrees.first { $0.branch == "other" })
+        model.askToRemove(tree, at: repo)
+        model.cancelRemoval()
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertNil(model.removal)
+
+        model.askToRemove(tree, at: repo)
+        await waitUntil("the question is shown") { model.removal != nil }
+        XCTAssertEqual(model.removal?.isWarning, false)
+    }
+
+    func testWarningsSayWhatIsLost() {
+        func branch(_ count: Int, _ unique: Int, remote: String? = nil) -> WorkspaceRemoval {
+            .branch(WorkspaceBranchDeletion(ref: remote.map { "refs/remotes/\($0)/topic" } ?? "refs/heads/topic", tip: "abcd",
+                                            base: "refs/remotes/origin/main", remote: remote, remoteURL: nil,
+                                            unmerged: WorkspaceUnmergedCommits(count: count, unique: unique)))
+        }
+        XCTAssertEqual(branch(3, 1).title, "Delete unmerged local branch?")
+        XCTAssertEqual(branch(3, 1).message, """
+            topic has 3 commits not in origin/main. A branch merged by squash or rebase also looks like this.
+
+            1 commit is in no other branch or tag and will be lost.
+
+            This will delete the local branch topic.
+            """)
+        XCTAssertEqual(branch(1, 0, remote: "origin").message, """
+            origin/topic has 1 commit not in origin/main. A branch merged by squash or rebase also looks like this.
+
+            Other branches or tags also have them.
+
+            This will delete origin/topic from the remote repository origin, for everyone who uses it.
+            """)
+
+        func worktree(_ branch: String?, _ commits: WorkspaceUnmergedCommits?) -> WorkspaceRemoval {
+            .worktree(WorkspaceWorktreeRemoval(
+                tree: WorkspaceWorktree(path: "/r", branch: branch, isBare: false, isLocked: false, isPrunable: false),
+                base: "refs/heads/main", commits: commits))
+        }
+        let plain = "Git will remove this worktree only if it has no uncommitted changes."
+        XCTAssertEqual(worktree("topic", WorkspaceUnmergedCommits(count: 0, unique: 0)).message, plain)
+        XCTAssertEqual(worktree("topic", WorkspaceUnmergedCommits(count: 2, unique: 2)).message,
+                       "Its branch topic has 2 commits not in main. The branch and its commits are kept.\n\n" + plain)
+        XCTAssertEqual(worktree(nil, WorkspaceUnmergedCommits(count: 2, unique: 2)).message,
+                       "This worktree is on no branch and has 2 commits in no branch or tag, which will be lost.\n\n" + plain)
+        XCTAssertTrue(worktree(nil, nil).isWarning, "A check that failed is not taken as nothing to lose")
+        XCTAssertFalse(worktree("topic", nil).isWarning, "The branch keeps them")
+    }
+
     func testSwitchingBranchNotifiesTheExplorer() async throws {
         let other = try XCTUnwrap(model.listing?.branches.first { $0.name == "other" })
         var switched = false
