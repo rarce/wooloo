@@ -36,7 +36,8 @@ enum MarkdownPreviewStyle: String, CaseIterable, Identifiable {
 /// Renders a Markdown document from the Space with MarkdownView, drawing ```mermaid blocks
 /// natively with BeautifulMermaid. Images and links resolve against the Space, locally or over SSH.
 ///
-/// MarkdownView parses the document when its body runs, then builds visible blocks lazily.
+/// MarkdownView parses the document when its body runs, then builds its blocks, all at once or,
+/// in a large document, as they become visible (see `MarkdownPreviewLayout`).
 /// Shown with `.equatable()`, the preview runs again
 /// only when what it renders changes, not whenever a parent does; callers then pass callbacks
 /// that stay valid while the preview keeps an earlier copy of them (see `MarkdownPreviewActions`).
@@ -191,7 +192,7 @@ struct MarkdownPreviewView: View, Equatable {
 
     private func markdown(theme: WoolooTheme) -> some View {
         MarkdownView(MarkdownSpaceLinks.rewritingImages(in: text, documentPath: path))
-            .markdownLazyBlocks()
+            .markdownScrollTargetBlocks(lazy: !MarkdownPreviewLayout.buildsWholeDocument(text))
             .markdownCodeBlockStyle(WoolooCodeBlockStyle(theme: theme, onExpand: { expandedDiagram = $0 }))
             .markdownElementRenderer(.image(SpaceImageRenderer(location: location),
                                             urlScheme: MarkdownSpaceLinks.scheme))
@@ -223,6 +224,24 @@ struct MarkdownPreviewView: View, Equatable {
                                                       documentPath: path) else { return .discarded }
         onOpenFile(target)
         return .handled
+    }
+}
+
+/// How a preview lays out its top-level blocks.
+///
+/// A lazy stack guesses the height of the blocks it has not built, and with tables the guess is far off
+/// and changes as the document scrolls. The scroll position follows the top block over those heights;
+/// the window has frozen in layout passes that never ended as a table reached the top. Building every
+/// block leaves nothing to guess, so only documents too large to open quickly that way stay lazy.
+enum MarkdownPreviewLayout {
+    static let maxBytes = 32_000
+    /// Table cells, by far the slowest part to build.
+    static let maxCells = 240
+
+    static func buildsWholeDocument(_ text: String) -> Bool {
+        guard text.utf8.count <= maxBytes else { return false }
+        // Each cell ends in a pipe. Pipes elsewhere only make a document lazy sooner.
+        return text.utf8.lazy.filter { $0 == UInt8(ascii: "|") }.count <= maxCells
     }
 }
 
@@ -578,15 +597,23 @@ private struct MarkdownPreviewScrollPosition: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content
-            .scrollPosition(id: $block, anchor: .top)
-            .onAppear { recordBlock(block) }
-            .onDisappear { HangWatchdog.shared.setContext(nil, for: "block-\(diagnosticID)") }
-            .onChange(of: block) { _, block in
-                memory?.setMarkdownBlock(block, in: text)
-                recordBlock(block)
-            }
-            .onChange(of: text) { _, text in memory?.setMarkdownBlock(block, in: text) }
+        ScrollViewReader { proxy in
+            content
+                .scrollPosition(id: $block, anchor: .top)
+                .onAppear {
+                    recordBlock(block)
+                    // Only a lazy stack starts at the position's initial block; a plain one stays at the top.
+                    if let block, MarkdownPreviewLayout.buildsWholeDocument(text) {
+                        proxy.scrollTo(block, anchor: .top)
+                    }
+                }
+        }
+        .onDisappear { HangWatchdog.shared.setContext(nil, for: "block-\(diagnosticID)") }
+        .onChange(of: block) { _, block in
+            memory?.setMarkdownBlock(block, in: text)
+            recordBlock(block)
+        }
+        .onChange(of: text) { _, text in memory?.setMarkdownBlock(block, in: text) }
     }
 
     private func recordBlock(_ block: MarkdownBlockAnchor?) {

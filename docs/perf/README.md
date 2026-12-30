@@ -575,7 +575,7 @@ WOOLOO_BENCH_MARKDOWN_FILE=/absolute/path/document.md scripts/markdown-bench.sh 
 
 `--check` fails for a missing or changed workload, incompatible viewport/typography, or a median increase over both 25% and 10 ms. Run without competing CPU-heavy work when checking a baseline. `WOOLOO_BENCH_REPEAT` changes the repetitions; `WOOLOO_DERIVED_DATA` changes the build directory. An optional local document stays outside the repository; its contents and path are not written to the results. The checked-in baselines cover only the synthetic fixtures.
 
-The preview now constructs top-level blocks on demand instead of building every table before displaying the start of a document. Individual tables still lay out all of their rows, so the tall-table workload also measures the cost of a large visible table. Table text remains native SwiftUI text. GitHub-style borders are painted together from cell bounds, rather than creating a geometry reader, two style reductions and decoration views for every cell. Default tables with no cell decorations skip that geometry entirely. Custom table styles retain their existing decoration path.
+A preview of more than 32,000 bytes or 240 table cells constructs its top-level blocks on demand instead of building every table before displaying the start of the document; a smaller one builds them all (see "Lazy only when large" below). Individual tables still lay out all of their rows, so the tall-table workload also measures the cost of a large visible table. Table text remains native SwiftUI text. GitHub-style borders are painted together from cell bounds, rather than creating a geometry reader, two style reductions and decoration views for every cell. Default tables with no cell decorations skip that geometry entirely. Custom table styles retain their existing decoration path.
 
 Measured on 2026-10-15, Mac16,5, macOS 26.6.2, three repetitions, Document style (median):
 
@@ -586,6 +586,23 @@ Measured on 2026-10-15, Mac16,5, macOS 26.6.2, three repetitions, Document style
 | 12-column table | 2219 → 426 ms | 1324 → 47 ms | 1381 → 95 ms |
 
 `markdown-before.jsonl` holds the pre-change measurements and `markdown-baseline.jsonl` the optimized reference, with SHA-256 fingerprints of the renderer sources. The style comparison also avoids expired unsafe buffer pointers, so changing a heading or table color correctly invalidates the environment. The original single-document Markdown snapshots remain unchanged; the new multi-table snapshots verify consistent alternating row colors and independent table geometry.
+
+### Lazy only when large
+
+The window froze several times while scrolling a preview, with the main thread in SwiftUI transactions that never ended (hang reports of 2026-12-27 and 2026-12-29: documents of 3.7 and 6.3 KB in Document style, as the first table reached the top). The freeze itself has not been reproduced on demand. What was measured is its likely cause: `LazyVStack` guesses the height of the blocks it has not built, and with tables the guess is far off and keeps changing. Scrolling the 6.3 KB document at 931×956, 40 openings gave 69 different document heights, from 3,789 to 7,990 pt; removing `scrollPosition` did not help (101 heights); a plain `VStack` always gave the real one, 2,745 pt, and the slowest wheel step went from 126 to 14 ms (Debug).
+
+`MarkdownPreviewLayout` therefore uses the plain stack up to 32,000 bytes and 240 table cells (counted as pipes). The limits come from what building everything costs, Release, 2026-12-30, Mac16,5, macOS 26.6.2, Theme style at 900×900; "update" is a change of the text, as each key typed in Split:
+
+| document | open, lazy → whole | update, lazy → whole |
+| --- | --- | --- |
+| 6 KB, 102 cells | 46 → 72 ms | 37 → 38 ms |
+| 22 KB, no tables | 59 → 122 ms | 15 → 43 ms |
+| 24 KB, 105 cells | 57 → 400 ms | 45 → 87 ms |
+| 32 KB, 123 cells | 44 → 137 ms | 37 → 84 ms |
+| 49 KB, 392 cells | 85 → 351 ms | 88 → 252 ms |
+| 63 KB, 164 cells | 87 → 424 ms | 83 → 259 ms |
+
+Larger documents keep the lazy stack, and with it the changing estimates.
 
 
 ## Jupyter notebook preview
