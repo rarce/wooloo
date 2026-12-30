@@ -14,6 +14,8 @@ struct MarkdownRendererConfiguration: Hashable, AllowingModifyThroughKeyPath, Se
     var blockSpacing: CGFloat = 8
     /// Build top-level blocks only as the containing ScrollView needs them (wooloo patch).
     var lazyBlocks = false
+    /// Lay the top-level blocks out as scroll targets, lazily or not (wooloo patch).
+    var scrollTargetBlocks = false
     
     var tintColors: [MarkdownTintableComponent : Color] = [:]
     var underlineLinks: Bool = false

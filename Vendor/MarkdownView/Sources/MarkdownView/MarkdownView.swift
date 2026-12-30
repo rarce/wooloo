@@ -38,7 +38,7 @@ public struct MarkdownView: View {
         )
         
         Group {
-            if configuration.lazyBlocks {
+            if configuration.lazyBlocks || configuration.scrollTargetBlocks {
                 MarkdownDocumentBlocks(document: parseResult.document, configuration: configuration,
                                        mathContext: parseResult.mathContext, elementRenderers: elementRenderers)
             } else {
@@ -71,15 +71,26 @@ private struct MarkdownDocumentBlocks: View {
     }
 
     // wooloo patch: the stack is a scroll target layout, so a host's `scrollPosition(id:)` follows
-    // and restores the top block by its `MarkdownBlockAnchor`.
-    private var stack: AnyView {
-        let blocks = LazyVStack(alignment: .leading, spacing: configuration.blockSpacing) {
-            ForEach(document.children.map { Block(markup: $0) }) { block in
-                content(for: block)
-            }
+    // and restores the top block by its `MarkdownBlockAnchor`. A lazy stack estimates the height of
+    // the blocks it has not built; a plain one knows them all, so its height never changes by scrolling.
+    @ViewBuilder
+    private var stack: some View {
+        if configuration.lazyBlocks {
+            scrollTargets(LazyVStack(alignment: .leading, spacing: configuration.blockSpacing) { blocks })
+        } else {
+            scrollTargets(VStack(alignment: .leading, spacing: configuration.blockSpacing) { blocks })
         }
-        if #available(macOS 14.0, iOS 17.0, *) { return AnyView(blocks.scrollTargetLayout()) }
-        return AnyView(blocks)
+    }
+
+    private var blocks: some View {
+        ForEach(document.children.map { Block(markup: $0) }) { block in
+            content(for: block)
+        }
+    }
+
+    private func scrollTargets(_ stack: some View) -> AnyView {
+        if #available(macOS 14.0, iOS 17.0, *) { return AnyView(stack.scrollTargetLayout()) }
+        return AnyView(stack)
     }
 
     private func content(for block: Block) -> some View {
@@ -100,6 +111,15 @@ extension View {
     /// Blocks retain their source and find anchors; individual tables still lay out every row.
     nonisolated public func markdownLazyBlocks(_ enabled: Bool = true) -> some View {
         transformEnvironment(\.markdownRendererConfiguration) { $0.lazyBlocks = enabled }
+    }
+
+    /// Lays top-level blocks out as scroll targets for a host's `scrollPosition(id:)`. Without `lazy`
+    /// every block is built up front, so the containing ScrollView knows the document's real height.
+    nonisolated public func markdownScrollTargetBlocks(lazy: Bool) -> some View {
+        transformEnvironment(\.markdownRendererConfiguration) {
+            $0.scrollTargetBlocks = true
+            $0.lazyBlocks = lazy
+        }
     }
 }
 

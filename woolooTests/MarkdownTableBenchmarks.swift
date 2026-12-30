@@ -24,6 +24,11 @@ enum MarkdownTableFixtures {
         return ([header, alignment] + body).joined(separator: "\n")
     }
 
+    static func paragraphs(_ count: Int) -> String {
+        (0..<count).map { "Paragraph \($0). " + String(repeating: "Keep the source and evidence together. ", count: 8) }
+            .joined(separator: "\n\n")
+    }
+
     static let snapshot = "# Table layout\n\n" + table(rows: 3, columns: 4)
         + "\n\nParagraph after the table.\n\n" + table(rows: 1, columns: 3, number: 1)
 
@@ -155,6 +160,7 @@ final class MarkdownPreviewRenderingTests: XCTestCase {
         defaults.set(MarkdownPreviewStyle.document.rawValue, forKey: MarkdownPreviewStyle.storageKey)
         var text = "# Review\n\n" + MarkdownTableFixtures.table(rows: 5, columns: 4)
             + "\n\n## Findings\n\n" + MarkdownTableFixtures.table(rows: 58, columns: 3)
+        XCTAssertFalse(MarkdownPreviewLayout.buildsWholeDocument(text), "This test is about the lazy layout")
         // Local reproduction only; CI always uses the synthetic document above.
         if let path = ProcessInfo.processInfo.environment["WOOLOO_MARKDOWN_REPRO_FILE"] {
             guard path.hasPrefix("/") else {
@@ -240,6 +246,106 @@ final class MarkdownPreviewRenderingTests: XCTestCase {
         XCTAssertNotNil(memory.shownMarkdownBlock, "Scrolling must still remember the visible block")
     }
 
+    /// A preview froze as a table reached the top: a lazy stack kept guessing new heights for the blocks
+    /// it had not built. The document's height must be the real one from the start, whatever is scrolled.
+    func testScrollingPastATableNeverChangesTheDocumentsHeight() throws {
+        let text = "# Results\n\nBranch, base and the proposal they come from.\n\n## Summary\n\n"
+            + MarkdownTableFixtures.table(rows: 16, columns: 5) + "\n\n> A note that wraps.\n\n## Changes\n\n"
+            + MarkdownTableFixtures.paragraphs(6)
+        XCTAssertTrue(MarkdownPreviewLayout.buildsWholeDocument(text))
+        for style in [MarkdownPreviewStyle.theme, .document] {
+            let memory = PreviewScrollMemory()
+            let (window, scroll) = try openPreview(of: text, style: style, memory: memory)
+            defer { window.close() }
+            let height = try XCTUnwrap(scroll.documentView).bounds.height
+            XCTAssertGreaterThan(height, 1000, "The table must be laid out for this check to mean anything")
+            var blocks: Set<Int> = [], heights: Set<CGFloat> = []
+            for _ in 0..<60 {
+                let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                                  wheel1: -9, wheel2: 0, wheel3: 0))
+                event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+                scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
+                RunLoop.main.run(until: Date().addingTimeInterval(0.004))
+                heights.insert(try XCTUnwrap(scroll.documentView).bounds.height)
+                if let block = memory.shownMarkdownBlock { blocks.insert(block.index) }
+            }
+            XCTAssertTrue(blocks.contains(3), "\(style): the table must have reached the top, not only \(blocks.sorted())")
+            XCTAssertEqual(heights, [height], "\(style): scrolling must not change the height")
+        }
+    }
+
+    /// A tab shown again starts at the block it was left at, whichever way its blocks are laid out.
+    func testAPreviewOpensAtTheBlockItWasLeftAt() throws {
+        for count in [60, 240] {
+            // The diagram is drawn after the preview opens, and pushes down what is below it.
+            let text = "```mermaid\ngraph TD\nA-->B\nB-->C\nC-->D\n```\n\n" + MarkdownTableFixtures.paragraphs(count)
+            XCTAssertEqual(MarkdownPreviewLayout.buildsWholeDocument(text), count == 60)
+            let memory = PreviewScrollMemory()
+            memory.setMarkdownBlock(MarkdownBlockAnchor(index: 30), in: text)
+            let (window, scroll) = try openPreview(of: text, style: .document, memory: memory)
+            defer { window.close() }
+            XCTAssertGreaterThan(scroll.documentVisibleRect.minY, 500, "\(count) paragraphs")
+            XCTAssertEqual(memory.shownMarkdownBlock?.index, 30, "\(count) paragraphs")
+        }
+    }
+
+    /// An edit that takes the document past the limit, or back, swaps the layout under the reader.
+    func testAnEditThatChangesTheLayoutKeepsThePlace() throws {
+        let small = MarkdownTableFixtures.paragraphs(90), large = MarkdownTableFixtures.paragraphs(110)
+        XCTAssertTrue(MarkdownPreviewLayout.buildsWholeDocument(small))
+        XCTAssertFalse(MarkdownPreviewLayout.buildsWholeDocument(large))
+        for (before, after) in [(small, large), (large, small)] {
+            let memory = PreviewScrollMemory()
+            memory.setMarkdownBlock(MarkdownBlockAnchor(index: 30), in: before)
+            let (window, scroll) = try openPreview(of: before, edited: after, style: .document, memory: memory)
+            defer { window.close() }
+            let block = try XCTUnwrap(memory.shownMarkdownBlock).index
+            XCTAssertEqual(Double(block), 30, accuracy: 1, "to \(after == large ? "lazy" : "plain")")
+            XCTAssertGreaterThan(scroll.documentVisibleRect.minY, 500, "to \(after == large ? "lazy" : "plain")")
+        }
+    }
+
+    func testOnlyLargeDocumentsBuildTheirBlocksLazily() {
+        let byte = "a", cell = "|"
+        XCTAssertTrue(MarkdownPreviewLayout.buildsWholeDocument(""))
+        XCTAssertTrue(MarkdownPreviewLayout.buildsWholeDocument(String(repeating: byte, count: MarkdownPreviewLayout.maxBytes)))
+        XCTAssertFalse(MarkdownPreviewLayout.buildsWholeDocument(String(repeating: byte, count: MarkdownPreviewLayout.maxBytes + 1)))
+        XCTAssertTrue(MarkdownPreviewLayout.buildsWholeDocument(String(repeating: cell, count: MarkdownPreviewLayout.maxCells)))
+        XCTAssertFalse(MarkdownPreviewLayout.buildsWholeDocument(String(repeating: cell, count: MarkdownPreviewLayout.maxCells + 1)))
+    }
+
+    /// Opens a preview of `text`, then changes it to `edited` as typing beside it does.
+    private func openPreview(of text: String, edited: String? = nil, style: MarkdownPreviewStyle,
+                             memory: PreviewScrollMemory) throws -> (NSWindow, NSScrollView) {
+        let suite = "markdown-layout-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(style.rawValue, forKey: MarkdownPreviewStyle.storageKey)
+        let location = WorkspaceFileLocation(machine: nil, session: "wooloo-perf", workspaceID: "layout",
+                                             workspaceLabel: "Layout", root: "/private/tmp")
+        func preview(_ text: String) -> some View {
+            MarkdownPreviewView(text: text, path: "layout.md", location: location, onOpenFile: { _ in }, scroll: memory)
+                .defaultAppStorage(defaults)
+                .environment(\.woolooTheme, WoolooTheme.named(WoolooTheme.fallbackID)!)
+                .environment(\.woolooTypography, WoolooTypography())
+                .frame(width: 931, height: 600)
+        }
+        let host = NSHostingView(rootView: preview(text))
+        host.frame = NSRect(x: 0, y: 0, width: 931, height: 600)
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        if let edited {
+            host.rootView = preview(edited)
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        }
+        return (window, try XCTUnwrap(markdownScrollView(in: host)))
+    }
+
     func testDifferentShapeStylesAreNotEqual() {
         let red = AnyShapeStyle(SwiftUI.Color.red)
         let blue = AnyShapeStyle(SwiftUI.Color.blue)
@@ -249,8 +355,13 @@ final class MarkdownPreviewRenderingTests: XCTestCase {
     }
 
     func testFindScrollsToATableOutsideTheInitialViewport() throws {
-        let text = (0..<80).map { "Paragraph \($0). " + String(repeating: "Keep the source and evidence together. ", count: 8) }
-            .joined(separator: "\n\n") + "\n\n| Target | Value |\n| --- | --- |\n| NeedleAtTheEnd | 42 |"
+        // The second is long enough that its blocks are built lazily.
+        for count in [80, 240] { try checkFindReachesATable(after: count) }
+    }
+
+    private func checkFindReachesATable(after count: Int) throws {
+        let text = MarkdownTableFixtures.paragraphs(count) + "\n\n| Target | Value |\n| --- | --- |\n| NeedleAtTheEnd | 42 |"
+        XCTAssertEqual(MarkdownPreviewLayout.buildsWholeDocument(text), count == 80)
         let find = DocumentFindModel()
         find.open(replace: false, query: "NeedleAtTheEnd")
         find.update(text: text, target: .preview, anchor: nil)
