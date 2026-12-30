@@ -5,6 +5,8 @@ struct WorkspaceRepositoryView: View {
     @Environment(\.woolooTheme) private var theme
     let location: WorkspaceFileLocation?
     let refreshVersion: Int
+    /// Whether its window can be seen; a hidden one reads nothing.
+    var isVisible = true
     let onChange: () -> Void
     let onNewSpace: ((String, String) -> Void)?
     /// A herdr-core layout wooloo can't read takes no new Space.
@@ -24,9 +26,10 @@ struct WorkspaceRepositoryView: View {
     @State private var selectedCommitFile: String?
     @FocusState private var focus: WorkspaceHistoryFocus?
 
-    private var listing: WorkspaceRepositoryListing? { model.listing }
+    /// Only of the Space on screen, also for the moment before the model selects it.
+    private var listing: WorkspaceRepositoryListing? { model.isShowing(location) ? model.listing : nil }
     private var error: String? { model.error }
-    private var isLoading: Bool { model.isLoading }
+    private var isLoading: Bool { model.isLoading || (location != nil && !model.isShowing(location)) }
     private var commitFiles: [WorkspaceCommitFile]? { model.commitFiles }
     private var commitFilesError: String? { model.commitFilesError }
 
@@ -47,7 +50,10 @@ struct WorkspaceRepositoryView: View {
             if !showsGraph || selectedCommit != nil { page }
         }
         .background(theme.sidebarBackground)
-        .task(id: identity) { await model.load(location) }
+        .onChange(of: location?.identity, initial: true) { _, _ in model.select(location, isVisible: isVisible) }
+        .onChange(of: isVisible) { _, isVisible in model.setVisible(isVisible) }
+        .onAppear { model.select(location, isVisible: isVisible) }
+        .onDisappear { model.leave() }
         .task(id: "\(location?.identity ?? "")|\(selectedCommit?.id ?? "")") {
             await model.loadCommitFiles(selectedCommit?.id, at: location)
         }
@@ -111,11 +117,16 @@ struct WorkspaceRepositoryView: View {
             }
         } else if isLoading {
             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let listing {
+            scrolling {
+                if let age = model.age {
+                    hint(age).foregroundStyle(theme.warningText).help(error ?? age)
+                }
+                branches(listing)
+            }
         } else if let error {
             hint(error).foregroundStyle(theme.warningText)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        } else if let listing {
-            scrolling { branches(listing) }
         } else {
             hint("Select a Space to browse its repository")
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -600,10 +611,19 @@ enum WorkspaceRemoval: Equatable {
 /// The repository panel's listing, a selected commit's files, and worktree and branch operations.
 @MainActor
 final class WorkspaceRepositoryModel: ObservableObject {
-    @Published private(set) var listing: WorkspaceRepositoryListing?
-    @Published private(set) var error: String?
-    @Published private(set) var isLoading = false
-    /// Bumped after an operation changes the repository, so the panel loads it again.
+    /// Shared with the Git bar and every window on the same worktree (`SpaceGitStore`).
+    var listing: WorkspaceRepositoryListing? { lease?.value?.repository }
+    /// Why the last read failed; what the one before brought stays.
+    var error: String? { lease?.repositoryError }
+    var isLoading: Bool { lease != nil && listing == nil && error == nil }
+    /// How old what is shown is, when it could not be refreshed.
+    var age: String? {
+        guard let lease, listing != nil else { return nil }
+        return SpaceGitAge.text(lease.freshness) ?? (error == nil ? nil : "Couldn't refresh")
+    }
+    private let store: SpaceGitStore
+    private var lease: SpaceGitLease?
+    /// Bumped after an operation changes the repository, so the history is read again.
     @Published private(set) var reloadVersion = 0
     @Published private(set) var operationError: String?
     /// What `operationError` was doing, such as "Couldn't Delete Branch “topic”".
@@ -620,9 +640,10 @@ final class WorkspaceRepositoryModel: ObservableObject {
     @Published private(set) var fileHistoryError: String?
     private var fileHistoryKey: String?
     private var location: WorkspaceFileLocation?
-    private var loadGeneration = 0
     /// The commit whose files are wanted, with its location.
     private var commitKey: String?
+
+    init(store: SpaceGitStore? = nil) { self.store = store ?? .shared }
 
     func reload() { reloadVersion += 1 }
 
@@ -631,24 +652,31 @@ final class WorkspaceRepositoryModel: ObservableObject {
         operationErrorTitle = nil
     }
 
-    /// Loads the repository of `location`; reloading the one already shown keeps it on screen.
-    func load(_ location: WorkspaceFileLocation?) async {
-        loadGeneration += 1
-        let generation = loadGeneration
-        let isReload = listing != nil && self.location?.identity == location?.identity
+    /// Whether what is published is of `location`, and not of the Space shown before.
+    func isShowing(_ location: WorkspaceFileLocation?) -> Bool { self.location?.identity == location?.identity && (lease != nil) == (location != nil) }
+
+    /// Shows the repository of `location`, which is read when nothing else shows it.
+    func select(_ location: WorkspaceFileLocation?, isVisible: Bool = true) {
+        if self.location?.identity != location?.identity { leave() }
         self.location = location
-        guard let location else { listing = nil; error = nil; return }
-        isLoading = !isReload
-        error = nil
-        let start = TerminalPipelineMetrics.now()
-        let result = await WorkspaceFiles.blocking(at: location) { Result { try WorkspaceFiles.repository(at: location) } }
-        guard !Task.isCancelled, loadGeneration == generation, self.location?.identity == location.identity else { return }
-        switch result {
-        case .success(let value): listing = value
-        case .failure(let failure): error = failure.localizedDescription
-        }
-        isLoading = false
-        TerminalPipelineMetrics.spanShown("repository", start: start, detail: location.isLocal ? "local" : "ssh")
+        guard lease == nil, let location else { return }
+        objectWillChange.send()
+        lease = store.lease(location, isVisible: isVisible) { [weak self] in self?.objectWillChange.send() }
+    }
+
+    func setVisible(_ isVisible: Bool) { lease?.isVisible = isVisible }
+
+    func leave() {
+        guard lease != nil else { return }
+        objectWillChange.send()
+        lease?.release()
+        lease = nil
+    }
+
+    /// Selects `location` and returns once it was read again.
+    func load(_ location: WorkspaceFileLocation?) async {
+        select(location)
+        await lease?.refresh()
     }
 
     /// Loads the files of the selected commit; nil clears them.

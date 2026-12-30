@@ -262,7 +262,10 @@ struct HerdrAgentSnapshot: Decodable, Equatable, Sendable {
     struct Workspace: Decodable, Equatable, Sendable {
         let workspaceID: String
         var gitStatus: HerdrGitStatus? = nil
+        /// Only tells that something changed; Explorer shows what Git says.
+        var branch: String? = nil
         enum CodingKeys: String, CodingKey {
+            case branch
             case workspaceID = "workspace_id"
             case gitStatus = "git_ahead_behind"
         }

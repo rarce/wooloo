@@ -41,6 +41,8 @@ struct WorkspaceFileLocation: Codable, Hashable {
         let scoped = BackendID(kind: backend ?? .tui, context: destination).persistentKey
         return "\(scoped)|\(workspaceID)|\(root)"
     }
+    /// The worktree's folder and machine, whatever the Space, session or window: what Git answers depends on nothing else.
+    var gitKey: SpaceGitKey { SpaceGitKey(machine: machine, folder: root) }
     var machineLabel: String { machine?.label ?? "Local" }
     var isLocal: Bool { machine == nil }
 
@@ -334,7 +336,7 @@ struct WorkspaceWorktree: Identifiable, Equatable, Sendable {
     var id: String { path }
 }
 
-struct WorkspaceBranchStatus {
+struct WorkspaceBranchStatus: Equatable, Sendable {
     /// Nil when HEAD is detached.
     let branch: String?
     let shortHead: String
@@ -406,7 +408,7 @@ enum WorkspaceCommitMode {
     }
 }
 
-struct WorkspaceRepositoryListing {
+struct WorkspaceRepositoryListing: Equatable {
     let branches: [WorkspaceBranch]
     let worktrees: [WorkspaceWorktree]
     let root: String
@@ -416,6 +418,14 @@ struct WorkspaceRepositoryListing {
     var unmergedBranches: [Data: WorkspaceUnmergedBranch] = [:]
     /// The integration branch local branches are compared with; nil when none was found.
     var localBase: String?
+
+    /// By the bytes of the names, as Git compares them, so another spelling of a branch is a change.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.root == rhs.root && lhs.localBase == rhs.localBase && lhs.branches == rhs.branches
+            && lhs.branches.elementsEqual(rhs.branches) { $0.refBytes == $1.refBytes }
+            && lhs.worktrees == rhs.worktrees && lhs.branchDeletions == rhs.branchDeletions
+            && lhs.unmergedBranches == rhs.unmergedBranches
+    }
 }
 
 /// A branch that is not merged into `base`. `WorkspaceFiles.unmergedDeletion` reads what deleting it loses.

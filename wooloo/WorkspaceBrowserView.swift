@@ -111,6 +111,14 @@ struct WorkspaceBrowserView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             model.setApplicationActive(false)
         }
+        // A window that is minimized, on another desktop or fully covered has nobody looking at it.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { notification in
+            guard let window = notification.object as? NSWindow, window === windowBox.window else { return }
+            model.setWindowVisible(window.occlusionState.contains(.visible))
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
+            model.catchUp()
+        }
         .onReceive(NotificationCenter.default.publisher(for: WorkspaceFiles.folderOpenedAsFile)) { notification in
             guard let identity = notification.object as? String,
                   let path = notification.userInfo?["path"] as? String else { return }
@@ -196,6 +204,7 @@ struct WorkspaceBrowserView: View {
 
     private var repository: some View {
         WorkspaceRepositoryView(location: location, refreshVersion: model.refreshVersion,
+                                isVisible: model.windowIsVisible,
                                 onChange: { loadListing() },
                                 onNewSpace: onNewSpace,
                                 layoutLocked: layoutLocked,
@@ -408,7 +417,7 @@ struct WorkspaceBrowserView: View {
 
             if let location, model.listing?.hasGit == true {
                 Divider()
-                WorkspaceGitBar(location: location, reloadToken: model.gitReloadToken,
+                WorkspaceGitBar(location: location, isVisible: model.windowIsVisible,
                                 listingIdentity: model.listedIdentity,
                                 // The commit box only where the changes are; the bar keeps what was typed (#585).
                                 changes: explorerTab == "changes" ? model.listing?.changes ?? [] : nil,

@@ -484,13 +484,15 @@ final class BlockingWorkLoadTests: XCTestCase {
         let limit = BlockingWork.machineLimit
         // More loads than cooperative threads, besides the ones that get a slot.
         let count = limit + ProcessInfo.processInfo.activeProcessorCount * 2
-        let models = (0..<count).map { _ in WorkspaceGitBarModel() }
+        // A store each: one store reads only two worktrees of a machine at a time.
+        let models = (0..<count).map { _ in WorkspaceGitBarModel(store: SpaceGitStore()) }
         let loaded = expectation(description: "Every load finished")
         loaded.expectedFulfillmentCount = count
         for (index, model) in models.enumerated() {
-            // Separate Spaces, so no load shares another's result.
+            // Separate folders, so no load shares another's result.
+            try sandbox.sh("ln -s repo repo-\(index)")
             let location = WorkspaceFileLocation(machine: machine, session: "default", workspaceID: "space-\(index)",
-                                                 workspaceLabel: "repo", root: sandbox.path("repo"))
+                                                 workspaceLabel: "repo", root: sandbox.path("repo-\(index)"))
             Task {
                 await model.load(location)
                 loaded.fulfill()

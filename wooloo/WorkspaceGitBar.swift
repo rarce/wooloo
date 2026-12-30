@@ -6,7 +6,8 @@ struct WorkspaceGitBar: View {
     @Environment(\.woolooTypography) private var typography
     @Environment(\.woolooTheme) private var theme
     let location: WorkspaceFileLocation
-    let reloadToken: Int
+    /// Whether its window can be seen; a hidden one reads nothing.
+    var isVisible = true
     var listingIdentity: WorkspaceFileLocation.Identity? = nil
     /// Working tree changes; non-nil shows the commit editor.
     let changes: [WorkspaceFileChange]?
@@ -30,7 +31,6 @@ struct WorkspaceGitBar: View {
     @State private var showsBranchPicker = false
     @State private var expandsEditor = false
 
-    private var identity: String { "\(location.identity)|\(reloadToken)" }
     private var running: String? { model.running }
 
     var body: some View {
@@ -42,15 +42,17 @@ struct WorkspaceGitBar: View {
             statusRow.id(location.identity)
         }
         .background(theme.sidebarBackground)
-        .task(id: identity) { await model.load(location) }
-        .onChange(of: model.loadedLocationIdentity == location.identity ? model.status?.branch : nil, initial: true) { _, branch in
+        .onChange(of: model.isShowing(location) ? model.status?.branch : nil, initial: true) { _, branch in
             onBranch?(branch)
         }
         .onChange(of: location.identity, initial: true) { _, _ in
-            model.select(location)
+            model.select(location, isVisible: isVisible)
             confirmsForcePush = false
             showsBranchPicker = false
         }
+        .onChange(of: isVisible) { _, isVisible in model.setVisible(isVisible) }
+        .onAppear { model.select(location, isVisible: isVisible) }
+        .onDisappear { model.leave() }
         .confirmationDialog("How should Sync integrate the diverged branches?", isPresented: Binding(
             get: { model.pendingSyncStrategy != nil },
             set: { if !$0 { model.pendingSyncStrategy = nil } }
@@ -80,13 +82,24 @@ struct WorkspaceGitBar: View {
                 ReviewEntryButton(availability: ReviewEntry.availability(hasGit: true, changeCount: changeCount, canOpen: canOpenReview),
                                   showsLabel: reviewLabel, action: onOpenReview)
             }
-            syncButton(status, showsTitle: syncTitle)
+            if model.loadError == nil {
+                syncButton(status, showsTitle: syncTitle)
+            } else {
+                Button("Try Again") { model.retryLoad() }
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help(model.loadError.map { "Couldn't read Git status: \($0)" } ?? "")
+                    .accessibilityHint(model.loadError ?? "")
+            }
         }
     }
 
     private var statusRow: some View {
         HStack(spacing: 4) {
-            if let status = model.status {
+            // For the moment before `select`, too: never the branch of the Space shown before.
+            if !model.isShowing(location) {
+                readingBranch
+            } else if let status = model.status {
                 // What gives up room before the branch name gives up any of its own, in this order: the Review
                 // button's label, then the sync button's title. The first row that fits at its ideal width wins;
                 // the last one truncates (the name, in the middle).
@@ -98,13 +111,25 @@ struct WorkspaceGitBar: View {
             } else if let error = model.loadError {
                 loadFailure(error)
             } else {
-                Spacer()
+                readingBranch
             }
         }
         .font(.system(size: typography.body))
         .padding(.horizontal, 9)
         .frame(height: typography.metric(32))
-        .background(model.loadError == nil ? Color.clear : theme.warning.opacity(0.12))
+        .background(model.isShowing(location) && model.loadError != nil ? theme.warning.opacity(0.12) : Color.clear)
+    }
+
+    private var readingBranch: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "arrow.triangle.branch")
+                .font(.system(size: typography.secondary))
+                .accessibilityHidden(true)
+            Text("Reading branch…").lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .dimForeground()
+        .padding(.horizontal, 4)
     }
 
     /// `DocumentBanner` on one line, as tall as the bar; the error itself is its tooltip.
@@ -277,18 +302,27 @@ struct WorkspaceGitBar: View {
 
     private func branchPicker(_ status: WorkspaceBranchStatus) -> some View {
         let name = status.branch ?? status.shortHead
-        return Button {
-            showsBranchPicker.toggle()
-        } label: {
-            // The padding a borderless menu gives the worktree picker beside it.
-            pickerLabel(name, icon: "arrow.triangle.branch")
-                .padding(.horizontal, 4)
-                .contentShape(Rectangle())
+        let age = SpaceGitAge.text(model.freshness)
+        let help = status.upstream.map { "Switch branch (tracking \($0))" } ?? "Switch branch"
+        // The padding a borderless menu gives the worktree picker beside it.
+        let label = pickerLabel(name, icon: "arrow.triangle.branch")
+            .modifier(SpaceGitDim(isOld: age != nil))
+            .padding(.horizontal, 4)
+            .contentShape(Rectangle())
+        return Group {
+            if model.loadError == nil {
+                Button { showsBranchPicker.toggle() } label: { label }
+                    .buttonStyle(.plain)
+                    .disabled(running != nil || !model.canMutate(at: location.identity))
+            } else {
+                // Not a disabled button, which would be dimmed twice.
+                label.accessibilityElement(children: .ignore)
+            }
         }
-        .buttonStyle(.plain)
         .fixedSize(horizontal: false, vertical: true)
-        .disabled(running != nil || !model.canMutate(at: location.identity))
-        .help(status.upstream.map { "Switch branch (tracking \($0))" } ?? "Switch branch")
+        .help(age ?? help)
+        .accessibilityLabel(name)
+        .accessibilityValue(age ?? "")
         .contextMenu {
             Button("Copy Branch Name", systemImage: "doc.on.doc") { AppActions.copy(name) }
         }
@@ -525,18 +559,27 @@ struct WorkspaceSyncPlan {
 /// The Git bar's branch status and repository, and the one Git operation it may run at a time.
 @MainActor
 final class WorkspaceGitBarModel: ObservableObject {
-    @Published private(set) var status: WorkspaceBranchStatus?
-    @Published private(set) var repository: WorkspaceRepositoryListing?
-    /// Why the status could not be read; nil once it is.
-    @Published private(set) var loadError: String?
+    var status: WorkspaceBranchStatus? { lease?.value?.status }
+    var repository: WorkspaceRepositoryListing? { lease?.value?.repository }
+    var freshness: SpaceGitFreshness { lease?.freshness ?? .current }
+    /// Why the status could not be read the last time; nil once it is.
+    var loadError: String? {
+        guard !isRetrying, case .failed(let reason, _)? = lease?.freshness else { return nil }
+        return reason
+    }
     /// The running operation's label, such as "Committing…".
     @Published private(set) var running: String?
     @Published var message = ""
     @Published var pendingSyncStrategy: WorkspaceSyncTarget?
     private(set) var location: WorkspaceFileLocation?
-    @Published private(set) var loadedLocationIdentity: WorkspaceFileLocation.Identity?
-    private var loadGeneration = 0
+    /// Set once the status was read for the Space shown, and until a read fails.
+    var loadedLocationIdentity: WorkspaceFileLocation.Identity? { lease?.isConfirmed == true ? location?.identity : nil }
     private var locationGeneration = 0
+    private let store: SpaceGitStore
+    private var lease: SpaceGitLease?
+    @Published private var isRetrying = false
+
+    init(store: SpaceGitStore? = nil) { self.store = store ?? .shared }
 
     var currentWorktree: WorkspaceWorktree? {
         repository?.worktrees.first { $0.path == repository?.root }
@@ -602,54 +645,48 @@ final class WorkspaceGitBarModel: ObservableObject {
         return canMutate(at: identity) && plan.locationIdentity == identity
     }
 
-    func select(_ location: WorkspaceFileLocation) {
+    /// Whether what is published is of `location`, and not of the Space shown before.
+    func isShowing(_ location: WorkspaceFileLocation) -> Bool { lease != nil && self.location?.identity == location.identity }
+
+    /// Shows `location`, which is read when nothing else shows it.
+    func select(_ location: WorkspaceFileLocation, isVisible: Bool = true) {
         if self.location?.identity != location.identity {
             locationGeneration += 1
-            loadGeneration += 1
-            loadedLocationIdentity = nil
             pendingSyncStrategy = nil
-            loadError = nil
+            isRetrying = false
             message = ""
+            leave()
         }
         self.location = location
+        guard lease == nil else { return }
+        objectWillChange.send()
+        lease = store.lease(location, isVisible: isVisible) { [weak self] in self?.objectWillChange.send() }
     }
 
-    func load(_ location: WorkspaceFileLocation) async {
+    func setVisible(_ isVisible: Bool) { lease?.isVisible = isVisible }
+
+    /// Stops asking for the state; the message and the Space stay for when the bar is back.
+    func leave() {
+        lease?.release()
+        lease = nil
+    }
+
+    /// Selects `location` and returns once it was read by a read that started at `time` or later, or now.
+    func load(_ location: WorkspaceFileLocation, startedAfter time: TimeInterval? = nil) async {
         select(location)
-        loadGeneration += 1
-        let generation = loadGeneration
-        do { try await Task.sleep(for: .milliseconds(75)) } catch { return }
-        guard !Task.isCancelled, loadGeneration == generation else { return }
-        let start = TerminalPipelineMetrics.now()
-        defer { TerminalPipelineMetrics.spanShown("git-bar", start: start, detail: location.isLocal ? "local" : "ssh") }
-        let result = await WorkspaceFiles.blocking(at: location, priority: .utility) {
-            Result { try WorkspaceFiles.gitBar(at: location) }
-        }
-        guard !Task.isCancelled, loadGeneration == generation, location.identity == self.location?.identity else { return }
-        loadedLocationIdentity = location.identity
-        switch result {
-        case .success(let (status, repository)):
-            self.status = status
-            self.repository = repository
-            loadError = nil
-        case .failure(let failure):
-            status = nil
-            repository = nil
-            loadError = failure.localizedDescription
-        }
+        await lease?.refresh(startedAfter: time)
     }
 
     /// Reads the status again after a failed read. The error goes first, so the retry shows.
     @discardableResult
     func retryLoad() -> Task<Void, Never>? {
         guard let location, loadError != nil else { return nil }
-        loadError = nil
-        // As on an explicit refresh, nothing read a moment ago stands in for a new read.
-        WorkspaceFiles.forgetRecentResults(at: location)
+        isRetrying = true
         return Task {
             // Not if another Space was chosen in the meantime.
-            guard self.location?.identity == location.identity else { return }
-            await load(location)
+            guard isShowing(location) else { return }
+            await lease?.refresh()
+            if isShowing(location) { isRetrying = false }
         }
     }
 
@@ -692,14 +729,15 @@ final class WorkspaceGitBarModel: ObservableObject {
         running = label
         let generation = locationGeneration
         Task {
-            let result = await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
-                Result { try operation(location) }
-            }
+            let (result, ended) = await WorkspaceFiles.blocking(at: location, priority: .userInitiated) {
+                Optional((Result { try operation(location) }, SystemReviewClock().now))
+            } ?? (.failure(CancellationError()), SystemReviewClock().now)
+            // The end is of the system's clock, as the store's reads are.
             // Keep all controls disabled until the final status is loaded. Old locations must
             // not clear a new Space's message, present a dialog, or invoke its callbacks.
             if self.locationGeneration == generation {
                 running = "Refreshing…"
-                await load(location)
+                await lease?.refresh(startedAfter: ended)
             }
             running = nil
             guard self.locationGeneration == generation else { return }

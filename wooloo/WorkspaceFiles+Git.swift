@@ -9,8 +9,8 @@ extension WorkspaceFiles {
         // panel share. It never reuses a finished one: it joins a running batch or starts one.
         if location.machine != nil { return try remoteRefresh(at: location, reusingFinished: false).listing.get() }
         // The work tree check is skipped when the repository panel or Git bar just found the root.
-        let knownRoot = gitRoots.recent(for: location.identity)
-        let generation = gitRoots.generation(for: location.identity)
+        let knownRoot = gitRoots.recent(for: location.gitKey.text)
+        let generation = gitRoots.generation(for: location.gitKey.text)
         var results = try gitBatch(location, (knownRoot == nil ? [GitSection.root] : []) + listingGitSections)[...]
         let hasGit: Bool
         if knownRoot == nil, let rootResult = results.popFirst() {
@@ -132,9 +132,9 @@ extension WorkspaceFiles {
 
     /// A refresh of one Space must not invalidate batches being shared by other windows.
     static func forgetRecentResults(at location: WorkspaceFileLocation) {
-        repositoryLoads.forget(location.identity)
-        gitRoots.forget(location.identity)
-        remoteRefreshes.forget(location.identity)
+        repositoryLoads.forget(location.gitKey.text)
+        gitRoots.forget(location.gitKey.text)
+        remoteRefreshes.forget(location.gitKey.text)
         NotificationCenter.default.post(name: repositoryDidChange, object: location.identity)
     }
 
@@ -208,7 +208,7 @@ extension WorkspaceFiles {
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func repository(at location: WorkspaceFileLocation) throws -> WorkspaceRepositoryListing {
         if location.machine != nil { return try remoteRefresh(at: location).repository.get() }
-        return try repositoryLoads.value(for: location.identity) { try loadRepository(at: location).repository.get() }
+        return try repositoryLoads.value(for: location.gitKey.text) { try loadRepository(at: location).repository.get() }
     }
 
     /// The Git bar's branch status and the repository, which it shows together. Over SSH both
@@ -216,18 +216,38 @@ extension WorkspaceFiles {
     @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
     static func gitBar(at location: WorkspaceFileLocation) throws -> (status: WorkspaceBranchStatus,
                                                                       repository: WorkspaceRepositoryListing?) {
+        let reading = gitState(at: location, reusingRecent: true)
+        return (try reading.status.get(), try? reading.repository.get())
+    }
+
+    /// The branch status and the repository, each with its own failure, for `SpaceGitStore`. Without `reusingRecent`, both are
+    /// read by commands that start after this call.
+    @available(*, noasync, message: "Blocks its thread: call it inside WorkspaceFiles.blocking")
+    static func gitState(at location: WorkspaceFileLocation, reusingRecent: Bool) -> SpaceGitReading {
+        let key = location.gitKey.text
+        if !reusingRecent {
+            // The root stays: it only spares a command, and a folder that stops being a work tree fails in the others.
+            repositoryLoads.forget(key)
+            remoteRefreshes.forget(key)
+        }
         if location.machine != nil {
-            let refresh = try remoteRefresh(at: location)
-            return (try refresh.status.get(), try? refresh.repository.get())
+            do {
+                let refresh = try remoteRefresh(at: location)
+                return SpaceGitReading(status: refresh.status, repository: refresh.repository)
+            } catch {
+                return SpaceGitReading(status: .failure(error), repository: .failure(error))
+            }
         }
         var status: Result<WorkspaceBranchStatus, Error>?
-        let repository = try? repositoryLoads.value(for: location.identity) {
-            let loaded = try loadRepository(at: location, withBranchStatus: true)
-            status = loaded.status
-            return try loaded.repository.get()
+        let repository = Result {
+            try repositoryLoads.value(for: key) {
+                let loaded = try loadRepository(at: location, withBranchStatus: true)
+                status = loaded.status
+                return try loaded.repository.get()
+            }
         }
         // The repository came from a load already done or running: the status is read alone.
-        return (try status?.get() ?? branchStatus(at: location), repository)
+        return SpaceGitReading(status: status ?? Result { try branchStatus(at: location) }, repository: repository)
     }
 
     /// The commands of a branch status, for `branchStatus` and `parseBranchStatus`.
@@ -450,8 +470,8 @@ extension WorkspaceFiles {
 
     private static func loadRepository(at location: WorkspaceFileLocation, withBranchStatus: Bool = false)
         throws -> (repository: Result<WorkspaceRepositoryListing, Error>, status: Result<WorkspaceBranchStatus, Error>?) {
-        let knownRoot = gitRoots.recent(for: location.identity)
-        let generation = gitRoots.generation(for: location.identity)
+        let knownRoot = gitRoots.recent(for: location.gitKey.text)
+        let generation = gitRoots.generation(for: location.gitKey.text)
         // The branch status goes first, since a failed root check stops the commands after it.
         let sections = (withBranchStatus ? branchStatusSections : [])
             + (knownRoot == nil ? [GitSection.root] : []) + repositorySections
@@ -473,7 +493,7 @@ extension WorkspaceFiles {
     /// that finished less than 2 s ago, or else from a new one.
     private static func remoteRefresh(at location: WorkspaceFileLocation, reusingFinished: Bool = true) throws
         -> RemoteRefresh {
-        try remoteRefreshes.value(for: location.identity, reusingFinished: reusingFinished) {
+        try remoteRefreshes.value(for: location.gitKey.text, reusingFinished: reusingFinished) {
             try loadRemoteRefresh(at: location)
         }
     }
@@ -482,8 +502,8 @@ extension WorkspaceFiles {
     /// tree the root check fails, and the script lists the folder with `find` instead.
     private static func loadRemoteRefresh(at location: WorkspaceFileLocation) throws -> RemoteRefresh {
         guard let machine = location.machine else { throw WorkspaceFileError.message("Not an SSH location") }
-        let knownRoot = gitRoots.recent(for: location.identity)
-        let generation = gitRoots.generation(for: location.identity)
+        let knownRoot = gitRoots.recent(for: location.gitKey.text)
+        let generation = gitRoots.generation(for: location.gitKey.text)
         // The branch status goes first, since a failed root check stops the commands after it.
         let sections = branchStatusSections + (knownRoot == nil ? [GitSection.root] : []) + listingSections
             + repositorySections
@@ -521,7 +541,7 @@ extension WorkspaceFiles {
                                      generation: (Int, Int)) -> String? {
         guard case .success(let data) = result else { return nil }
         let root = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        gitRoots.store(root, for: location.identity, keyGeneration: generation)
+        gitRoots.store(root, for: location.gitKey.text, keyGeneration: generation)
         return root
     }
 

@@ -211,6 +211,41 @@ final class HerdrStoreTests: XCTestCase {
         await waitUntil("connected") { store.isConnected }
     }
 
+    /// Cause 4 of #606: Herdr sends no event for a `cd`, but its values of the Space's Git change.
+    func testAChangeOfHerdrsGitReadsTheStateAndTheSpacesFolder() async throws {
+        let read = Locked<[String]>([])
+        store.gitStore = SpaceGitStore(read: { location, _ in
+            read.withLock { $0.append(location.root) }
+            return SpaceGitReading(status: .failure(CancellationError()), repository: .failure(CancellationError()))
+        })
+        state.update { $0.panes[0]["cwd"] = "/one" }
+        await connect()
+        func root() -> String? { WorkspaceContext(store: store).location?.root }
+        XCTAssertEqual(root(), "/one")
+        let lease = store.gitStore.lease(try XCTUnwrap(WorkspaceContext(store: store).location))
+        await waitUntil("the first read") { read.withLock { $0.count } == 1 }
+
+        var decoder = HerdrAgentProjectionDecoder()
+        func receive(_ branch: String, revision: UInt64) throws {
+            var shell = AgentViewFixture.snapshot([], revision: revision, label: nil)
+            shell["workspaces"] = [["workspace_id": "w1", "branch": branch, "git_ahead_behind": [0, 0]] as [String: Any]]
+            store.receiveAgentProjection(try XCTUnwrap(decoder.receive(kind: "shell.snapshot.v1", data: AgentViewFixture.data(shell))))
+        }
+        let snapshots = { self.server.requests.filter { $0.method == "session.snapshot" }.count }
+        state.update { $0.panes[0]["cwd"] = "/two" }
+        let before = snapshots()
+        try receive("main", revision: 1)
+        try receive("main", revision: 2)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(snapshots(), before, "What Herdr says first, or again, is no change")
+        XCTAssertEqual(read.withLock { $0.count }, 1)
+        try receive("topic", revision: 3)
+        await waitUntil("the folder after the cd") { root() == "/two" }
+        await waitUntil("the state is read again") { read.withLock { $0.count } == 2 }
+        XCTAssertEqual(snapshots(), before + 1)
+        withExtendedLifetime(lease) {}
+    }
+
     func testConnectingSelectsTheServersFocus() async {
         await connect()
         XCTAssertEqual(store.selectedWorkspaceID, "w1")
