@@ -127,6 +127,8 @@ final class WorkspaceGitBarModelTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        // XCTest keeps each test until the last one ends, and the model would read after every Git operation of the others.
+        model = nil
         sandbox.tearDown()
     }
 
