@@ -60,12 +60,15 @@ struct SpaceGitPace: Sendable {
     /// More than the time limits let a batch run.
     static let longestBatch: TimeInterval = 60
 
-    var pollInterval = Self.pollInterval
+    private let pollInterval: TimeInterval
     private var asked: TimeInterval?
     private var repository: TimeInterval?
     private var files = ReviewThrottle()
     private var lastEnd: TimeInterval?
     private var lastCost: TimeInterval = 0
+
+    /// Written out: Xcode 26 gives a structure with private properties no other one.
+    init(pollInterval: TimeInterval = Self.pollInterval) { self.pollInterval = pollInterval }
 
     mutating func note(_ trigger: Trigger, at now: TimeInterval) {
         switch trigger {
