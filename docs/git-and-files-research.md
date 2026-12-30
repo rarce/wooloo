@@ -19,7 +19,8 @@ so `git status` cannot rewrite the index and cause repeated refreshes.
 Changes share a bounded 300 ms batching window. The explorer runs one listing load at a
 time and coalesces requests arriving during that load into a follow-up. A location generation
 rejects results from a previous Space, including an A → B → A switch. Listing completion
-updates Files, Changes, the Git bar, and the repository panel through `listingVersion`.
+updates Files and Changes through `listingVersion`. The Git bar, Branches, Worktrees and the list
+of Spaces follow their own state, one per worktree ([space-git-state.md](space-git-state.md)).
 Caches are invalidated per location; stale in-flight results cannot repopulate them.
 Reloading keeps the selected row and expanded folders. Automatic loads wait while an inline
 name field is open and resume when it closes.
