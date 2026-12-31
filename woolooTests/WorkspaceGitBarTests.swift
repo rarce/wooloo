@@ -127,6 +127,8 @@ final class WorkspaceGitBarModelTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        // XCTest keeps each test until the last one ends, and the model would read after every Git operation of the others.
+        model = nil
         sandbox.tearDown()
     }
 
@@ -209,14 +211,77 @@ final class WorkspaceGitBarModelTests: XCTestCase {
         XCTAssertEqual(model.status?.branch, "main")
     }
 
-    func testCancelledDebounceDoesNotLoadGitBar() async throws {
-        let unloaded = WorkspaceGitBarModel()
-        let task = Task { await unloaded.load(repo) }
-        await Task.yield()
-        task.cancel()
-        await task.value
-        XCTAssertNil(unloaded.loadedLocationIdentity)
-        XCTAssertNil(unloaded.status)
+    /// Cause 3 of #606: the branch of the Space shown before stayed until the new one was read.
+    func testAnotherSpaceNeverShowsTheBranchOfTheOneBefore() async throws {
+        let another = try sandbox.repository("another")
+        try sandbox.sh("git checkout -q -b feature", in: "repo")
+        await model.load(repo)
+        XCTAssertEqual(model.status?.branch, "feature")
+        XCTAssertFalse(model.isShowing(another), "The view asks this before it is selected")
+        model.select(another)
+        XCTAssertNil(model.status)
+        XCTAssertNil(model.repository)
+        await waitUntil("its own branch") { model.status?.branch == "main" }
+        // Back on the first, what is known of it shows at once, and nothing can be changed until it is read.
+        model.select(repo)
+        XCTAssertEqual(model.status?.branch, "feature")
+        XCTAssertFalse(model.canMutate(at: repo.identity))
+        await waitUntil("the first is read again") { model.canMutate(at: repo.identity) }
+    }
+
+    /// Two windows on one worktree: what one does shows in the other.
+    func testAnotherWindowFollowsAnOperation() async throws {
+        let window = WorkspaceGitBarModel()
+        await window.load(repo)
+        let other = try XCTUnwrap(model.localBranches.first { $0.name == "other" })
+        model.switchBranch(other) { _ in }
+        await settle { model.status?.branch == "other" }
+        XCTAssertEqual(window.status, model.status)
+        XCTAssertEqual(window.repository, model.repository)
+    }
+
+    func testAFailureKeepsTheBranchAndDisablesTheOperations() async throws {
+        let index = try Data(contentsOf: URL(fileURLWithPath: sandbox.path("repo/.git/index")))
+        try sandbox.write([".git/index": "invalid index"], in: "repo")
+        await model.load(repo)
+        XCTAssertEqual(model.status?.branch, "main")
+        XCTAssertNotNil(model.loadError)
+        XCTAssertNotNil(SpaceGitAge.text(model.freshness))
+        XCTAssertFalse(model.canMutate(at: repo.identity))
+        XCTAssertTrue(model.canWrite(at: repo.identity), "A message being typed goes on")
+        try index.write(to: URL(fileURLWithPath: sandbox.path("repo/.git/index")))
+        await model.retryLoad()?.value
+        XCTAssertNil(model.loadError)
+        XCTAssertNil(SpaceGitAge.text(model.freshness))
+        XCTAssertTrue(model.canMutate(at: repo.identity))
+    }
+
+    /// The ↑↓ of the list are those of the bar while a window keeps them up to date.
+    func testTheListAgreesWithTheBar() async throws {
+        try sandbox.sh("git clone -q --bare repo origin.git")
+        try sandbox.sh("git remote add origin ../origin.git && git fetch -q && git branch -qu origin/main", in: "repo")
+        let row = SpaceGitWatch()
+        row.follow(repo)
+        try sandbox.sh("git commit -q --allow-empty -m Local", in: "repo")
+        await waitUntil("the row follows") { row.live == SpaceGitDivergence(ahead: 1, behind: 0) }
+        XCTAssertEqual(model.status?.ahead, 1)
+        XCTAssertEqual(row.live?.text, "1 commit ahead of upstream")
+        model.setVisible(false)
+        XCTAssertNil(row.live, "Then Herdr's are shown")
+        model.setVisible(true)
+        await waitUntil("the row is back") { row.live != nil }
+        row.follow(sandbox.location("elsewhere"))
+        XCTAssertNil(row.live)
+    }
+
+    func testTheAgeSaysTheDayWhenItIsNotToday() throws {
+        let now = Date()
+        XCTAssertNil(SpaceGitAge.text(.current))
+        XCTAssertNil(SpaceGitAge.text(.failed("No", since: nil)))
+        let today = try XCTUnwrap(SpaceGitAge.text(.late(since: now), now: now))
+        let before = try XCTUnwrap(SpaceGitAge.text(.failed("No", since: now.addingTimeInterval(-3 * 86_400)), now: now))
+        XCTAssertTrue(today.hasPrefix("As of "))
+        XCTAssertGreaterThan(before.count, today.count)
     }
 
     func testLoadReadsBranchesAndStatus() {
@@ -471,6 +536,8 @@ final class WorkspaceCommitBoxTests: XCTestCase {
         init(_ repo: WorkspaceFileLocation, github: WorkspaceGitHubModel) {
             let explorer = explorer
             explorer.showsChanges = true
+            // Whatever other windows cover it, or a display that sleeps.
+            explorer.pausesWhileInactive = false
             host = NSHostingView(rootView: WorkspaceBrowserView(
                 location: repo, machine: nil, refreshVersion: 0, onOpenFile: { _, _, _ in }, onOpenDiff: { _, _, _, _ in }, onNewTab: { _ in },
                 onNewSpace: { _, _ in }, onFindInFolder: { _, _ in }, onOpenWorktree: { _, _ in }, onOpenCommitFile: { _, _, _ in },
@@ -545,6 +612,39 @@ final class WorkspaceCommitBoxTests: XCTestCase {
         }
     }
 
+    /// A read that fails while someone types a message must not take the keyboard from them.
+    func testTypingGoesOnWhenAReadFails() async throws {
+        let sandbox = try WorkspaceGitSandbox()
+        defer { sandbox.tearDown() }
+        let repo = try sandbox.repository("repo", files: ["a.txt": "one\n"])
+        try sandbox.write(["a.txt": "two\n"], in: "repo")
+        let column = Column(repo, github: WorkspaceGitHubModel(loadRepository: { _ in throw WorkspaceFileError.message("auth login") },
+                                                               loadItems: { _, _, _ in [] }))
+        defer { column.close() }
+        let watch = SpaceGitStore.shared.lease(repo, onlyWatches: true)
+        await waitUntil("the commit box is ready") { watch.isConfirmed && column.explorer.listing != nil && column.box?.isEditable == true }
+        try await Task.sleep(for: .milliseconds(300))
+        let box = try XCTUnwrap(column.box)
+        XCTAssertTrue(try XCTUnwrap(box.window).makeFirstResponder(box))
+        box.insertText("Half a", replacementRange: NSRange(location: 0, length: 0))
+        let index = URL(fileURLWithPath: sandbox.path("repo/.git/index"))
+        let good = try Data(contentsOf: index)
+        try Data("invalid index".utf8).write(to: index)
+        SpaceGitStore.shared.changed(at: repo, .now)
+        await waitUntil("the read fails") { watch.freshness != .current }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(column.box === box)
+        XCTAssertTrue(box.isEditable)
+        XCTAssertTrue(box.window?.firstResponder === box)
+        box.insertText(" message", replacementRange: NSRange(location: 6, length: 0))
+        try good.write(to: index)
+        SpaceGitStore.shared.changed(at: repo, .now)
+        await waitUntil("the read works again") { watch.freshness == .current }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(column.box?.string, "Half a message")
+        XCTAssertTrue(box.window?.firstResponder === box)
+    }
+
     /// GitHub's section puts the pull request of the checked out branch first, so the bar says which one it is.
     func testTheBarSaysWhichBranchIsCheckedOut() async throws {
         let sandbox = try WorkspaceGitSandbox()
@@ -552,11 +652,10 @@ final class WorkspaceCommitBoxTests: XCTestCase {
         let repo = try sandbox.repository("repo", files: ["a.txt": "one\n"])
         try sandbox.sh("git checkout -q -b topic/one", in: "repo")
         var branches: [String?] = []
-        func bar(_ token: Int) -> some View {
-            WorkspaceGitBar(location: repo, reloadToken: token, changes: nil, onChange: {}, onOpenWorktree: nil, onError: { _, _ in },
+        let bar =
+            WorkspaceGitBar(location: repo, changes: nil, onChange: {}, onOpenWorktree: nil, onError: { _, _ in },
                             onBranch: { branches.append($0) }).frame(width: 300, height: 40)
-        }
-        let host = NSHostingView(rootView: bar(0))
+        let host = NSHostingView(rootView: bar)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 40), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -564,10 +663,8 @@ final class WorkspaceCommitBoxTests: XCTestCase {
         defer { window.close() }
         await waitUntil("the first branch") { branches.last == "topic/one" }
         try sandbox.sh("git checkout -q -b topic/two", in: "repo")
-        host.rootView = bar(1)
         await waitUntil("the next branch") { branches.last == "topic/two" }
         try sandbox.sh("git checkout -q --detach", in: "repo")
-        host.rootView = bar(2)
         await waitUntil("no branch") { branches.last == .some(nil) && branches.count > 3 }
         XCTAssertEqual(branches, [nil, "topic/one", "topic/two", nil])
     }

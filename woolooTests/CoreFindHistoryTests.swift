@@ -1022,6 +1022,8 @@ final class CoreFindHistoryTests: XCTestCase {
     func testOverSSHTheScreenComesFirstAndTheHistoryByItself() async throws {
         let h = Harness(remote: true).typing()
         try await h.hasScreen()
+        // It has its rows a few milliseconds before their text.
+        try await h.eventually("the screen's text") { h.view.contains { !$0.isEmpty } }
         let view = h.view
         XCTAssertLessThan(h.lines ?? 0, 100, "The screen alone")
         try await h.eventually("the history") { (h.lines ?? 0) > 2000 }

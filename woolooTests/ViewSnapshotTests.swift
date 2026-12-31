@@ -676,7 +676,7 @@ final class ViewSnapshotTests: XCTestCase {
         try sandbox.write(["README.md": "two\n"], in: "repo")
         let changes = [WorkspaceFileChange(path: "README.md", indexStatus: " ", worktreeStatus: "M", originalPath: nil)]
         let model = WorkspaceGitBarModel()
-        let bar = WorkspaceGitBar(location: repo, reloadToken: 0, listingIdentity: repo.identity, changes: changes, onChange: {},
+        let bar = WorkspaceGitBar(location: repo, listingIdentity: repo.identity, changes: changes, onChange: {},
                                   onOpenWorktree: nil, onError: { XCTFail($0 + ": " + $1) }, model: model)
         let bitmap = render(bar, size: NSSize(width: 300, height: 150), settle: 2) {
             model.status != nil && model.repository != nil
@@ -698,7 +698,7 @@ final class ViewSnapshotTests: XCTestCase {
             try sandbox.write(["README.md": "two\n"], in: "repo")
             let changes = [WorkspaceFileChange(path: "README.md", indexStatus: " ", worktreeStatus: "M", originalPath: nil)]
             let model = WorkspaceGitBarModel()
-            let bar = WorkspaceGitBar(location: repo, reloadToken: 0, listingIdentity: repo.identity, changes: changes,
+            let bar = WorkspaceGitBar(location: repo, listingIdentity: repo.identity, changes: changes,
                                       onChange: {}, onOpenWorktree: nil, onError: { XCTFail($0 + ": " + $1) },
                                       changeCount: 1, canOpenReview: true, onOpenReview: {}, model: model)
             let bitmap = render(bar, size: NSSize(width: 200, height: 150), settle: 2) {
@@ -715,12 +715,46 @@ final class ViewSnapshotTests: XCTestCase {
         let repo = try sandbox.repository("repo")
         try sandbox.write([".git/index": "invalid index"], in: "repo")
         let model = WorkspaceGitBarModel()
-        let bar = WorkspaceGitBar(location: repo, reloadToken: 0, changes: nil, onChange: {},
+        let bar = WorkspaceGitBar(location: repo, changes: nil, onChange: {},
                                   onOpenWorktree: nil, onError: { XCTFail($0 + ": " + $1) }, model: model)
         let bitmap = render(bar, size: NSSize(width: 200, height: 32), settle: 2) {
             model.loadError != nil
         }
         try assertSnapshot(bitmap, named: "git-bar-load-error-narrow")
+        try skipIfRecorded()
+    }
+
+    /// The Git bar before its Space was ever read, and with a branch that could not be refreshed: dimmed, with a way to try again,
+    /// also at the narrowest width.
+    func testGitBarWithoutACurrentBranch() throws {
+        let repo = WorkspaceFileLocation(machine: nil, session: "test", workspaceID: "w1", workspaceLabel: "repo", root: "/repo")
+        let status = WorkspaceBranchStatus(branch: "feature/login", shortHead: "1234567", upstream: "origin/feature/login", ahead: 2, behind: 0,
+                                           remotes: ["origin"])
+        let answers = Locked(0)
+        func bar(_ model: WorkspaceGitBarModel) -> WorkspaceGitBar {
+            WorkspaceGitBar(location: repo, changes: nil, onChange: {}, onOpenWorktree: nil, onError: { XCTFail($0 + ": " + $1) },
+                            changeCount: 1, canOpenReview: true, onOpenReview: {}, model: model)
+        }
+        let never = WorkspaceGitBarModel(store: SpaceGitStore(read: { _, _ in
+            try? await Task.sleep(for: .seconds(60))
+            return SpaceGitReading(status: .success(status), repository: .failure(CancellationError()))
+        }))
+        try assertSnapshot(render(bar(never), size: NSSize(width: 300, height: 32), settle: 1) { true }, named: "git-bar-reading")
+        for width in [200, 300] {
+            answers.withLock { $0 = 0 }
+            let store = SpaceGitStore(read: { _, _ in
+                let isFirst = answers.withLock { $0 += 1; return $0 == 1 }
+                return SpaceGitReading(status: isFirst ? .success(status) : .failure(WorkspaceFileError.message("No route to host")),
+                                       repository: .success(WorkspaceRepositoryListing(branches: [], worktrees: [], root: "/repo")))
+            })
+            let model = WorkspaceGitBarModel(store: store)
+            var asked = false
+            let bitmap = render(bar(model), size: NSSize(width: width, height: 32), settle: 2) {
+                if model.status != nil, !asked { asked = true; store.changed(at: repo, .now) }
+                return model.loadError != nil
+            }
+            try assertSnapshot(bitmap, named: "git-bar-old-\(width)")
+        }
         try skipIfRecorded()
     }
 
@@ -735,7 +769,7 @@ final class ViewSnapshotTests: XCTestCase {
         try sandbox.sh("echo remote > remote.txt && git add . && git commit -qm Remote && git push -q", in: "other")
         try sandbox.sh("echo local > local.txt && git add . && git commit -qm Local && git fetch -q", in: "repo")
         let model = WorkspaceGitBarModel()
-        let bar = WorkspaceGitBar(location: repo, reloadToken: 0, changes: nil, onChange: {},
+        let bar = WorkspaceGitBar(location: repo, changes: nil, onChange: {},
                                   onOpenWorktree: nil, onError: { XCTFail($0 + ": " + $1) }, model: model)
         let bitmap = render(bar, size: NSSize(width: 300, height: 50), settle: 2) { model.status?.syncTarget != nil }
         try assertSnapshot(bitmap, named: "git-bar-diverged")
@@ -914,7 +948,8 @@ final class ViewSnapshotTests: XCTestCase {
         XCTAssertEqual(head.subject, "Greet people by name")
 
         func snapshot(tab: Int = 0, commit: WorkspaceCommit? = nil, height: CGFloat = 340) -> NSBitmapImageRep {
-            let model = WorkspaceRepositoryModel(), history = WorkspaceHistoryModel()
+            // Its own store: the sandbox's path is the same in every test.
+            let model = WorkspaceRepositoryModel(store: SpaceGitStore()), history = WorkspaceHistoryModel()
             let panel = WorkspaceRepositoryView(location: repo, refreshVersion: 0,
                                                 onChange: {}, onNewSpace: nil, onOpenCommitFile: { _, _, _ in }, historyPath: .constant(nil),
                                                 model: model, history: history, selectedTab: tab, selectedCommit: .constant(commit))

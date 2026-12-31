@@ -153,7 +153,9 @@ extension WorkspaceFiles {
         // more sessions on the machine's shared connection than sshd allows.
         assert(BlockingWork.holdsSlot(of: BlockingWorkMachine(machine)),
                "An SSH command for \(machine.target) runs in a slot of \(BlockingWork.currentMachine.map(String.init(describing:)) ?? "none"): start it with WorkspaceFiles.blocking(at:) or blocking(on:)")
-        var args = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"]
+        // A line that died, as after a sleep or a change of network, ends in about 20 s, as Herdr's own does, instead of
+        // holding the machine's slots until each command runs out of time.
+        var args = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=2"]
         if let directory = sshControlDirectory {
             // One connection per machine, kept for a minute, instead of a handshake per command.
             args += ["-o", "ControlMaster=auto", "-o", "ControlPath=\(directory)/%C", "-o", "ControlPersist=60"]

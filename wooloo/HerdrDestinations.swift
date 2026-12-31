@@ -953,15 +953,12 @@ struct HerdrDestinationSection: View {
 
     /// The row's state and alerts in words: its dot and badge draw them only as marks.
     private func spaceAccessibilityValue(_ space: WoolooSpace, state: AgentState?,
-                                         blocked: [String: Int]) -> String {
+                                         blocked: [String: Int], git: SpaceGitDivergence?) -> String {
         guard store.isConnected else { return "disconnected" }
         let marks = spaceMarks(space, blocked: blocked)
-        let git = store.workspaceGitStatuses[space.id].flatMap {
-            SidebarSpaceCopy.gitDivergence(ahead: $0.ahead, behind: $0.behind)
-        }
         return [(state ?? space.state)?.spokenName,
                 HerdrAttentionBadge.spokenCounts(requests: marks.requests, done: marks.done),
-                git]
+                git?.text]
             .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
@@ -983,17 +980,18 @@ struct HerdrDestinationSection: View {
     }
 
     /// Hovering a Space: its name, its folder on this Mac, and how far its branch is from upstream.
-    private func spaceHelp(_ space: WoolooSpace) -> String {
+    private func spaceHelp(_ space: WoolooSpace, git: SpaceGitDivergence?) -> String {
         if let tab = tabDrag.draggedTerminalTab {
             return store.tabSpaceMoveRefusal(tab, to: space.id) ?? "Drop to move the tab to \(space.label)"
         }
-        let path = store.displaySession.flatMap {
+        let path = location(of: space).flatMap { $0.isLocal ? ($0.root as NSString).abbreviatingWithTildeInPath : nil }
+        return SidebarSpaceCopy.spaceTooltip(label: space.label, path: path, divergence: git?.text)
+    }
+
+    private func location(of space: WoolooSpace) -> WorkspaceFileLocation? {
+        store.displaySession.flatMap {
             WorkspaceFiles.location(in: $0, spaceID: space.id, session: store.sessionName, machine: store.machine)
-        }.flatMap { $0.isLocal ? ($0.root as NSString).abbreviatingWithTildeInPath : nil }
-        let git = store.workspaceGitStatuses[space.id].flatMap {
-            SidebarSpaceCopy.gitDivergence(ahead: $0.ahead, behind: $0.behind)
         }
-        return SidebarSpaceCopy.spaceTooltip(label: space.label, path: path, divergence: git)
     }
 
     private func updatePorts(_ target: ListeningPortsMonitor.Target?) {
@@ -1088,59 +1086,61 @@ struct HerdrDestinationSection: View {
                     let spacePorts = ports.ports(inSpace: space.id)
                     let browserPorts = spacePorts.filter(\.offersBrowserShortcut)
                     HStack(spacing: 4) {
-                        Button { select(space.id) } label: {
-                            HStack(spacing: 7) {
-                                // Herdr's own mark: a dot while working, as in its sidebar.
-                                // Disconnected, the last known state may be stale: the faint mark.
-                                AgentStatusDot(state: store.isConnected ? states[space.id] ?? space.state : nil)
-                                Text(space.label).lineLimit(1).layoutPriority(1)
-                                Spacer(minLength: 0)
-                                if let git = store.workspaceGitStatuses[space.id], git.ahead > 0 || git.behind > 0 {
-                                    // The counts go before the name truncates.
-                                    ViewThatFits(in: .horizontal) {
-                                        HStack(spacing: 4) {
-                                            if git.ahead > 0 { Text("↑\(git.ahead)") }
-                                            if git.behind > 0 { Text("↓\(git.behind)") }
+                        SpaceGitRow(location: store.isConnected ? location(of: space) : nil, herdr: store.workspaceGitStatuses[space.id]) { git in
+                            Button { select(space.id) } label: {
+                                HStack(spacing: 7) {
+                                    // Herdr's own mark: a dot while working, as in its sidebar.
+                                    // Disconnected, the last known state may be stale: the faint mark.
+                                    AgentStatusDot(state: store.isConnected ? states[space.id] ?? space.state : nil)
+                                    Text(space.label).lineLimit(1).layoutPriority(1)
+                                    Spacer(minLength: 0)
+                                    if let git, git.ahead > 0 || git.behind > 0 {
+                                        // The counts go before the name truncates.
+                                        ViewThatFits(in: .horizontal) {
+                                            HStack(spacing: 4) {
+                                                if git.ahead > 0 { Text("↑\(git.ahead)") }
+                                                if git.behind > 0 { Text("↓\(git.behind)") }
+                                            }
+                                            .font(.system(size: typography.secondary)).monospacedDigit()
+                                            .foregroundStyle(.secondary).fixedSize()
+                                            // Said in the row's value, in words.
+                                            .accessibilityHidden(true)
+                                            Color.clear.frame(width: 0, height: 0)
                                         }
-                                        .font(.system(size: typography.secondary)).monospacedDigit()
-                                        .foregroundStyle(.secondary).fixedSize()
-                                        // Said in the row's value, in words.
-                                        .accessibilityHidden(true)
-                                        Color.clear.frame(width: 0, height: 0)
+                                    }
+                                    let marks = spaceMarks(space, blocked: blocked)
+                                    // No tooltip of its own unless it has something to say: it would hide the row's.
+                                    if let help = SpaceAttention.help(requests: marks.requests) {
+                                        HerdrAttentionBadge(requests: marks.requests, done: marks.done).help(help)
+                                    } else {
+                                        HerdrAttentionBadge(requests: marks.requests, done: marks.done)
                                     }
                                 }
-                                let marks = spaceMarks(space, blocked: blocked)
-                                // No tooltip of its own unless it has something to say: it would hide the row's.
-                                if let help = SpaceAttention.help(requests: marks.requests) {
-                                    HerdrAttentionBadge(requests: marks.requests, done: marks.done).help(help)
-                                } else {
-                                    HerdrAttentionBadge(requests: marks.requests, done: marks.done)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityValue(spaceAccessibilityValue(space, state: states[space.id], blocked: blocked, git: git))
+                            .accessibilityActions {
+                                if store.canMoveWorkspace(space.id, by: -1) {
+                                    Button("Move Up") { moveSpace(space, by: -1) }
+                                }
+                                if store.canMoveWorkspace(space.id, by: 1) {
+                                    Button("Move Down") { moveSpace(space, by: 1) }
                                 }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityValue(spaceAccessibilityValue(space, state: states[space.id], blocked: blocked))
-                        .accessibilityActions {
-                            if store.canMoveWorkspace(space.id, by: -1) {
-                                Button("Move Up") { moveSpace(space, by: -1) }
+                            .onDrag { spaceDrag.begin(space.id, store: store) }
+                            .help(spaceHelp(space, git: git))
+                            .focused($focusedSpace, equals: space.id)
+                            // The row draws its own focus outline.
+                            .focusEffectDisabled()
+                            .contextMenu {
+                                SpaceMenu(store: store, space: space, ports: spacePorts, showsHostActions: grouped,
+                                          newTab: { store.createTab(in: space.id) { select(space.id) } },
+                                          rename: { rename(space) }, close: { close(space) },
+                                          crewBoard: crewBoard, manageCrew: manageCrew,
+                                          manage: manage, remove: remove)
                             }
-                            if store.canMoveWorkspace(space.id, by: 1) {
-                                Button("Move Down") { moveSpace(space, by: 1) }
-                            }
-                        }
-                        .onDrag { spaceDrag.begin(space.id, store: store) }
-                        .help(spaceHelp(space))
-                        .focused($focusedSpace, equals: space.id)
-                        // The row draws its own focus outline.
-                        .focusEffectDisabled()
-                        .contextMenu {
-                            SpaceMenu(store: store, space: space, ports: spacePorts, showsHostActions: grouped,
-                                      newTab: { store.createTab(in: space.id) { select(space.id) } },
-                                      rename: { rename(space) }, close: { close(space) },
-                                      crewBoard: crewBoard, manageCrew: manageCrew,
-                                      manage: manage, remove: remove)
                         }
                         // Beside the row's button rather than in it, so a tag's click is its own.
                         if !browserPorts.isEmpty {

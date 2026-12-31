@@ -406,6 +406,8 @@ final class WorkspaceFilesRemoteTests: XCTestCase {
         _ = try WorkspaceFiles.listing(at: remote("repo"))
         let arguments = try XCTUnwrap(try invocations().last)
         XCTAssertEqual(Array(arguments.prefix(5)), ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5"])
+        XCTAssertTrue(arguments.contains("ServerAliveInterval=10") && arguments.contains("ServerAliveCountMax=2"),
+                      "A line that died ends by itself")
         XCTAssertTrue(arguments.contains("ControlMaster=auto"))
         XCTAssertTrue(arguments.contains("ControlPath=/tmp/wooloo-ssh-\(getuid())/%C"))
         XCTAssertEqual(Array(arguments.dropLast().suffix(3)), ["-p", "2222", "dev@example.test"])

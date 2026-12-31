@@ -588,6 +588,13 @@ final class HerdrStore: ObservableObject {
     @Published private(set) var actionNotice: String?
     @Published private(set) var sessionSelectionError: String?
     @Published private(set) var workspaceGitStatuses: [String: HerdrGitStatus] = [:]
+    /// What Herdr last said of each Space's Git; nil before the first answer, which changes nothing. Kept while the terminal's
+    /// connection is down or another destination is shown, since a shell can change folder meanwhile.
+    private var shellGit: [String: HerdrAgentSnapshot.Workspace]?
+    private var snapshotRead: Task<Void, Never>?
+    private var snapshotAsked = false
+    /// Replaced by tests.
+    var gitStore = SpaceGitStore.shared
     @Published private(set) var agentViewState: HerdrAgentViewState?
     @Published private var agentPrioritySort = false
     private var agentPresentation = HerdrAgentPresentation()
@@ -1410,7 +1417,44 @@ final class HerdrStore: ObservableObject {
             workspace.gitStatus.map { (workspace.workspaceID, $0) }
         })
         if workspaceGitStatuses != statuses { workspaceGitStatuses = statuses }
+        gitChanged(in: projection.snapshot.workspaces)
         publishAgentView(agentPresentation.receive(projection))
+    }
+
+    /// Herdr looks at every Space's Git each 1.5 s. When what it found changes, wooloo reads the Space's state again, and the
+    /// session, since Herdr sends no event when a shell goes to another folder.
+    private func gitChanged(in workspaces: [HerdrAgentSnapshot.Workspace]) {
+        let old = shellGit
+        shellGit = Dictionary(workspaces.map { ($0.workspaceID, $0) }) { first, _ in first }
+        guard let old, old != shellGit else { return }
+        for (id, workspace) in shellGit ?? [:] where old[id].map({ $0 != workspace }) ?? false {
+            if let model = session, let location = WorkspaceFiles.location(in: model, spaceID: id, session: sessionName, machine: machine) {
+                gitStore.changed(at: location, .repository)
+            }
+        }
+        readSnapshot()
+    }
+
+    /// Asks for the session once more, without an event. Requests made while one runs share the next.
+    private func readSnapshot() {
+        if let metadataSource { return metadataSource.readSnapshot() }
+        snapshotAsked = true
+        guard snapshotRead == nil, eventTask != nil, isConnected else { return }
+        let backend = self.backend
+        let reaching = BlockingWorkMachine(machine)
+        let currentGeneration = generation
+        snapshotRead = Task { [weak self] in
+            while let self, self.generation == currentGeneration, self.snapshotAsked {
+                self.snapshotAsked = false
+                let fresh: (HerdrSnapshot, UInt64)? = await BlockingWork.run(priority: .utility, reaching: reaching) {
+                    let order = HerdrSnapshotOrder.next()
+                    return (try? backend.snapshot()).map { ($0, order) }
+                }
+                guard self.generation == currentGeneration else { break }
+                if let (snapshot, order) = fresh, self.isConnected { self.receive(snapshot, order: order) }
+            }
+            if let self, self.generation == currentGeneration { self.snapshotRead = nil }
+        }
     }
 
     /// The terminal view only calls this after drawing in the active window.
@@ -1446,6 +1490,8 @@ final class HerdrStore: ObservableObject {
         eventStream = nil
         eventTask?.cancel()
         eventTask = nil
+        snapshotRead = nil
+        shellGit = nil
         tuiQuestions = TUIQuestionWatch()
         paneTask?.cancel()
         paneTask = nil

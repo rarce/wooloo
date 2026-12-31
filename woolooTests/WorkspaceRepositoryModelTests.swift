@@ -57,6 +57,8 @@ final class WorkspaceRepositoryModelTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        // As in WorkspaceGitBarModelTests: kept, it would read after every Git operation of the tests that follow.
+        model = nil
         sandbox.tearDown()
     }
 
@@ -240,5 +242,29 @@ final class WorkspaceRepositoryModelTests: XCTestCase {
         await settle(from: version)
         XCTAssertTrue(switched)
         XCTAssertEqual(try sandbox.sh("git branch --show-current", in: "repo"), "other\n")
+    }
+
+    /// The branches stay after a failed read, but nothing is switched, deleted or added from them.
+    @MainActor
+    func testOldBranchesCannotBeChanged() async {
+        struct Failure: Error {}
+        let fails = Locked(false)
+        let status = WorkspaceBranchStatus(branch: "main", shortHead: "1234567", upstream: nil, ahead: 0, behind: 0, remotes: [])
+        let model = WorkspaceRepositoryModel(store: SpaceGitStore(read: { _, _ in
+            if fails.withLock({ $0 }) { return SpaceGitReading(status: .failure(Failure()), repository: .failure(Failure())) }
+            return SpaceGitReading(status: .success(status),
+                                   repository: .success(WorkspaceRepositoryListing(branches: [], worktrees: [], root: "/repo")))
+        }))
+        let location = WorkspaceFileLocation(machine: nil, session: "test", workspaceID: "w1", workspaceLabel: "repo", root: "/repo")
+        XCTAssertFalse(model.canMutate)
+        await model.load(location)
+        XCTAssertTrue(model.canMutate)
+        fails.withLock { $0 = true }
+        await model.load(location)
+        XCTAssertNotNil(model.listing)
+        XCTAssertFalse(model.canMutate)
+        fails.withLock { $0 = false }
+        await model.load(location)
+        XCTAssertTrue(model.canMutate)
     }
 }

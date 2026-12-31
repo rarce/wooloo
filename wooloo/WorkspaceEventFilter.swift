@@ -31,4 +31,26 @@ enum WorkspaceEventFilter {
             return !isQuiet(relative)
         }
     }
+
+    /// How soon `events` call for a read of the Git state: at once for what moves HEAD, refs, the last fetch, the worktrees or
+    /// the configuration, later for files and the index, and never for what `affects` ignores.
+    static func gitTrigger(_ events: [Event], root: String, gitPaths: [String], isQuiet: (String) -> Bool) -> SpaceGitPace.Trigger? {
+        var trigger: SpaceGitPace.Trigger?
+        for event in events where affects([event], root: root, gitPaths: gitPaths, isQuiet: isQuiet) {
+            if event.requiresRescan || isRepository(event.path, root: root, gitPaths: gitPaths) { return .repository }
+            trigger = .files
+        }
+        return trigger
+    }
+
+    private static func isRepository(_ path: String, root: String, gitPaths: [String]) -> Bool {
+        // A repository just made has no known Git directory yet.
+        guard let git = (gitPaths + [root + "/.git"]).filter({ path == $0 || path.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count })
+        else { return false }
+        let names = path.dropFirst(git.count).split(separator: "/")
+        // Any `git status` can write the index, and nothing shown depends on it.
+        guard let first = names.first, names.last != "index" else { return names.isEmpty }
+        return ["HEAD", "refs", "packed-refs", "reftable", "FETCH_HEAD", "config", "config.worktree", "worktrees",
+                "rebase-merge", "rebase-apply", "BISECT_START"].contains(String(first))
+    }
 }

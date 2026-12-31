@@ -305,6 +305,8 @@
 		C602000000000000000000B2 /* HistoryLanded.swift in Sources */ = {isa = PBXBuildFile; fileRef = C602000000000000000000B1 /* HistoryLanded.swift */; };
 		C60200000000000000000072 /* HistoryGutter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60200000000000000000071 /* HistoryGutter.swift */; };
 		C60200000000000000000052 /* WorkspaceHistoryModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60200000000000000000051 /* WorkspaceHistoryModel.swift */; };
+		C60600000000000000000022 /* SpaceGitViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60600000000000000000021 /* SpaceGitViews.swift */; };
+		C60600000000000000000012 /* SpaceGitState.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60600000000000000000011 /* SpaceGitState.swift */; };
 		C60200000000000000000082 /* WorkspaceHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60200000000000000000081 /* WorkspaceHistoryView.swift */; };
 		C60200000000000000000092 /* WorkspaceHistoryRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60200000000000000000091 /* WorkspaceHistoryRow.swift */; };
 		C60200000000000000000032 /* WorkspaceFiles+History.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60200000000000000000031 /* WorkspaceFiles+History.swift */; };
@@ -446,6 +448,8 @@
 		C60200000000000000000152 /* WorkspaceHistoryViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60200000000000000000151 /* WorkspaceHistoryViewTests.swift */; };
 		C60200000000000000000142 /* HistoryNavigationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60200000000000000000141 /* HistoryNavigationTests.swift */; };
 		C60200000000000000000132 /* WorkspaceHistoryModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60200000000000000000131 /* WorkspaceHistoryModelTests.swift */; };
+		C60600000000000000000042 /* SpaceGitRealTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60600000000000000000041 /* SpaceGitRealTests.swift */; };
+		C60600000000000000000032 /* SpaceGitStateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60600000000000000000031 /* SpaceGitStateTests.swift */; };
 		C60200000000000000000122 /* WorkspaceHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C60200000000000000000121 /* WorkspaceHistoryTests.swift */; };
 		C9000000000000000000D1E5 /* DiffTableViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D165 /* DiffTableViewTests.swift */; };
 		C9000000000000000000D1E4 /* DiffRowLabelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9000000000000000000D164 /* DiffRowLabelsTests.swift */; };
@@ -929,6 +933,8 @@
 		C602000000000000000000B1 /* HistoryLanded.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryLanded.swift; sourceTree = "<group>"; };
 		C60200000000000000000071 /* HistoryGutter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryGutter.swift; sourceTree = "<group>"; };
 		C60200000000000000000051 /* WorkspaceHistoryModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceHistoryModel.swift; sourceTree = "<group>"; };
+		C60600000000000000000021 /* SpaceGitViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceGitViews.swift; sourceTree = "<group>"; };
+		C60600000000000000000011 /* SpaceGitState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceGitState.swift; sourceTree = "<group>"; };
 		C60200000000000000000081 /* WorkspaceHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceHistoryView.swift; sourceTree = "<group>"; };
 		C60200000000000000000091 /* WorkspaceHistoryRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceHistoryRow.swift; sourceTree = "<group>"; };
 		C60200000000000000000031 /* WorkspaceFiles+History.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "WorkspaceFiles+History.swift"; sourceTree = "<group>"; };
@@ -1067,6 +1073,8 @@
 		C60200000000000000000151 /* WorkspaceHistoryViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceHistoryViewTests.swift; sourceTree = "<group>"; };
 		C60200000000000000000141 /* HistoryNavigationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryNavigationTests.swift; sourceTree = "<group>"; };
 		C60200000000000000000131 /* WorkspaceHistoryModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceHistoryModelTests.swift; sourceTree = "<group>"; };
+		C60600000000000000000041 /* SpaceGitRealTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceGitRealTests.swift; sourceTree = "<group>"; };
+		C60600000000000000000031 /* SpaceGitStateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceGitStateTests.swift; sourceTree = "<group>"; };
 		C60200000000000000000121 /* WorkspaceHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceHistoryTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D165 /* DiffTableViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffTableViewTests.swift; sourceTree = "<group>"; };
 		C9000000000000000000D164 /* DiffRowLabelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffRowLabelsTests.swift; sourceTree = "<group>"; };
@@ -1396,6 +1404,8 @@
 				C602000000000000000000B1 /* HistoryLanded.swift */,
 				C60200000000000000000071 /* HistoryGutter.swift */,
 				C60200000000000000000051 /* WorkspaceHistoryModel.swift */,
+				C60600000000000000000021 /* SpaceGitViews.swift */,
+				C60600000000000000000011 /* SpaceGitState.swift */,
 				C60200000000000000000081 /* WorkspaceHistoryView.swift */,
 				C60200000000000000000091 /* WorkspaceHistoryRow.swift */,
 				C60200000000000000000031 /* WorkspaceFiles+History.swift */,
@@ -1598,6 +1608,8 @@
 				C60200000000000000000151 /* WorkspaceHistoryViewTests.swift */,
 				C60200000000000000000141 /* HistoryNavigationTests.swift */,
 				C60200000000000000000131 /* WorkspaceHistoryModelTests.swift */,
+				C60600000000000000000041 /* SpaceGitRealTests.swift */,
+				C60600000000000000000031 /* SpaceGitStateTests.swift */,
 				C60200000000000000000121 /* WorkspaceHistoryTests.swift */,
 				C9000000000000000000D165 /* DiffTableViewTests.swift */,
 				C9000000000000000000D164 /* DiffRowLabelsTests.swift */,
@@ -2171,6 +2183,8 @@
 				C602000000000000000000B2 /* HistoryLanded.swift in Sources */,
 				C60200000000000000000072 /* HistoryGutter.swift in Sources */,
 				C60200000000000000000052 /* WorkspaceHistoryModel.swift in Sources */,
+				C60600000000000000000022 /* SpaceGitViews.swift in Sources */,
+				C60600000000000000000012 /* SpaceGitState.swift in Sources */,
 				C60200000000000000000082 /* WorkspaceHistoryView.swift in Sources */,
 				C60200000000000000000092 /* WorkspaceHistoryRow.swift in Sources */,
 				C60200000000000000000032 /* WorkspaceFiles+History.swift in Sources */,
@@ -2361,6 +2375,8 @@
 				C60200000000000000000152 /* WorkspaceHistoryViewTests.swift in Sources */,
 				C60200000000000000000142 /* HistoryNavigationTests.swift in Sources */,
 				C60200000000000000000132 /* WorkspaceHistoryModelTests.swift in Sources */,
+				C60600000000000000000042 /* SpaceGitRealTests.swift in Sources */,
+				C60600000000000000000032 /* SpaceGitStateTests.swift in Sources */,
 				C60200000000000000000122 /* WorkspaceHistoryTests.swift in Sources */,
 				C9000000000000000000D1E5 /* DiffTableViewTests.swift in Sources */,
 				C9000000000000000000D1E4 /* DiffRowLabelsTests.swift in Sources */,

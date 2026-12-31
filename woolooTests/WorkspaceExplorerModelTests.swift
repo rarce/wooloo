@@ -484,17 +484,55 @@ final class WorkspaceExplorerModelTests: XCTestCase {
         XCTAssertEqual(model.listingVersion, 2)
     }
 
-    func testCachedListingPublicationDoesNotReloadGit() async throws {
-        let cache = WorkspaceListingCache()
-        model = WorkspaceExplorerModel(listingCache: cache)
-        await model.loadListing(at: repo, useCached: true)?.value
-        let gitToken = model.gitReloadToken
+    /// Causes 1 and 6 of #606: a branch switched in another app waited until wooloo was active, or even longer.
+    func testTheGitStateFollowsATerminalWhileAnotherAppIsActive() async throws {
+        await load()
+        let lease = model.gitStore.lease(repo)
+        model.setApplicationActive(false)
+        let monitoring = Task { await model.monitor(at: repo) }
+        defer { monitoring.cancel(); model.stopMonitoring() }
+        try await waitUntil("The watcher starts and the branch is read") { model.isWatchingFiles && lease.value?.status?.branch == "main" }
         let version = model.listingVersion
-        XCTAssertNil(model.loadListing(at: repo, useCached: true))
-        XCTAssertEqual(model.gitReloadToken, gitToken)
-        XCTAssertGreaterThan(model.listingVersion, version)
-        await model.loadListing(at: repo)?.value
-        XCTAssertEqual(model.gitReloadToken, gitToken + 1)
+        try await externalGit(["checkout", "-q", "-b", "elsewhere"], at: repo)
+        try await waitUntil("The new branch shows without activation") { lease.value?.status?.branch == "elsewhere" }
+        XCTAssertEqual(model.listingVersion, version, "The files wait, as before")
+    }
+
+    func testAHiddenWindowListsNothingUntilItIsSeen() async throws {
+        await load()
+        let monitoring = Task { await model.monitor(at: repo) }
+        defer { monitoring.cancel(); model.stopMonitoring() }
+        try await waitUntil("The watcher starts") { model.isWatchingFiles }
+        try await Task.sleep(for: .milliseconds(600))
+        model.setWindowVisible(false)
+        let version = model.listingVersion
+        try sandbox.write(["behind.txt": "new\n"], in: "repo")
+        try await Task.sleep(for: .milliseconds(900))
+        XCTAssertEqual(model.listingVersion, version)
+        model.setWindowVisible(true)
+        try await waitUntil("It catches up") { model.listing?.files.contains("behind.txt") == true }
+    }
+
+    /// Over SSH the state comes from the batch of the listing, after it ends and also when it fails.
+    func testAListingOverSSHBringsTheGitState() async throws {
+        let asked = Locked<[Bool]>([])
+        let listings = Locked(0)
+        model.gitStore = SpaceGitStore(read: { _, reusingRecent in
+            asked.withLock { $0.append(reusingRecent) }
+            return SpaceGitReading(status: .failure(CancellationError()), repository: .failure(CancellationError()))
+        })
+        let remote = WorkspaceFileLocation(machine: HerdrMachineProfile(id: "fake", label: "Fake", target: "fake",
+            session: "test", enabled: true), session: "test", workspaceID: "remote", workspaceLabel: "remote", root: "/project")
+        model.readListing = { _ in
+            listings.withLock { $0 += 1 }
+            throw WorkspaceFileError.message("No line")
+        }
+        let lease = model.gitStore.lease(remote)
+        try await waitUntil("The first read") { asked.withLock { $0.count } == 1 }
+        await load(remote)
+        try await waitUntil("The read after the listing") { asked.withLock { $0 } == [true, true] }
+        XCTAssertEqual(listings.withLock { $0 }, 1)
+        withExtendedLifetime(lease) {}
     }
 
     func testRevisitingRemoteSpaceRestoresFilesAndChangesWithoutReading() async throws {
